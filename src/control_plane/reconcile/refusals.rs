@@ -113,6 +113,41 @@ impl DurableControlPlane {
         });
     }
 
+    /// Name each copy that can't follow the log of `primary` any more and gets no image of
+    /// it now: it stays as it is, and its node only logs that it is refused. One made
+    /// before the primary took over is not one that this log left behind.
+    pub(super) fn name_left_behind(state: &mut StoredState, primary: &StoredReplica) {
+        let shard_id = &primary.shard_id;
+        let gets_an_image = |copy: &StoredReplica| {
+            state.actions.iter().any(|action| {
+                action.kind == PlacementActionKind::CopyReplica as i32
+                    && action.shard_id == *shard_id
+                    && action.target_node_id == copy.node_id
+            })
+        };
+        let of_shard = state
+            .replicas
+            .values()
+            .filter(|it| it.shard_id == *shard_id);
+        let named: Vec<StoredRefusal> = of_shard
+            .filter(|it| it.ready && !it.removed)
+            .filter(|it| !it.is_of_an_earlier_primary)
+            .filter(|it| super::old_copies::is_left_behind(it, primary) && !gets_an_image(it))
+            .map(|copy| StoredRefusal {
+                shard_id: shard_id.clone(),
+                kind: PlacementActionKind::CopyReplica as i32,
+                reason: format!(
+                    "the copy of shard {shard_id:?} on node {:?} can't follow the log of its \
+                     primary on node {:?} any more, as after a compaction, a restore or a backup \
+                     laid in there, and gets no image of it now: it keeps its {} rows, no search \
+                     goes to it, and it counts as none of the shard's copies",
+                    copy.node_id, primary.node_id, copy.rows
+                ),
+            })
+            .collect();
+        state.refused.extend(named);
+    }
+
     /// How the plan names the copy on `node_id` that no image replaces, because it can
     /// have records that `primary` lacks, and the command that frees its node.
     pub(super) fn spared_copy(

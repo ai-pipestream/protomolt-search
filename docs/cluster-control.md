@@ -538,6 +538,18 @@ takes, the former primary's among them. The published routes name none of these
 until a completed `COPY_REPLICA` has made it again
 (`is_of_an_earlier_primary` in the control state).
 
+The same holds for a copy whose primary has another log than the one the copy reads.
+A backup put back, an image laid in and a compaction each begin one, and the
+primary's node refuses the copy every record from then on. The generation doesn't
+always show it: a restored log can have the number of the one before, and a primary
+that took over reports the number of its image. So the plane compares the two log
+positions as well. While neither log names the place where the other stands, as an
+identity before a restart, no search goes to the copy and it counts as none of the
+shard's copies. The plan has a `COPY_REPLICA` for its node, with the reason, or names
+the copy in `refused_actions` when it gets no image, as when other nodes have the
+copies that the shard needs. The copy stays `ready`, which says that it has its data
+and can be chosen to take over, and it takes over only by the rules for that.
+
 `DROP_REPLICA` closes the copy's listener, removes its directory, and
 completes with no output; the plane lists drops for retired copies after
 a promotion, and for the copies that other nodes hold of a shard that a

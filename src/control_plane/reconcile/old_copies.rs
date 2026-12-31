@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use super::absent::has_all_of;
-use crate::control_plane::state::{StoredLogPosition, StoredReplica, StoredState};
+use crate::control_plane::state::{StoredLogPosition, StoredReplica, StoredRole, StoredState};
 use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
 
@@ -49,7 +49,42 @@ pub(super) fn stands_apart(copy: &StoredReplica, primary: &StoredReplica) -> boo
     primary.went_on_before(copy)
 }
 
+/// Whether the log of `primary` can't be read on from where `copy` stands: a compaction, a
+/// restore or a backup laid in gave the primary another log. The node of the copy is
+/// refused every record then, however long it asks, while the primary can keep the
+/// generation that the plane knows (one that took over reports its image's). A copy that
+/// states no place in a log shows nothing here.
+pub(in crate::control_plane) fn is_left_behind(
+    copy: &StoredReplica,
+    primary: &StoredReplica,
+) -> bool {
+    let positions = (primary.log_position.as_ref()).zip(copy.log_position.as_ref());
+    copy.node_id != primary.node_id && positions.is_some_and(|(of, at)| of.has_left_behind(at))
+}
+
+/// Whether `copy` gets the rows that `primary` takes. One that does not lacks them until
+/// an image of the primary goes over it: no search goes to it, and it is none of the
+/// copies that the shard is to have. It can still take the shard over.
+pub(in crate::control_plane) fn follows(copy: &StoredReplica, primary: &StoredReplica) -> bool {
+    !copy.is_of_an_earlier_primary && !is_left_behind(copy, primary)
+}
+
 impl DurableControlPlane {
+    /// [`follows`] with the primary on record of the copy's shard. The primary itself
+    /// does, and so does a copy of a shard without one.
+    pub(in crate::control_plane) fn follows_its_primary(
+        state: &StoredState,
+        copy: &StoredReplica,
+    ) -> bool {
+        let mut copies = state.replicas.values();
+        let primary =
+            copies.find(|it| it.shard_id == copy.shard_id && it.role == StoredRole::Primary);
+        match primary {
+            Some(primary) => follows(copy, primary),
+            None => !copy.is_of_an_earlier_primary,
+        }
+    }
+
     /// How many copies of the shard are on their way to nodes that have none of
     /// `copies`: each one fills a place that is short, so no second is planned for it.
     pub(super) fn copies_under_way(

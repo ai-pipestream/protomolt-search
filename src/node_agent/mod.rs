@@ -84,6 +84,8 @@ mod failover_return_tests;
 #[cfg(test)]
 mod lead_tests;
 mod lease;
+#[cfg(test)]
+mod left_behind_tests;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;

@@ -120,7 +120,7 @@ fn a_removal_does_not_count_on_a_copy_of_an_earlier_primary() {
 
 /// `b` was restored from an older image and goes on in a log of its own, while `c`
 /// stands further on in the log before: neither has all of the other. `c` is no copy of
-/// `b`, takes no image, and with no other node the plan names it and the way out.
+/// `b` and takes no image. The plan names it, and with no other node also the way out.
 #[test]
 fn a_copy_in_a_log_apart_from_the_primary_is_neither_counted_nor_replaced() {
     for has_d in [true, false] {
@@ -148,17 +148,15 @@ fn a_copy_in_a_log_apart_from_the_primary_is_neither_counted_nor_replaced() {
                 .collect();
             let wanted: &[&str] = if has_d { &["d"] } else { &[] };
             assert_eq!(targets, wanted, "{has_d}, round {round}");
-            let mut refused = plan.refused_actions.iter();
-            let refusal = refused.find(|it| it.kind() == CopyReplica);
-            assert_eq!(refusal.is_some(), !has_d, "{:?}", plan.refused_actions);
-            if let Some(refusal) = refusal {
-                assert!(refusal.reason.contains("older image"), "{}", refusal.reason);
-                assert!(
-                    refusal.reason.contains("give-up-copy"),
-                    "{}",
-                    refusal.reason
-                );
-            }
+            let refused = plan.refused_actions.iter();
+            let names_c = |it: &&crate::pb::RefusedPlacementAction| {
+                it.kind() == CopyReplica && it.reason.contains("node \"c\"")
+            };
+            let refused: Vec<_> = refused.filter(names_c).map(|it| &*it.reason).collect();
+            let says = |what: &str| refused.iter().any(|it| it.contains(what));
+            assert!(says("can't follow the log of its primary"), "{refused:?}");
+            assert_eq!(says("older image"), !has_d, "{refused:?}");
+            assert_eq!(says("give-up-copy"), !has_d, "{refused:?}");
         }
     }
 }

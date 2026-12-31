@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use tonic::Status;
 
 use super::absent::has_all_of;
-use super::old_copies::stands_apart;
+use super::old_copies::{follows, is_left_behind};
 use crate::control_plane::actions::is_current;
 use crate::control_plane::state::{
     replica_key, ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplica,
@@ -116,6 +116,9 @@ impl DurableControlPlane {
             .map(|node| node.state)
             .unwrap_or(StoredNodeState::Expired);
         self.queue_copy(state, &primary, primary_state)?;
+        if primary_state != StoredNodeState::Expired {
+            Self::name_left_behind(state, &primary);
+        }
         self.queue_rewrite(state, &primary, primary_state)
     }
 
@@ -276,10 +279,10 @@ impl DurableControlPlane {
     /// Queue a replica copy when the shard is under its replication
     /// factor or its primary's node is draining or expired. While the primary may have to
     /// give way ([`Self::may_give_way`]) it gets none: a copy would settle that. A copy
-    /// made before another one took over ([`StoredReplica::is_of_an_earlier_primary`])
-    /// counts for nothing here: its node takes no rows of the new primary until it has
-    /// an image, so the rows taken since are on the primary's node alone. It can still
-    /// take the shard over by [`Self::successor`]'s rules.
+    /// that does not follow the primary ([`follows`]) counts for nothing here: its node
+    /// takes no rows of the primary until it has an image, so the rows taken since are on
+    /// the primary's node alone. It can still take the shard over by
+    /// [`Self::successor`]'s rules.
     fn queue_copy(
         &self,
         state: &mut StoredState,
@@ -293,8 +296,7 @@ impl DurableControlPlane {
             .filter(|replica| {
                 replica.shard_id == primary.shard_id
                     && replica.ready
-                    && !replica.is_of_an_earlier_primary
-                    && !stands_apart(replica, primary)
+                    && follows(replica, primary)
                     && !replica.begins_unlike(primary)
                     && replica.generation == primary.generation
                     && replica.scoring_fingerprint == primary.scoring_fingerprint
@@ -342,6 +344,10 @@ impl DurableControlPlane {
             return Ok(());
         };
         Self::name_turned_down(state, primary, &own, Some(&target));
+        let there = state.replicas.get(&replica_key(shard_id, &target));
+        let target_is_left_behind = there.is_some_and(|it| {
+            it.ready && !it.is_of_an_earlier_primary && is_left_behind(it, primary)
+        });
         Self::push_action(
             state,
             primary,
@@ -354,6 +360,9 @@ impl DurableControlPlane {
                 reason: match primary_state {
                     StoredNodeState::Draining => "graceful drain",
                     StoredNodeState::Expired => "replace expired primary",
+                    StoredNodeState::Active if target_is_left_behind => {
+                        "the copy there can't follow the primary's log any more"
+                    }
                     StoredNodeState::Active => "replication deficit",
                 },
                 child_slot_ranges: Vec::new(),

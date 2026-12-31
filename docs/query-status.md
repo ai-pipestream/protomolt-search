@@ -269,9 +269,10 @@ reranker that did not run does to the query:
 - `true`: the rows of the shards that did answer come back with WARN.
 - `false`: the query fails with the error of the shard or stage.
 
-Three reasons give WARN even to a request that refuses a partial answer,
-because every row is still in the answer: `REPLICA_FAILOVER`, `STARTED_OVER`
-and `MISSING_CANDIDATE`. `PRUNED_BY_DROPPED_ROWS` is no such reason: a row may be
+Three reasons give WARN even to a request that refuses a partial answer:
+`STARTED_OVER` and `MISSING_CANDIDATE`, because every row is still in the answer,
+and `REPLICA_FAILOVER`, because every shard answered. The replica can still lack
+rows that its primary had taken. `PRUNED_BY_DROPPED_ROWS` is no such reason: a row may be
 missing, so the query fails with the error of the copy that broke.
 
 A request that carries a cursor always refuses a partial answer, whatever it
