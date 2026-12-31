@@ -143,30 +143,40 @@ async fn clocked_wal_catches_a_replica_up_idempotently_and_preserves_the_binding
     std::fs::remove_dir_all(&root).ok();
 }
 
-const SPLIT: u64 = u64::MAX / 2;
+pub(crate) const SPLIT: u64 = u64::MAX / 2;
 const FIRST_IDS: [u64; 2] = [0, 1_000];
 
 /// Two shards that halve the hash space, behind a served coordinator at
 /// topology generation 10.
-struct RoutedPair {
-    nodes: Vec<String>,
+pub(crate) struct RoutedPair {
+    pub(crate) nodes: Vec<String>,
     coordinator: CoordinatorServiceImpl,
-    client: SearchServiceClient<tonic::transport::Channel>,
+    pub(crate) client: SearchServiceClient<tonic::transport::Channel>,
+}
+
+/// Two empty nodes, and the analysis service that they use.
+pub(crate) async fn routed_nodes() -> (Vec<String>, String) {
+    let (analysis, _mock) = start_mock_analysis().await;
+    let mut nodes = Vec::new();
+    for slot_offset in FIRST_IDS {
+        let (addr, _server) = start_empty_node(NodeConfig {
+            slot_offset,
+            ..case_node_config(analysis.clone())
+        })
+        .await;
+        seed_calibration(&addr).await;
+        nodes.push(addr);
+    }
+    (nodes, analysis)
 }
 
 impl RoutedPair {
     async fn start() -> Self {
-        let (analysis, _mock) = start_mock_analysis().await;
-        let mut nodes = Vec::new();
-        for slot_offset in FIRST_IDS {
-            let (addr, _server) = start_empty_node(NodeConfig {
-                slot_offset,
-                ..case_node_config(analysis.clone())
-            })
-            .await;
-            seed_calibration(&addr).await;
-            nodes.push(addr);
-        }
+        let (nodes, analysis) = routed_nodes().await;
+        Self::over(nodes, analysis).await
+    }
+
+    pub(crate) async fn over(nodes: Vec<String>, analysis: String) -> Self {
         let coordinator = CoordinatorServiceImpl::new(nodes.clone())
             .with_topology_generation(10)
             .with_bm25(Some(analysis), Default::default())
@@ -193,7 +203,7 @@ impl RoutedPair {
 }
 
 /// The opening message of a routed write.
-fn routed_bind(generation: u64, bind: MappedBind) -> RoutedIngestMappedRequest {
+pub(crate) fn routed_bind(generation: u64, bind: MappedBind) -> RoutedIngestMappedRequest {
     RoutedIngestMappedRequest {
         payload: Some(routed_ingest_mapped_request::Payload::Bind(
             RoutedMappedBind {
