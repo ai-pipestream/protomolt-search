@@ -207,7 +207,7 @@ impl ForwardState {
             known: super::merge_util::KnownFlags::new(&args.filters, mask),
             mask: mask.cloned(),
             totals: StreamTotals::default(),
-            together: Together::new(n, args.start.widen_together.is_some()),
+            together: Together::new(n, args.start.widen_together.as_ref()),
             best_scores: (args.start.widen_together)
                 .map_or(0, |offer| relayed_scores(offer.best_scores)),
             scoring_fingerprint: None,
