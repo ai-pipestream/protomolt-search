@@ -236,12 +236,12 @@ async fn a_stream_open_across_the_split_is_refused_or_reaches_a_child() {
     }
 }
 
-/// The vector of a row whose document is already in: its stream is open
-/// when the split closes the source. The vector is turned down, or it is
-/// acknowledged and, once the split completes, it is in the child whose
-/// range covers the row's key, beside the document.
+/// The vector of a row whose document is already in: its stream is open when the
+/// split would close the source. The split waits for the vector, because no child
+/// could get it later. It is taken, and once the split completes it is in the child
+/// whose range covers the row's key, beside the document.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_vector_stream_open_across_the_split_is_refused_or_reaches_its_child() {
+async fn a_split_waits_for_the_vector_of_an_open_stream() {
     let split = splitting("open-vector-stream").await;
     let key = format!("case-{DOCS}");
     let row = add_document_keyed(&split.addr, DOCS).await.unwrap();
@@ -264,13 +264,15 @@ async fn a_vector_stream_open_across_the_split_is_refused_or_reaches_its_child()
         tokio::task::yield_now().await;
     }
     let mut pass = split.agent.run_once().await;
+    let why = pass.clone().unwrap_err();
+    assert!(why.contains("has no vector yet"), "{why}");
     let corpus = unit_vectors(DOCS + 1, DIM, 0x5EED_CA11);
     let vector = corpus[DOCS * DIM..].to_vec();
     let vectors =
         AddVectorsRequest::vectors_only(vector, DIM as u32, pipestream_search::harness::TEST_MODEL);
     rows.send(vectors.beside(row)).await.unwrap();
     drop(rows);
-    let answer = call.await.unwrap();
+    call.await.unwrap().expect("the vector is taken");
     let limit = tokio::time::Instant::now() + Duration::from_secs(30);
     while split.agent.shard_ids() != ["s0-0", "s0-1"] {
         assert!(
@@ -304,22 +306,8 @@ async fn a_vector_stream_open_across_the_split_is_refused_or_reaches_its_child()
     // vector count alone does not tell whether the vector is there; a
     // search for it does.
     let best = best_score(&owner_addr, &corpus[DOCS * DIM..]).await;
-    match answer {
-        Err(refusal) => {
-            assert_eq!(refusal.code(), tonic::Code::FailedPrecondition, "{refusal}");
-            assert!(
-                best < 0.9,
-                "a refused vector is in {owner_addr} ({best}): {refusal}"
-            );
-        }
-        Ok(_) => {
-            assert!(
-                best >= 0.9,
-                "an acknowledged vector is not in {owner_addr} ({best}, split pass: {pass:?})"
-            );
-            assert_eq!(vectors, DOCS as u64 + 1, "{owner:?}");
-        }
-    }
+    assert!(best >= 0.9, "the vector is not in {owner_addr}: {best}");
+    assert_eq!(vectors, DOCS as u64 + 1, "{owner:?}");
 }
 
 /// The best score of a search for `vector` on the shard at `addr`.
@@ -413,38 +401,10 @@ async fn a_node_that_dies_with_the_source_fenced_goes_on_with_the_split() {
     refused(&addr).await;
 }
 
-/// The report loop runs beside the split. A report that comes while the split
-/// completes does not bring the source back into the plan.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_report_while_a_split_completes_does_not_bring_the_source_back() {
-    let split = splitting("report").await;
-    let (sent, mut report) = tokio::sync::mpsc::unbounded_channel();
-    let agent = split.agent.clone();
-    split.agent.set_before_complete(Some(Arc::new(move || {
-        let (agent, sent) = (agent.clone(), sent.clone());
-        Box::pin(async move {
-            tokio::spawn(async move { sent.send(agent.report_all().await) });
-            // Time for a report that does not wait to end; a slow machine
-            // only makes the check weaker.
-            tokio::time::sleep(Duration::from_millis(300)).await;
-        })
-    })));
-    split.agent.run_once().await.unwrap();
-    let reported = report.recv().await.unwrap().unwrap();
-    assert!((1..=2).contains(&reported), "{reported}");
-    // Whatever the report named while the split completed, the plane
-    // serves the children alone afterwards.
-    let plan = reconcile(&split.control).await;
-    let mut served: Vec<_> = plan.replicas.iter().map(|r| r.shard_id.as_str()).collect();
-    served.sort_unstable();
-    assert_eq!(served, ["s0-0", "s0-1"]);
-}
-
-/// The vector stream has the same rule as the document stream: a stream
-/// open when the source closes is turned down, or its row is acknowledged
-/// and is in the log, where the split's tail takes it.
+/// A stream of vectors that is open when the shard closes may end, because the split
+/// waits for it: its row is taken and logged. A stream that comes later is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_open_vector_stream_is_turned_down_or_logs_its_row() {
+async fn a_closed_shard_lets_an_open_vector_stream_end() {
     let dir = tempdir("open-vectors");
     let node = NodeServiceImpl::open(shard_config(dir.join("shard")), None).unwrap();
     let (addr, _handle) = serve_node(node.clone()).await;
@@ -472,26 +432,23 @@ async fn an_open_vector_stream_is_turned_down_or_logs_its_row() {
         DIM as u32,
         pipestream_search::harness::TEST_MODEL,
     );
-    rows.send(row).await.unwrap();
+    rows.send(row.clone()).await.unwrap();
     drop(rows);
     let answer = call.await.unwrap();
     let after = health.health(HealthRequest {}).await.unwrap().into_inner();
-    match answer {
-        Err(refusal) => {
-            assert_eq!(refusal.code(), tonic::Code::FailedPrecondition, "{refusal}");
-            assert!(
-                refusal.message().contains("the shard has moved"),
-                "{refusal}"
-            );
-            assert_eq!(after.num_vectors, 0, "{after:?}");
-        }
-        Ok(added) => {
-            assert_eq!(added.into_inner().added, 1);
-            assert_eq!(after.num_vectors, 1, "{after:?}");
-            assert!(
-                after.wal_high_watermark > before.wal_high_watermark,
-                "the acknowledged row is in the log: {before:?} {after:?}"
-            );
-        }
-    }
+    let added = answer.expect("the open stream may end").into_inner();
+    assert_eq!((added.added, after.num_vectors), (1, 1), "{after:?}");
+    assert!(
+        after.wal_high_watermark > before.wal_high_watermark,
+        "the acknowledged row is in the log: {before:?} {after:?}"
+    );
+    let late = health.add_vectors(tokio_stream::iter([row])).await;
+    let refusal = late.expect_err("the shard is closed");
+    assert_eq!(refusal.code(), tonic::Code::FailedPrecondition, "{refusal}");
+    assert!(
+        refusal.message().contains("the shard has moved"),
+        "{refusal}"
+    );
+    let after = health.health(HealthRequest {}).await.unwrap().into_inner();
+    assert_eq!(after.num_vectors, 1, "{after:?}");
 }

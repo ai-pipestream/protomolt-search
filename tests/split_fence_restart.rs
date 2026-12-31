@@ -9,10 +9,11 @@
 
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/held_port.rs"]
+mod held_port;
 #[path = "common/write_calls.rs"]
 mod write_calls;
 
-use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
@@ -40,14 +41,6 @@ impl Drop for Node {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// The serving binary with configured shard s0 on `port`, a member of a
@@ -102,8 +95,9 @@ async fn a_split_source_refuses_writes_after_a_restart() {
     let retired = data_dir.join("unnamed").join("retired");
     std::fs::create_dir_all(&retired).unwrap();
     std::fs::write(retired.join("s0"), "split by action 7 into s0-0 and s0-1\n").unwrap();
-    let port = free_port();
-    let mut node = spawn(&scratch, &data_dir, port, free_port());
+    let (listen, control) = (held_port::hold(), held_port::hold());
+    let port = listen.addr.port();
+    let mut node = spawn(&scratch, &data_dir, port, control.addr.port());
     let said = wait_listening(&mut node, &scratch.join("node.log"));
     assert!(said.contains("shard \"s0\": ingest refused"), "{said}");
 
@@ -139,8 +133,9 @@ async fn a_split_source_refuses_writes_after_a_restart() {
 async fn a_shard_with_no_split_marker_is_not_fenced() {
     let scratch = dir::tempdir("split-fence-none");
     let data_dir = scratch.join("data");
-    let port = free_port();
-    let mut node = spawn(&scratch, &data_dir, port, free_port());
+    let (listen, control) = (held_port::hold(), held_port::hold());
+    let port = listen.addr.port();
+    let mut node = spawn(&scratch, &data_dir, port, control.addr.port());
     let said = wait_listening(&mut node, &scratch.join("node.log"));
     assert!(!said.contains("ingest refused"), "{said}");
     let mut client = NodeServiceClient::connect(format!("http://127.0.0.1:{port}"))
@@ -169,8 +164,9 @@ async fn every_write_into_a_split_source_is_refused_after_a_restart() {
     let scratch = dir::tempdir("split-fence-writes");
     let data_dir = scratch.join("data");
     let log = scratch.join("node.log");
-    let port = free_port();
-    let mut node = spawn(&scratch, &data_dir, port, free_port());
+    let (listen, control) = (held_port::hold(), held_port::hold());
+    let port = listen.addr.port();
+    let mut node = spawn(&scratch, &data_dir, port, control.addr.port());
     wait_listening(&mut node, &log);
     let mut client = connect(port).await;
     loaded_with_one_delete(&mut client, &scratch.join("image")).await;
@@ -178,7 +174,7 @@ async fn every_write_into_a_split_source_is_refused_after_a_restart() {
     let retired = data_dir.join("unnamed").join("retired");
     std::fs::create_dir_all(&retired).unwrap();
     std::fs::write(retired.join("s0"), "split by action 7 into s0-0 and s0-1\n").unwrap();
-    let mut node = spawn(&scratch, &data_dir, port, free_port());
+    let mut node = spawn(&scratch, &data_dir, port, control.addr.port());
     wait_listening(&mut node, &log);
     let mut client = connect(port).await;
     let results = write_calls::send_every_write(&mut client, &scratch.join("image"), 8).await;
