@@ -563,7 +563,7 @@ impl CoordinatorServiceImpl {
             fanout,
             collector: StreamCollector::new(query.k, query.collect),
             completion,
-            together: Together::new(self.node_addrs.len(), widens),
+            together: Together::new(self.node_addrs.len(), offer.as_ref()),
             known,
             identity_limits: query.identity_limits(timeout_ms),
             scoring_fingerprint: None,

@@ -1,6 +1,7 @@
 //! Generation-local source interning. Row records carry addresses, while WAL
 //! readers restore self-contained documents for replay and replication.
 
+use super::bucket::{Syncs, ToSync};
 use super::frames::{read_frame, read_frame_limited, write_frame, FrameRead};
 use crate::pb::storage::{SourceBlob, SourceRecord};
 use crate::pb::wal::{source_wal_blob, LoggedAddDocuments, SourceReference, SourceWalBlob};
@@ -9,7 +10,8 @@ use prost::Message;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"PMSWAL01";
 const NAME: &str = "sources.wal";
@@ -43,6 +45,38 @@ pub(super) struct Writer {
     file: File,
     addresses: HashMap<[u8; 32], SourceBlob>,
     end: u64,
+    /// Whether the file can hold more than that, after a write that failed.
+    is_longer: bool,
+    syncs: Arc<Syncs>,
+}
+
+pub(super) fn path(dir: &Path) -> PathBuf {
+    dir.join(NAME)
+}
+
+/// The whole blobs in the file at `path`, and the length that they take.
+pub(super) fn count(path: &Path) -> io::Result<(u64, u64)> {
+    let mut reader = io::BufReader::new(File::open(path)?);
+    let mut magic = [0; MAGIC.len()];
+    reader.read_exact(&mut magic)?;
+    if &magic != MAGIC {
+        return Err(invalid("invalid WAL source header"));
+    }
+    let (mut blobs, mut end) = (0, MAGIC.len() as u64);
+    loop {
+        let start = end;
+        match read_frame(&mut reader, &mut end)? {
+            FrameRead::Frame(bytes, _) => {
+                let blob = SourceWalBlob::decode(bytes.as_slice()).map_err(|error| {
+                    invalid(&format!("undecodable WAL source blob at {start}: {error}"))
+                })?;
+                validate(&blob)?;
+                blobs += 1;
+            }
+            FrameRead::End => return Ok((blobs, end)),
+            FrameRead::Torn { offset } => return Ok((blobs, offset)),
+        }
+    }
 }
 
 impl Writer {
@@ -118,6 +152,8 @@ impl Writer {
             file,
             addresses,
             end,
+            is_longer: false,
+            syncs: Arc::default(),
         })
     }
 
@@ -137,11 +173,15 @@ impl Writer {
             offset: self.end,
             length: bytes.len() as u64 + 8,
         };
-        if let Err(error) = write_frame(&mut self.file, &bytes) {
+        if self.is_longer {
             self.file.set_len(self.end)?;
             self.file.seek(SeekFrom::Start(self.end))?;
-            return Err(error);
         }
+        self.is_longer = true;
+        #[cfg(test)]
+        super::faults::before(super::faults::Step::Write, &self.file)?;
+        write_frame(&mut self.file, &bytes)?;
+        self.is_longer = false;
         self.end += address.length;
         self.addresses.insert(hash, address.clone());
         Ok(address)
@@ -177,13 +217,30 @@ impl Writer {
         Ok(())
     }
 
-    pub(super) fn flush(&mut self) -> io::Result<()> {
-        self.file.sync_all()
+    /// The file, whose sync makes the bytes written so far durable.
+    pub(super) fn prepare_sync(&self) -> io::Result<ToSync> {
+        Ok(ToSync {
+            file: self.file.try_clone()?,
+            syncs: Arc::clone(&self.syncs),
+        })
     }
 
-    /// A handle whose fsync makes the bytes written so far durable.
-    pub(super) fn handle(&self) -> io::Result<File> {
-        self.file.try_clone()
+    pub(super) fn syncs(&self) -> &Syncs {
+        &self.syncs
+    }
+
+    /// The length and the number of the blobs in the file.
+    pub(super) fn holds(&self) -> (u64, u64) {
+        (self.end, self.addresses.len() as u64)
+    }
+
+    /// Go on in `file`, which holds the same blobs.
+    pub(super) fn go_on_in(&mut self, mut file: File) -> io::Result<()> {
+        file.seek(SeekFrom::Start(self.end))?;
+        self.file = file;
+        self.is_longer = false;
+        self.syncs = Arc::default();
+        Ok(())
     }
 }
 

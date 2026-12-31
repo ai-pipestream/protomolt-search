@@ -3,9 +3,8 @@
 
 use crate::node::*;
 
-fn sync_log(wal: &mut WalWriter) -> Result<(), Status> {
-    wal.flush()
-        .map_err(|e| Status::internal(format!("wal fsync {}: {e}", wal.dir().display())))
+pub(super) fn sync_log(wal: &mut WalWriter) -> Result<(), Status> {
+    wal.flush().map_err(|error| cannot_flush(wal, &error))
 }
 
 /// Publish the shard's binding into its catalog. Log before data: the
@@ -47,12 +46,28 @@ pub(super) fn seal_embedding(
     })
 }
 
-/// Append the flush marker for the `sealed_rows` the catalog will hold
+/// Stage the flush marker for the `sealed_rows` the catalog will hold
 /// once the tail being frozen publishes, under the lock that freezes it:
 /// every row record before the marker is then one of those rows. A log
-/// whose append fails is retired like any other.
-pub(super) fn log_flush_marker(wal: &mut Option<WalWriter>, sealed_rows: u64) {
-    wal_append_or_degrade(wal, wal_record::Op::Flush(FlushMarker { sealed_rows }));
+/// that can't take it refuses the seal, and the rows stay in the tail.
+pub(super) fn stage_flush_marker(
+    wal: &mut Option<WalWriter>,
+    sealed_rows: u64,
+) -> Result<Option<wal::Staged>, Status> {
+    let Some(wal) = wal.as_mut() else {
+        return Ok(None);
+    };
+    let staged = wal.stage([wal_record::Op::Flush(FlushMarker { sealed_rows })]);
+    staged.map(Some).map_err(|error| cannot_flush(wal, &error))
+}
+
+/// The rows stay where they are, so the same flush can be asked for again.
+fn cannot_flush(wal: &WalWriter, error: &std::io::Error) -> Status {
+    Status::unavailable(format!(
+        "the log of this shard at {} can't be written at the moment: {error}. Nothing more is \
+         flushed than before, and the rows stay; flush again",
+        wal.dir().display()
+    ))
 }
 
 /// Log before data, for a seal: hand the log to the kernel under the
@@ -61,10 +76,7 @@ pub(super) fn log_flush_marker(wal: &mut Option<WalWriter>, sealed_rows: u64) {
 /// ingest stalls neither readers nor writers for them.
 pub(super) fn begin_log_sync(wal: &mut Option<WalWriter>) -> Result<Option<wal::LogSync>, Status> {
     wal.as_mut()
-        .map(|wal| {
-            wal.begin_sync()
-                .map_err(|e| Status::internal(format!("wal sync {}: {e}", wal.dir().display())))
-        })
+        .map(|wal| wal.begin_sync().map_err(|error| cannot_flush(wal, &error)))
         .transpose()
 }
 
@@ -73,7 +85,7 @@ pub(super) fn begin_log_sync(wal: &mut Option<WalWriter>) -> Result<Option<wal::
 pub(super) fn finish_log_sync(sync: Option<wal::LogSync>) -> Result<Option<wal::Synced>, Status> {
     sync.map(|sync| {
         sync.finish()
-            .map_err(|e| Status::internal(format!("wal fsync before a seal publishes: {e}")))
+            .map_err(|e| Status::unavailable(format!("wal fsync before a seal publishes: {e}")))
     })
     .transpose()
 }
@@ -157,7 +169,8 @@ pub(super) fn mark_flushed(
         .as_ref()
         .is_none_or(|wal| wal.ends_at_marker_for(sealed_rows));
     if tail_clear && !marked {
-        log_flush_marker(&mut guard.wal, sealed_rows);
+        let staged = stage_flush_marker(&mut guard.wal, sealed_rows)?;
+        settle(&mut guard.wal, staged, true);
     }
     let Some(wal) = guard.wal.as_mut() else {
         return Ok(());

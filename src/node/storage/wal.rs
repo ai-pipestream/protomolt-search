@@ -1,6 +1,7 @@
-//! Write-ahead log manifest validation, opening, and append degradation.
+//! Write-ahead log manifest validation, opening, and refusals of writes it can't take.
 
 use crate::node::*;
+use crate::write_outcome::{a_part_is_stored, nothing_stored};
 
 pub(in crate::node) fn wire_backend_config(
     config: &VectorBackendConfig,
@@ -308,37 +309,118 @@ fn settle_embedding(
     ))
 }
 
-/// Log `op`, or degrade the shard to unlogged if the append fails.
-///
-/// The mutation was already applied when this runs (apply-then-log, see
-/// [`WalWriter::append`]), so failing the client's request would report a
-/// write that in fact happened. Instead the shard keeps serving and the
-/// log is retired loudly: the generation directory is renamed `.broken`
-/// (so the reshard tool and a restarting node cannot mistake it for
-/// history) and the writer is dropped. Per the resharding policy, a
-/// shard without a WAL serves fine but can only be rebuilt, never
-/// resharded.
-pub(crate) fn wal_append_or_degrade(wal_slot: &mut Option<WalWriter>, op: wal_record::Op) {
-    let Some(wal) = wal_slot.as_mut() else { return };
-    if let Err(e) = wal.append(op) {
-        retire_log(wal_slot, "append to", &e.to_string());
+/// Refuse a write because of `error`, a step of the shard's files. Nothing of it is stored,
+/// so the client can send it again.
+pub(in crate::node) fn refuse_unstored(what: &str, error: &std::io::Error) -> Status {
+    if error.kind() == std::io::ErrorKind::InvalidInput {
+        return nothing_stored(Status::invalid_argument(format!(
+            "this shard can't {what}: {error}. Nothing of it is stored"
+        )));
+    }
+    nothing_stored(Status::unavailable(format!(
+        "this shard can't {what} at the moment: {error}. Nothing of it is stored; send it again"
+    )))
+}
+
+/// `error` of a call that has stored rows already: `earlier` ones by the tries before this one,
+/// and `added` ones from `first_id` on by this. A client that sent all of it again as a new
+/// call would have them twice, so the code no longer invites it to.
+pub(in crate::node) fn stored_a_part(
+    error: Status,
+    earlier: u64,
+    added: u64,
+    first_id: u64,
+) -> Status {
+    let whose = match (earlier, added) {
+        (0, 0) => return error,
+        (0, _) => format!(", from id {first_id} on"),
+        (_, 0) => ", all by earlier tries".into(),
+        _ => format!(", {earlier} by earlier tries and the others from id {first_id} on"),
+    };
+    let code = match error.code() {
+        tonic::Code::Unavailable => tonic::Code::Aborted,
+        code => code,
+    };
+    let message = format!(
+        "{} rows of this call are stored{whose}; send only those behind them. The next one \
+         failed: {}",
+        earlier + added,
+        error.message()
+    );
+    a_part_is_stored(&error, code, &message)
+}
+
+/// Have the records of a write in the shard's log, before the shard applies it. `None`
+/// without a log. The caller ends it with [`settle`].
+pub(in crate::node) fn stage(
+    wal_slot: &mut Option<WalWriter>,
+    ops: impl IntoIterator<Item = wal_record::Op>,
+) -> Result<Option<wal::Staged>, Status> {
+    let Some(wal) = wal_slot.as_mut() else {
+        return Ok(None);
+    };
+    let staged = wal.stage(ops);
+    staged
+        .map(Some)
+        .map_err(|error| refuse_unstored("log the write", &error))
+}
+
+/// Keep the records of a write that the shard `has_applied`, and take the others back.
+pub(in crate::node) fn settle(
+    wal_slot: &mut Option<WalWriter>,
+    staged: Option<wal::Staged>,
+    has_applied: bool,
+) {
+    let (Some(wal), Some(staged)) = (wal_slot.as_mut(), staged) else {
+        return;
+    };
+    match has_applied {
+        true => wal.commit(staged),
+        false => wal.withdraw(staged),
     }
 }
 
-/// Retire the log after `what`, a step into its directory, failed.
-pub(super) fn retire_log(wal_slot: &mut Option<WalWriter>, what: &str, error: &str) {
-    let Some(wal) = wal_slot.take() else { return };
-    let dir = wal.dir().to_path_buf();
-    drop(wal);
-    let broken = dir.with_extension("broken");
-    eprintln!(
-        "wal: {what} {} failed ({error}); retiring the log as {} — this shard continues \
-         UNLOGGED and can no longer be resharded from its log (rebuild required)",
-        dir.display(),
-        broken.display()
-    );
-    if let Err(e) = std::fs::rename(&dir, &broken) {
-        eprintln!("wal: could not rename the broken generation: {e}");
+/// [`settle`] for an applied write with vectors of `dim`.
+pub(in crate::node) fn settle_vectors(
+    guard: &mut ShardState,
+    staged: Option<wal::Staged>,
+    dim: usize,
+) -> Result<(), Status> {
+    let (Some(wal), Some(staged)) = (guard.wal.as_mut(), staged) else {
+        return Ok(());
+    };
+    let config = guard.index.as_ref().map(VectorIndex::backend_config);
+    match config {
+        Some(Ok(config)) => {
+            wal.commit_vectors(staged, dim as u32, &config);
+            Ok(())
+        }
+        Some(Err(error)) => {
+            wal.commit(staged);
+            Err(Status::internal(format!(
+                "the vectors are stored, but not how: read vector backend config: {error}"
+            )))
+        }
+        None => {
+            wal.commit(staged);
+            Ok(())
+        }
+    }
+}
+
+/// Refuse vectors that the log can't hold beside those it has.
+pub(in crate::node) fn check_log_takes_dimension(
+    guard: &ShardState,
+    dim: usize,
+) -> Result<(), Status> {
+    match guard.wal.as_ref() {
+        Some(wal) if !wal.takes_dimension(dim as u32) => Err(Status::failed_precondition(format!(
+            "the log of this shard at {} holds vectors of dimension {}, so it takes none of \
+             dimension {dim}; rebuild the shard to change it",
+            wal.dir().display(),
+            wal.manifest().dim
+        ))),
+        _ => Ok(()),
     }
 }
 

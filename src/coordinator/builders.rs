@@ -126,8 +126,10 @@ impl CoordinatorServiceImpl {
 
     /// Serve single dense leaves over the streaming protocol: shards emit
     /// above the relayed floor and this coordinator holds the only top-k.
-    /// Results are identical to the unary fan-out; the modes differ in where
-    /// pruning happens, not in what they return. A plan that needs a
+    /// An exhaustive scan returns the rows of the unary fan-out: the modes
+    /// differ there in where pruning happens, not in what they return. A
+    /// search that walks an HNSW graph can return slightly different rows,
+    /// because its shards widen their walks together. A plan that needs a
     /// unary-only technique still runs unary and says why
     /// (`DenseExecutionOutcome.unary_reason`). On unless turned off here, as in
     /// the serving binary (`--stream-search`).

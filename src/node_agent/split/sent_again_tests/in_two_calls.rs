@@ -1,5 +1,7 @@
 use super::*;
 use crate::pb::{AddDocumentsResponse, AddVectorsResponse, RowRef};
+use crate::wal::faults::{self, Step};
+use crate::write_outcome::has_stored_nothing;
 
 /// A shard and the one who writes to it.
 struct Written {
@@ -272,4 +274,68 @@ async fn vectors_for_documents_that_were_given_up_are_not_of_the_call() {
     assert_eq!((answer.already_stored, answer.added), (1, ALL - 1));
     assert_eq!(shard.slots().await, (2 + ALL, 2 + ALL));
     shard.end();
+}
+
+/// The log takes one row of the second try and no more. The writer hears how many rows of the
+/// call are stored, by which try, and that nothing invites it to send all of it as a new call.
+/// The third try goes on behind them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_the_log_cuts_short_leaves_its_rows_for_the_next() {
+    let mut shard = Written::new("log-cut-short").await;
+    let first = shard.broken_documents(0..BEFORE, None).await;
+    let fail_after_one_row = |shard: &Written| {
+        faults::fail(&shard.dir, Step::Write, 2, 1);
+    };
+    let refused_with = |refused: tonic::Status| {
+        assert_eq!(refused.code(), Code::Aborted, "{refused}");
+        assert!(!has_stored_nothing(&refused), "{refused:?}");
+        let says = format!("{} rows of this call are stored, {BEFORE} by", BEFORE + 1);
+        assert!(refused.message().starts_with(&says), "{refused}");
+    };
+    fail_after_one_row(&shard);
+    refused_with(shard.documents(first, 0..ALL, None).await.unwrap_err());
+    let answer = shard.documents(first, 0..ALL, None).await.unwrap();
+    assert_eq!((answer.already_stored, answer.added), (BEFORE + 1, 1));
+    let row = answer.first_row;
+
+    let first = shard.broken_vectors(0..BEFORE, row.clone()).await;
+    fail_after_one_row(&shard);
+    let refused = shard.vectors(first, 0..ALL, row.clone()).await;
+    refused_with(refused.unwrap_err());
+    let answer = shard.vectors(first, 0..ALL, row).await.unwrap();
+    assert_eq!((answer.already_stored, answer.added), (BEFORE + 1, 1));
+    assert_eq!(shard.slots().await, (ALL, ALL));
+    shard.assert_paired().await;
+    shard.end();
+}
+
+/// The log takes the first vectors of the shard, but can't write down how they are stored yet.
+/// They count for their call all the same, also when it is the writer's first one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_vectors_count_for_their_call_while_the_log_owes_how_they_are_stored() {
+    for has_documents in [true, false] {
+        let label = format!("again-in-two-owed-{has_documents}");
+        let dir = directory(&label);
+        let node = open_node(&dir.join("shard")).await;
+        let mut shard = Written {
+            dir,
+            node,
+            calls: 0,
+        };
+        let mut row = None;
+        if has_documents {
+            row = shard.documents(0, 0..ALL, None).await.unwrap().first_row;
+        }
+        // Without documents the first vector opens its file first.
+        let steps = usize::from(!has_documents);
+        faults::fail(&shard.dir, Step::Open, steps, 1);
+        let first = shard.vectors(0, 0..ALL, row.clone()).await.unwrap();
+        assert!(!faults::clear(&shard.dir), "{label}: it has failed");
+        assert_eq!((first.already_stored, first.added), (0, ALL), "{label}");
+        let first = shard.calls;
+        let again = shard.vectors(first, 0..ALL, row).await.expect(&label);
+        assert_eq!((again.already_stored, again.added), (ALL, 0), "{label}");
+        assert_eq!(shard.slots().await.1, ALL, "{label}");
+        shard.end();
+    }
 }

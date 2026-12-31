@@ -147,8 +147,8 @@ async fn the_answer_of_a_race_winner_that_is_lost_while_it_waits_stands() {
             let rows = if more { [1, 2] } else { [1, 11] };
             assert_eq!(ids(&result), rows, "{case}");
             assert_eq!(skipped(&result), 1, "{case}");
+            says_skipped(&coordinator, &[0]);
             let outcome = coordinator.request_outcome().unwrap();
-            assert_eq!(outcome.status, QueryStatus::Success, "{case}");
             assert_eq!(outcome.coverage.shards_complete, 2, "{case}");
         }
     }
