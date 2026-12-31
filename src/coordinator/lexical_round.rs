@@ -3,7 +3,8 @@
 use super::lexical_stream::ToldBelow;
 use super::*;
 use crate::bm25_start::Bm25Start;
-use crate::pb::QueryStage;
+use crate::pb::QueryIssueReason::ShardTimeout;
+use crate::pb::{QueryIssue, QueryStage};
 
 struct PreparedRound<'a> {
     request: Bm25QueryRequest,
@@ -174,28 +175,9 @@ impl CoordinatorServiceImpl {
             }))
         });
         let mut tasks = self.spawn_bm25_round(round, mask, relay, stream_heap.clone())?;
-        let mut replies = Vec::new();
-        while let Some(joined) = tasks.join_next().await {
-            let (shard, elapsed, reply) =
-                joined.map_err(|e| Status::internal(format!("bm25 query task failed: {e}")))?;
-            match reply {
-                Ok((told, reply)) => {
-                    let news = !self.lost_below(shard, &told.1);
-                    self.first_read_told(shard, told.0, told.1)?;
-                    match reply {
-                        Some(reply) => replies.push((elapsed, reply)),
-                        None if news => return Ok(None),
-                        None => return Err(incomplete(shard)),
-                    }
-                }
-                Err(error) if self.lose_shard(shard, QueryStage::Lexical, &error, elapsed) => {
-                    if stream_enabled {
-                        return Ok(None);
-                    }
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        let Some(mut replies) = self.bm25_replies(&mut tasks).await? else {
+            return Ok(None);
+        };
         if replies.is_empty() {
             self.require_an_answer()?;
         }
@@ -232,6 +214,46 @@ impl CoordinatorServiceImpl {
             summaries.3,
             prune,
         )))
+    }
+
+    /// What the shards of one pass answered. None when the pass must run again.
+    ///
+    /// A shard that was silent, or a node below a relay, used up the time that all of
+    /// them have. The others still awaited are heard too then: another pass would wait
+    /// for a second silent one all over again.
+    async fn bm25_replies(
+        &self,
+        tasks: &mut tokio::task::JoinSet<RoundTask>,
+    ) -> Result<Option<Vec<(Duration, Bm25Reply)>>, Status> {
+        let mut replies = Vec::new();
+        let mut again = false;
+        let late = |error: &Status| error.code() == tonic::Code::DeadlineExceeded;
+        while let Some(joined) = tasks.join_next().await {
+            let (shard, elapsed, reply) =
+                joined.map_err(|e| Status::internal(format!("bm25 query task failed: {e}")))?;
+            match reply {
+                Ok((told, reply)) => {
+                    let news = !self.lost_below(shard, &told.1);
+                    let silent = |issue: &QueryIssue| issue.reason() == ShardTimeout;
+                    let waited = told.1.iter().any(silent);
+                    self.first_read_told(shard, told.0, told.1)?;
+                    match reply {
+                        Some(reply) => replies.push((elapsed, reply)),
+                        None if news && waited => again = true,
+                        None if news => return Ok(None),
+                        None => return Err(incomplete(shard)),
+                    }
+                }
+                Err(error) if self.lose_shard(shard, QueryStage::Lexical, &error, elapsed) => {
+                    again |= self.bm25_stream;
+                    if again && !late(&error) {
+                        return Ok(None);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok((!again).then_some(replies))
     }
 
     fn spawn_bm25_round(

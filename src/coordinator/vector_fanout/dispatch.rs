@@ -66,7 +66,8 @@ pub(in crate::coordinator) struct VectorAsk<'a> {
 /// Which copies of its shards a pass may ask, and which of two first.
 #[derive(Clone, Copy)]
 pub(in crate::coordinator) enum CopiesAsked<'a> {
-    /// The primary first, and its replica by failover or hedge.
+    /// The primary first, unless the request waited for it in vain, and its replica by
+    /// failover or hedge.
     Both,
     /// The copy that answered an earlier pass first, then the other.
     AfterPass(&'a AnsweredBy),
@@ -423,6 +424,10 @@ impl CoordinatorServiceImpl {
         (alone, asked): (&AskedAlone, CopiesAsked<'_>),
         done_tx: mpsc::Sender<ShardReply>,
     ) -> Result<tokio::task::JoinSet<()>, Status> {
+        let replicas_first = match asked {
+            CopiesAsked::Both => self.replicas_first(),
+            CopiesAsked::AfterPass(_) => Vec::new(),
+        };
         let mut workers = tokio::task::JoinSet::new();
         for shard in 0..self.node_addrs.len() {
             if mask.is_some_and(|m| m.skipped[shard]) || self.shard_lost(shard) {
@@ -431,7 +436,10 @@ impl CoordinatorServiceImpl {
             let primary = self.node_client(&self.node_addrs[shard])?;
             let replica = self.replica_addrs.get(shard).and_then(|r| r.as_deref());
             let replica = replica.map(|addr| self.node_client(addr)).transpose()?;
-            let first = asked.first(shard as u32);
+            let first = match replicas_first.contains(&(shard as u32)) {
+                true => Leg::Replica,
+                false => asked.first(shard as u32),
+            };
             let copies = alone.copies((shard as u32, first), primary, replica);
             let ctx = ctx.clone();
             let hedge_delay = self.knobs.hedge_delay();

@@ -254,8 +254,7 @@ fn of_two_relays_with_silent_children_the_one_with_more_left_is_in_the_answer() 
 
 /// Shard 1 is silent in both copies of its relay, and shard 2 only at the relay that is
 /// asked first. The other copies are asked for what they have, not for a whole answer
-/// first, so there is one wait at each copy and no more. Some searches ask the relay for
-/// its state and then scan it, and wait for shard 2 both times in their first run.
+/// first, so there is one wait at each copy and no more.
 #[test]
 fn a_shard_silent_in_both_copies_is_waited_for_once_at_each_beside_another_relay() {
     let ways = [(false, false), (false, true), (true, false), (true, true)];
@@ -283,12 +282,13 @@ fn a_shard_silent_in_both_copies_is_waited_for_once_at_each_beside_another_relay
         let waited = began.elapsed();
         let without_it = (0..4).chain(8..20).collect::<Vec<u64>>();
         assert_eq!(answer, (without_it, (4, 1)), "{case}");
-        let asks_first = match by {
-            By::Vector | By::Both => !heard,
-            By::Words => stream && heard,
-            By::Cascade | By::Listing => false,
+        // A hybrid's first question goes to both copies at once. The one that is well
+        // answers it, and nobody learns that the other is silent.
+        let waits = if matches!(by, By::Both) && !heard {
+            12
+        } else {
+            9
         };
-        let waits = if asks_first { 12 } else { 9 };
         assert!(waited < shard_timeout * waits / 4, "{case}: {waited:?}");
     });
 }

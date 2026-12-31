@@ -71,6 +71,16 @@ pub(super) struct KnownCopies {
     pub(super) replica_failed: Vec<(usize, Status)>,
 }
 
+impl KnownCopies {
+    /// What the request of `coordinator` found out before its first run.
+    pub(super) fn of(coordinator: &CoordinatorServiceImpl) -> Self {
+        Self {
+            on_replica: coordinator.replicas_first(),
+            ..Default::default()
+        }
+    }
+}
+
 impl StreamRun<'_> {
     /// Whether every shard read the rows the seed did ([`Seed::stood_by`]),
     /// and the answer still holds them. A shard given back to the copy that

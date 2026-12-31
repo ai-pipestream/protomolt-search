@@ -423,6 +423,20 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// The shards whose primary the request waited for in vain, and whose replica it has
+    /// to ask first now: waiting once more would leave no time for the other.
+    pub(in crate::coordinator) fn replicas_first(&self) -> Vec<u32> {
+        let Some(scope) = &self.request_scope else {
+            return Vec::new();
+        };
+        let late = |shard: &usize| {
+            let replica = self.replica_addrs.get(*shard).and_then(Option::as_deref);
+            replica.is_some_and(|it| scope.waited_for(*shard, &self.node_addrs[*shard], it))
+        };
+        let shards = (0..self.node_addrs.len()).filter(late);
+        shards.map(|shard| shard as u32).collect()
+    }
+
     /// Where `shard` is asked, or its replica when the request reads both.
     fn copy_address(&self, shard: usize, by_replica: bool) -> &str {
         let replica = self.replica_addrs.get(shard).and_then(Option::as_deref);

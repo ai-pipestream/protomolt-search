@@ -423,7 +423,8 @@ impl CoordinatorServiceImpl {
         }
         self.ensure_shard_vector_rows().await?;
         let Some(seeded) = self.stream_seed(query).await? else {
-            return self.run_unseeded(query, &KnownCopies::default()).await;
+            let known = KnownCopies::of(self);
+            return self.run_unseeded(query, &known).await;
         };
         let known = KnownCopies {
             on_replica: seeded.on_replica(),
@@ -479,7 +480,7 @@ impl CoordinatorServiceImpl {
         mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Option<StreamRunResult>, Status> {
         self.validate_stream_query(query)?;
-        let mut run = self.start_stream_run(query, mask, None, &KnownCopies::default())?;
+        let mut run = self.start_stream_run(query, mask, None, &KnownCopies::of(self))?;
         if let Err(status) = run.collect(self).await {
             return Err(run.end(status));
         }
