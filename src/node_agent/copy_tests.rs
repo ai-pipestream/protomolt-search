@@ -112,10 +112,12 @@ async fn a_copy_begun_from_a_lost_primary_keeps_its_rows_from_the_next() {
         let node = agent.served("s0").unwrap().node;
         assert_eq!(documents_of(&node).await, copied[0]);
     }
-    // An image that does not come leaves the copy as it is.
+    // A source that does not answer leaves the copy as it is.
     let (action, source) = copy_from("a", "http://127.0.0.1:1");
     let stopped = agent.install_copy(&action, &source, &plan).await.err();
-    assert!(stopped.unwrap().contains("install from"));
+    assert!(stopped.is_some());
+    let node = agent.served("s0").unwrap().node;
+    assert_eq!(documents_of(&node).await, copied[0]);
     let installs = agent.inner.stats.installs.load(Ordering::Relaxed);
     assert_eq!(installs, 1);
     agent.stop();

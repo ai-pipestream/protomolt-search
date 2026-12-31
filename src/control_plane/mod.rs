@@ -14,7 +14,7 @@ mod grants;
 mod log_position;
 #[cfg(feature = "net")]
 pub(crate) use self::log_position::{
-    are_of_one_shard, has_all_of, has_all_of_in_log, names_no_record,
+    are_of_one_shard, has_all_of, has_all_of_in_log, names_no_record, went_on_before,
 };
 mod membership;
 mod moves;

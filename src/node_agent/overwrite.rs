@@ -1,7 +1,8 @@
 //! The last check before an image goes over a copy here: whatever the plan said when
 //! it was made, the image must have every record that the copy can have. The plane
-//! makes the same comparison when it plans ([`crate::control_plane::has_all_of_in_log`]);
-//! the node makes it again with what both sides hold right then.
+//! makes the same comparisons when it plans ([`crate::control_plane::has_all_of_in_log`]
+//! for a copy made before its primary took over, [`crate::control_plane::went_on_before`]
+//! for one that follows it); the node makes them again with what both sides hold then.
 
 use tonic::Request;
 
@@ -51,9 +52,7 @@ impl NodeAgent {
     ) -> Result<(), String> {
         let manifest = &image.manifest;
         let in_the_log = |live: &&HealthResponse| {
-            live.wal_log_id == manifest.wal_log_id
-                && live.wal_generation == manifest.wal_generation
-                && live.wal_high_watermark <= manifest.wal_high_watermark
+            live.wal_log_id == manifest.wal_log_id && live.wal_generation == manifest.wal_generation
         };
         // Which log a compaction made the image's log from is the source's to say,
         // and only an answer from that log, given before the image, says it.
@@ -89,21 +88,38 @@ impl NodeAgent {
             .await
             .map_err(|e| format!("health of shard {shard_id:?}: {e}"))?
             .into_inner();
+        // A copy that follows `source` has records of its log alone, so it lacks none
+        // of them, unless that log went on from the copy's before where the copy
+        // stands (as after a restore of the source from an older image). Any other
+        // copy (one that led, or followed another node) has to be shown to lack
+        // nothing: the plane asks the same of a copy made before its primary took over.
+        let follows_the_source = placed.goes_on_from(&source.node_id);
         let Some(here) = position_here(&placed, &health) else {
-            return match health.document_slots {
-                0 => Ok(()),
+            return match (follows_the_source, health.document_slots) {
+                (true, _) | (_, 0) => Ok(()),
                 _ => Err(keeps_its_rows("states no place in a log")),
             };
         };
+        if follows_the_source {
+            if !crate::control_plane::went_on_before(of_source, &here) {
+                return Ok(());
+            }
+            let why = format!(
+                "stands at record {} of log {:?}, past where the log of node {:?} (record {} of \
+                 log {:?}) went on from it",
+                here.clock, here.log_id, source.node_id, of_source.clock, of_source.log_id
+            );
+            return Err(keeps_its_rows(&why));
+        }
         // A copy with no row, in a log that names no record, has nothing to lose.
         let is_empty = crate::control_plane::names_no_record(&here) && health.document_slots == 0;
         if is_empty || crate::control_plane::has_all_of_in_log(of_source, &here, of_source) {
             return Ok(());
         }
         let why = format!(
-            "stands at record {} of log {:?}, which record {} of log {:?} on node {:?} does not \
-             place behind it",
-            here.clock, here.log_id, of_source.clock, of_source.log_id, source.node_id
+            "follows no copy of node {:?} and stands at record {} of log {:?}, which record {} \
+             of log {:?} there does not place behind it",
+            source.node_id, here.clock, here.log_id, of_source.clock, of_source.log_id
         );
         Err(keeps_its_rows(&why))
     }

@@ -601,7 +601,13 @@ fn a_copy_in_a_log_apart_from_the_primary_is_neither_counted_nor_replaced() {
         report_replica(&plane, &b, copy_of(Primary, 100, Some("log-a")), 1);
         report_replica(&plane, &c, copy_of(Replica, 100, Some("log-a")), 1);
         plane.reconcile(false, 2).unwrap();
-        report_replica(&plane, &b, copy_of(Primary, 80, Some("log-r")), 3);
+        // `log-r` went on from `log-a` at record 100.
+        let mut restored = copy_of(Primary, 80, Some("log-r"));
+        restored.log_position.as_mut().unwrap().earlier = vec![crate::pb::LogEnd {
+            log_id: "log-a".into(),
+            end_clock: 100,
+        }];
+        report_replica(&plane, &b, restored, 3);
         report_replica(&plane, &c, copy_of(Replica, 110, Some("log-a")), 3);
         if has_d {
             join(&plane, "d", 3);
@@ -629,29 +635,27 @@ fn a_copy_in_a_log_apart_from_the_primary_is_neither_counted_nor_replaced() {
     }
 }
 
-/// `c` comes back at the start of a log that names no record. With no row it has
-/// nothing of its own and stands apart from nothing; with rows (files of an older
-/// version, or a lost state file) it is kept like any copy apart from `b`: no image
-/// is planned over it, and the plan names it.
+/// The copy on `c`, made before `b` took over, comes back at the start of a log that
+/// names no record. With no row it has nothing of its own and takes an image; with
+/// rows (files of an older version, or a lost state file) it is kept like any old copy
+/// that `b` is not shown to have every record of: no image is planned over it, and
+/// the plan names it.
 #[test]
 fn a_copy_at_the_start_of_a_log_is_empty_only_without_rows() {
     for rows in [0, 80] {
         let plane = DurableControlPlane::in_memory(policy());
-        let [b, c] = ["b", "c"].map(|id| join(&plane, id, 0));
-        report_replica(&plane, &b, copy_of(Primary, 100, Some("log-a")), 1);
-        report_replica(&plane, &c, copy_of(Replica, 100, Some("log-a")), 1);
-        plane.reconcile(false, 2).unwrap();
+        c_has_more_than_b_and_no_node_is_free(&plane);
+        let c = join(&plane, "c", BACK + 1);
         let mut start = copy_of(Replica, rows, Some("log-new"));
         start.log_position.as_mut().unwrap().clock = 0;
-        report_replica(&plane, &c, start, 3);
-        let plan = plane.reconcile(false, 4).unwrap().0;
+        report_replica(&plane, &c, start, BACK + 1);
+        let plan = plane.reconcile(false, BACK + 2).unwrap().0;
         let targets: Vec<_> = copies_planned(&plan)
             .into_iter()
             .map(|it| it.target_node_id)
             .collect();
-        if rows > 0 {
-            assert!(targets.is_empty(), "{rows} rows: {plan:?}");
-        }
+        let wanted: &[&str] = if rows == 0 { &["c"] } else { &[] };
+        assert_eq!(targets, wanted, "{rows} rows: {plan:?}");
         let mut refused = plan.refused_actions.iter();
         let names_c = refused.any(|it| it.reason.contains("node \"c\""));
         assert_eq!(names_c, rows > 0, "{rows} rows: {:?}", plan.refused_actions);

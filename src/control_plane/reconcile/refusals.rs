@@ -70,8 +70,8 @@ impl DurableControlPlane {
             let how = match copy.is_of_an_earlier_primary {
                 true => "was made before the primary took over",
                 false => {
-                    "stands in a log that the primary's does not place behind it, as after \
-                          a restore of the primary from an older image,"
+                    "stands past where the primary's log went on from its own, as after a \
+                          restore of the primary from an older image,"
                 }
             };
             reason += &format!(

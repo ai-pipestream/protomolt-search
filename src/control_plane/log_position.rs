@@ -17,6 +17,14 @@ pub(crate) fn has_all_of(position: &LogPosition, other: &LogPosition) -> bool {
 /// earlier identities of `target`, the log of the primary: the comparison the plane makes
 /// before it plans an image over a copy, and the node of that copy before the image goes
 /// over it.
+/// Whether the log at `one` went on from that of a copy at `other` before where that
+/// copy stands ([`StoredLogPosition::went_on_before`]).
+#[cfg(feature = "net")]
+pub(crate) fn went_on_before(one: &LogPosition, other: &LogPosition) -> bool {
+    let [one, other] = [one, other].map(|it| StoredLogPosition::from(it.clone()));
+    one.went_on_before(&other)
+}
+
 /// Whether the log at `position` names no record ([`StoredLogPosition::names_no_record`]).
 #[cfg(feature = "net")]
 pub(crate) fn names_no_record(position: &LogPosition) -> bool {
@@ -204,6 +212,20 @@ impl StoredLogPosition {
     /// in the log of `target` stands in that log's earlier identities too.
     pub(super) fn has_all_of_in_log(&self, other: &Self, target: &Self) -> bool {
         (self.with_lineage_of(target)).has_all_of(&other.with_lineage_of(target))
+    }
+
+    /// Whether this log went on from the log of a copy at `other` before where that
+    /// copy stands: it names that log (as an identity before a restart, the log a
+    /// compaction made it from, or one it took in) with an end before `other`'s
+    /// clock. The copy then has records past that end, which this log lacks.
+    pub(super) fn went_on_before(&self, other: &Self) -> bool {
+        let end = |log_id: &str, end_clock: u64| log_id == other.log_id && end_clock < other.clock;
+        let from = self.made_from.iter();
+        let made_from = from.clone().any(|it| end(&it.log_id, it.end_clock));
+        let before_it = from.flat_map(|it| it.earlier.iter());
+        made_from
+            || (self.earlier.iter().chain(before_it)).any(|it| end(&it.log_id, it.end_clock))
+            || self.took_in.iter().any(|it| end(&it.log_id, it.end_clock))
     }
 
     /// Whether the log of a copy here names no record: none in it, no compaction

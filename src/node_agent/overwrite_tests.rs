@@ -22,11 +22,11 @@ async fn source_a(it: &Move) -> ShardReplicaState {
     source.unwrap().clone()
 }
 
-/// `c` followed `a` in a log that `a` no longer places behind its own, as when `a`
-/// went on from an older image of the shard: `c` keeps its rows, and the error names
-/// the way out. So it does at the start of such a log, with rows in its files (of an
-/// older version, or with a lost state file). Then the same copy back in `a`'s log
-/// takes the image.
+/// `c` followed another node, in a log that `a` does not place behind its own, as a
+/// copy does that was made before `a` took over: `c` keeps its rows, and the error
+/// names the way out. So it does at the start of such a log, with rows in its files
+/// (of an older version, or with a lost state file). Then the same copy as a copy of
+/// `a` takes the image.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_in_a_log_the_source_does_not_place_keeps_its_rows() {
     let it = two_copies("overwrite-apart").await;
@@ -39,6 +39,7 @@ async fn a_copy_in_a_log_the_source_does_not_place_keeps_its_rows() {
             placed.cursor_log = "a log that the source does not place".into();
             placed.cursor_log_made_from = None;
             placed.cursor_log_earlier.clear();
+            placed.image_of = "b".into();
             if at_the_start {
                 placed.cursor_clock = 0;
             }
@@ -129,5 +130,42 @@ async fn the_check_of_an_image_asks_for_an_answer_in_its_log() {
     }
     image.discard().await;
     it.a.stop();
+    it.ended();
+}
+
+/// `c` follows `a`, at a record of the identity that `a`'s log wrote under before a
+/// restart, past where that identity ended, as when `a` went on from an older image:
+/// `c` keeps its rows, though it follows `a`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_past_where_its_source_went_on_keeps_its_rows() {
+    let it = two_copies("overwrite-went-on").await;
+    let a = super::lead_tests::started_again(&it, &it.a).await;
+    a.register().await.unwrap();
+    a.lead_once().await.unwrap();
+    a.report_all().await.unwrap();
+    let addr = a.shard_addr("s0").unwrap();
+    let live = super::host::node_health(&addr, Default::default())
+        .await
+        .unwrap();
+    let Some(before) = live.wal_earlier_logs.first().cloned() else {
+        panic!("no identity before the restart: {live:?}");
+    };
+    it.c.update_placed("s0", |placed| {
+        placed.cursor_log = before.log_id.clone();
+        placed.cursor_clock = before.end_clock + 1;
+        placed.cursor_log_made_from = None;
+        placed.cursor_log_earlier.clear();
+    })
+    .unwrap();
+    assert!(it.c.placed("s0").unwrap().goes_on_from("a"));
+    let source = source_a(&it).await;
+    let node = it.c.served("s0").unwrap().node;
+    let checked = it.c.lacks_rows_of_source(&node, &source).await;
+    let refused = checked
+        .err()
+        .expect("the image of a would go over the copy");
+    assert!(refused.contains("went on from it"), "{refused}");
+    assert!(refused.contains("give-up-copy --data-dir="), "{refused}");
+    a.stop();
     it.ended();
 }

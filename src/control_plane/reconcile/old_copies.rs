@@ -15,16 +15,17 @@ fn confirmed_position(copy: &StoredReplica) -> Option<&StoredLogPosition> {
     copy.log_position.as_ref().filter(|_| copy.confirmed)
 }
 
-/// Whether `copy` and `primary` are both confirmed in logs that neither places
-/// behind the other, as a copy is after its primary was restored from an older
-/// image: the copy can have records that the primary lacks, and follows it no more.
+/// Whether the confirmed log of `primary` went on from that of `copy` before where
+/// `copy` stands, as after a restore of the primary from an older image: the copy
+/// has records past that end, which the primary lacks, and follows it no more.
+/// Logs that name nothing of each other prove nothing here (a log that took more
+/// compactions than its name keeps track of is one).
 pub(super) fn stands_apart(copy: &StoredReplica, primary: &StoredReplica) -> bool {
-    let target = confirmed_position(primary);
-    target.is_some_and(|target| {
-        confirmed_position(copy).is_some()
-            && !has_all_of(primary, copy, target)
-            && !has_all_of(copy, primary, target)
-    })
+    let (Some(copy), Some(primary)) = (confirmed_position(copy), confirmed_position(primary))
+    else {
+        return false;
+    };
+    primary.went_on_before(copy)
 }
 
 impl DurableControlPlane {
@@ -51,15 +52,16 @@ impl DurableControlPlane {
     /// The active nodes whose copy of the shard can have records that `primary`
     /// lacks. One made before `primary` took over can, unless confirmed positions on
     /// both sides show that `primary` has every record of it (a copy that led states
-    /// none until it has an image); so can one in a log that [`stands_apart`] from
-    /// the primary's.
+    /// none until it has an image; one that is not ready still states what it holds);
+    /// so can one in a log that [`stands_apart`] from the primary's.
     pub(super) fn with_records_of_its_own(
         state: &StoredState,
         primary: &StoredReplica,
     ) -> BTreeSet<String> {
         let target = confirmed_position(primary);
         let has_all = |copy: &StoredReplica| {
-            copy.is_sure() && target.is_some_and(|target| has_all_of(primary, copy, target))
+            let is_confirmed = confirmed_position(copy).is_some();
+            is_confirmed && target.is_some_and(|target| has_all_of(primary, copy, target))
         };
         let can_have_more = |copy: &StoredReplica| {
             copy.is_of_an_earlier_primary && !has_all(copy) || stands_apart(copy, primary)
