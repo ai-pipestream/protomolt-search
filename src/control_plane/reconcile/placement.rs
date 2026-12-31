@@ -370,7 +370,7 @@ impl DurableControlPlane {
         targets.len()
     }
 
-    /// The nodes whose copy of the shard was made before `primary` took over and
+    /// The active nodes whose copy of the shard was made before `primary` took over and
     /// can have records that `primary` lacks: no log position shows that `primary`
     /// has every record of it. A copy that led states none until it has an image.
     fn with_records_of_its_own(state: &StoredState, primary: &StoredReplica) -> BTreeSet<String> {
@@ -380,6 +380,7 @@ impl DurableControlPlane {
         copies
             .filter(|copy| copy.shard_id == primary.shard_id && copy.node_id != primary.node_id)
             .filter(|copy| copy.is_of_an_earlier_primary && !copy.removed && !has_all(copy))
+            .filter(|copy| Self::active_node(state, &copy.node_id))
             .map(|copy| copy.node_id.clone())
             .collect()
     }

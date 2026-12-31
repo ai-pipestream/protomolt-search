@@ -430,7 +430,7 @@ fn a_copy_whose_node_is_lost_does_not_hold_the_next_one_off() {
     let copy = action(&it.plan(BACK), CopyReplica);
     assert_eq!(copy.target_node_id, "c");
     for node in [&it.first, &it.b] {
-        renew(&it.plane, node, 20_000);
+        renew(&it.plane, node, 15_000);
     }
     let plan = it.plan(LATER);
     let targets: Vec<_> = copies_planned(&plan)
