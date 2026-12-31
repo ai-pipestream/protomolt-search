@@ -319,7 +319,16 @@ that failed. Nothing of the first run is kept, so no answer mixes two copies.
   it could answer. One with none left gives no reason. To count them it waits for
   its other nodes as long as a version check may take. When the other copy was
   asked for a whole answer too and refused, a third run takes the part of the
-  better one, unless an earlier run's answer has it already.
+  better one, unless an earlier run's answer has it already. A relay that failed
+  because a node below it stayed silent has used up most of the shard timeout. The
+  other copy is told how little is left, so that it can still say what it lacks. If it
+  wasn't asked in that run, the next one asks it for its part at once, and a third run
+  takes the first copy's part if that has more shards.
+- When the primary relay lacks a shard and its replica refuses because of the state
+  it is in (`FAILED_PRECONDITION`, as when its shards lack rows), the answer has the
+  primary's part. The other way round the primary's refusal ends the search, as
+  everywhere. A search that wants every shard is refused, and so is one
+  whose request a copy calls invalid or forbidden.
 - The query timeout covers both runs. The second one gets what the first left,
   and ends early enough for a partial answer of the first to be returned.
 - The answer is WARN with one `STARTED_OVER` for each shard whose copy failed,

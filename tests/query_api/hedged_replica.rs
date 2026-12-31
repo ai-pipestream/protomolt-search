@@ -2,11 +2,11 @@
 //! answer to which it gave a part says so, on every route, and changes in nothing
 //! else. An answer of the primaries alone says nothing.
 
-use super::behind_relays::{each_by_its_own_clock, Search, SEARCHES, TIMEOUT};
+use super::behind_relays::{Search, SEARCHES, TIMEOUT};
 use super::copied_relays::over_copied_relays;
 use super::replica_failover::{ask_of, dense_page, health, ROUTES};
 use super::*;
-use common::in_process_node::after;
+use common::in_process_node::{after, each_by_its_own_clock};
 use pipestream_search::coordinator::FanoutLimits;
 use pipestream_search::pb::{
     AggregateResponse, BooleanQuery, HealthStatus, QueryIssue, QueryIssueReason, QueryRequest,

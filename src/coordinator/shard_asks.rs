@@ -77,7 +77,11 @@ pub(in crate::coordinator) async fn by_deadline<T>(
 /// its own, and its timeout is weighed beside the failure noted here,
 /// where a timeout of the pair as a whole would have replaced it.
 #[derive(Default)]
-pub(in crate::coordinator) struct FailedCopy(std::sync::Mutex<Option<Failed>>);
+pub(in crate::coordinator) struct FailedCopy {
+    failed: std::sync::Mutex<Option<Failed>>,
+    /// When the clock runs out, if it does.
+    until: Option<tokio::time::Instant>,
+}
 
 /// The copy that failed, with its error, of the two that are asked.
 enum Failed {
@@ -87,6 +91,23 @@ enum Failed {
 }
 
 impl FailedCopy {
+    /// For two copies whose clock runs out at `until`.
+    pub(in crate::coordinator) fn until(until: Option<tokio::time::Instant>) -> Self {
+        Self {
+            until,
+            ..Default::default()
+        }
+    }
+
+    /// What `said_ms`, the time a call has by itself, is for the copy asked last: that
+    /// one has what the other left. A relay that knows it can still say what it lacks.
+    pub(in crate::coordinator) fn time_left_ms(&self, said_ms: Option<u32>) -> Option<u32> {
+        said_ms
+            .into_iter()
+            .chain(self.until.map(super::request_entry::ms_until))
+            .min()
+    }
+
     /// The primary failed with `error`, and the replica is awaited.
     pub(in crate::coordinator) fn primary(&self, error: &Status) {
         self.note(Failed::Primary(error.clone()));
@@ -104,13 +125,22 @@ impl FailedCopy {
     }
 
     fn note(&self, failed: Failed) {
-        *self.0.lock().expect("failed copy poisoned") = Some(failed);
+        *self.failed.lock().expect("failed copy poisoned") = Some(failed);
+    }
+
+    /// What one copy failed with while the other is awaited.
+    pub(in crate::coordinator) fn error(&self) -> Option<Status> {
+        let failed = self.failed.lock().expect("failed copy poisoned");
+        match failed.as_ref()? {
+            Failed::Neither => None,
+            Failed::Primary(error) | Failed::Replica(error) => Some(error.clone()),
+        }
     }
 
     /// The shard's error once its clock has run out: `late`, the timeout of
     /// the copy still awaited, beside what the other copy failed with.
     pub(in crate::coordinator) fn timed_out(&self, shard: u32, late: Status) -> Status {
-        let failed = self.0.lock().expect("failed copy poisoned").take();
+        let failed = self.failed.lock().expect("failed copy poisoned").take();
         match failed {
             None => late,
             Some(Failed::Neither) => both_failed(shard, &late, &late),

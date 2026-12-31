@@ -370,6 +370,7 @@ impl CoordinatorServiceImpl {
             hedges: Arc::new(AtomicU64::new(0)),
             hedge_wins: Arc::new(AtomicU64::new(0)),
             terms: self.fanout_terms(),
+            until: None,
         };
         let (hedges, hedge_wins) = (Arc::clone(&ctx.hedges), Arc::clone(&ctx.hedge_wins));
         let raised = Arc::clone(&ctx.raised);
