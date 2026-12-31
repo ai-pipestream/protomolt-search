@@ -210,7 +210,7 @@ type Cutoff = (u64, u64, String);
 /// What a placed copy records once it has the image of `source`. When it follows the
 /// source from there, it no longer leads, and its cursor is at the image's cutoff, with
 /// the earlier logs, so a ready copy states where it stands before its next sync.
-fn note_the_image(
+pub(super) fn note_the_image(
     placed: &mut PlacedShard,
     source: &ShardReplicaState,
     action: &PlacementAction,

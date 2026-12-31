@@ -21,9 +21,11 @@ async fn a_copy_of_a_shard_loaded_from_a_backup_is_given_up_and_takes_it() {
     assert!(refused.contains("restored from a backup"), "{refused}");
     assert!(refused.contains("give-up-copy --data-dir="), "{refused}");
     it.c.report_all().await.unwrap();
+    let record = it.record_of("c").await;
+    assert!(!record.ready, "a copy kept from its image is ready");
     assert!(
-        !it.record_of("c").await.ready,
-        "a copy kept from its image is ready"
+        record.keeps_its_rows,
+        "the plane is not told why: {record:?}"
     );
 
     let shard = it.c.shards().remove("s0").unwrap();
@@ -49,5 +51,5 @@ async fn a_copy_of_a_shard_loaded_from_a_backup_is_given_up_and_takes_it() {
     c.stop();
     it.end();
     assert_eq!(rows, ROWS);
-    assert!(record.ready, "{record:?}");
+    assert!(record.ready && !record.keeps_its_rows, "{record:?}");
 }

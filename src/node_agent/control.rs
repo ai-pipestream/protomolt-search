@@ -187,6 +187,7 @@ impl NodeAgent {
             removed: false,
             given_up: false,
             configured: shard.placed.is_none(),
+            keeps_its_rows: (shard.placed.as_ref()).is_some_and(|it| !it.keeps_its_rows.is_empty()),
         }))
     }
 

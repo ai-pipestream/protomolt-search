@@ -186,6 +186,10 @@ pub(super) struct StoredReplica {
     /// goes to it before it is made again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) is_of_an_earlier_primary: bool,
+    /// The node keeps the copy's rows and turned the primary's image down
+    /// (`ShardReplicaState.keeps_its_rows`), as last reported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) keeps_its_rows: bool,
 }
 
 /// A promotion an operator forced, with what it gave up.

@@ -13,9 +13,9 @@ pub(super) struct Writes {
     /// The number of its log. An image and a compaction begin the next one.
     log: usize,
     /// How far it has read which log of which node.
-    from: Option<(String, usize, usize)>,
+    pub(super) from: Option<(String, usize, usize)>,
     /// It was the primary since its last image.
-    leads: bool,
+    pub(super) leads: bool,
     /// Its node knows that another one has the primary, and takes nothing from
     /// clients.
     pub(super) follows: bool,
@@ -227,7 +227,7 @@ impl Cluster {
                 continue;
             }
             if closed_for == 0 {
-                writes.lead();
+                self.take_the_lead(at, &shard_id);
                 continue;
             }
             let opened = ReportShardRequest {
@@ -245,7 +245,7 @@ impl Cluster {
                 Ok(()) => {
                     let node = &mut self.nodes[at];
                     node.disk.get_mut(&shard_id).unwrap().closed_for = 0;
-                    node.writes.entry(shard_id.clone()).or_default().lead();
+                    self.take_the_lead(at, &shard_id);
                     self.tell(format!("{shard_id} of {node_id} is open again,"));
                     self.tally.opened_again += 1;
                 }
@@ -541,8 +541,15 @@ impl Cluster {
                 refused.shard_id == copy.shard_id
                     && refused.kind() == PlacementActionKind::PromoteReplica
             });
+            // A primary lost before its first client write: the copy lacks only the
+            // records of its takeover, and the plane still waits. Or a copy stands
+            // past where the lost primary took its log in, and the plane waits.
+            let waits = primary.is_some_and(|it| {
+                !lacks
+                    && (self.waits_for_lead_records(it) || self.waits_past_the_takeover(it, &plan))
+            });
             assert!(
-                lacks && named,
+                named && (lacks || waits),
                 "nobody can write to {}, although {} has it (lacks a write: {lacks}, \
                  refusal named: {named}): {primary:?}\n{}\n{:?}",
                 copy.shard_id,

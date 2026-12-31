@@ -22,6 +22,7 @@ mod random_clusters;
 mod reconcile;
 mod replaced;
 mod restarted;
+mod restored_primary;
 mod retired_copies;
 mod slot_limits;
 mod took_in;

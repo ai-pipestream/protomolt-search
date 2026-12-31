@@ -123,6 +123,12 @@ struct Cluster {
     wire: late::Wire,
     tally: Tally,
     told: String,
+    /// How often a check at the end let a shard wait because its primary was lost
+    /// before its first client write.
+    waited_for_lead_records: std::cell::Cell<u64>,
+    /// How often a check at the end let a shard wait because a copy stands past the
+    /// record at which the lost primary took its log in.
+    waited_past_the_takeover: std::cell::Cell<u64>,
 }
 
 fn cluster_of(seed: u64, dice: &mut Dice) -> Cluster {
@@ -148,6 +154,8 @@ fn cluster_of(seed: u64, dice: &mut Dice) -> Cluster {
         moved: BTreeMap::new(),
         wire: late::Wire::new(!seed),
         tally: Tally::default(),
+        waited_for_lead_records: std::cell::Cell::new(0),
+        waited_past_the_takeover: std::cell::Cell::new(0),
     };
     for _ in 0..2 + dice.below(3) {
         cluster.join();
@@ -362,7 +370,11 @@ impl Cluster {
             assert!(
                 holding.is_empty()
                     || holding.contains(&&primary.node_id)
-                    || self.waits_for_a_lost_writer(primary, &plan),
+                    || self.waits_for_a_lost_writer(primary, &plan)
+                    // Lost before its first client write: the plane waits.
+                    || self.waits_for_lead_records(primary)
+                    // A copy stands past where the lost primary took its log in.
+                    || self.waits_past_the_takeover(primary, &plan),
                 "{} is on {holding:?}, but the primary is {}\n{}\n{:?}\n{:?}",
                 primary.shard_id,
                 primary.node_id,
@@ -437,17 +449,53 @@ fn no_listed_removal_takes_the_last_copy_of_a_row() {
 }
 
 /// Seed 309: a node is emptied and another takes its shard over; that one and the
-/// third copy are lost, and the former primary has every write. It stays a
-/// candidate (`ready` is "has its data, may be chosen or forced", not "is
-/// searched"), takes the shard over, and serves. A former primary that said
-/// ready=false until its image would leave the shard with no primary.
+/// third copy are lost before the new primary takes a client write, and the former
+/// primary has every row. The plane waits (the former primary lacks the records
+/// the new one wrote when it took over), and the former primary stays ready (`ready` is
+/// "has its data, may be chosen or forced", not "is searched"), so ForcePromoteReplica
+/// can put it to work. A former primary that said ready=false until its image could not
+/// be forced, and the shard would have no way back.
 #[test]
-fn a_former_primary_with_every_write_takes_the_shard_over_again() {
-    play(309);
+fn a_former_primary_with_every_row_stays_ready_while_the_plane_waits() {
+    let cluster = played(309);
+    assert!(
+        cluster.waited_for_lead_records.get() > 0,
+        "{}",
+        cluster.told
+    );
+    let plan = cluster.plan();
+    let former = plan
+        .replicas
+        .iter()
+        .find(|it| it.shard_id == "root" && it.node_id == "n1");
+    let former = former.unwrap_or_else(|| panic!("{:?}", plan.replicas));
+    assert!(
+        former.ready && former.role() == ShardReplicaRole::Replica,
+        "{former:?}"
+    );
+}
+
+/// Seed 1521: a node takes a shard over at a record before the last one of the old
+/// primary, which wrote one more that no copy had. The new primary is lost, a third copy
+/// has every row of it, and the old primary comes back. The plane waits: it cannot
+/// tell a takeover from an image among the logs the primary took in.
+#[test]
+fn a_copy_past_where_the_lost_primary_took_its_log_in_holds_the_takeover_back() {
+    let cluster = played(1521);
+    assert!(
+        cluster.waited_past_the_takeover.get() > 0,
+        "{}",
+        cluster.told
+    );
 }
 
 /// What the cluster with this seed goes through.
 fn play(seed: u64) -> Tally {
+    played(seed).tally
+}
+
+/// The cluster with this seed, once it has gone through what [`play`] counts.
+fn played(seed: u64) -> Cluster {
     let mut dice = Dice(seed);
     let mut cluster = cluster_of(seed, &mut dice);
     for _ in 0..EVENTS {
@@ -464,5 +512,13 @@ fn play(seed: u64) -> Tally {
     cluster.assert_all_open();
     cluster.assert_writes_go_on();
     cluster.assert_emptied();
-    cluster.tally
+    let waited = cluster.waited_for_lead_records.get();
+    if waited > 0 {
+        eprintln!("seed {seed}: {waited} checks let a shard wait: a primary lost before its first client write");
+    }
+    let waited = cluster.waited_past_the_takeover.get();
+    if waited > 0 {
+        eprintln!("seed {seed}: {waited} checks let a shard wait: a copy past where the lost primary took its log in");
+    }
+    cluster
 }

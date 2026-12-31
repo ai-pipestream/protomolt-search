@@ -129,10 +129,7 @@ impl Cluster {
                 let node = &mut self.nodes[at];
                 node.removed.remove(&action.shard_id);
                 if moves::is_primary(&plan, &node.lease.node_id, &action.shard_id) {
-                    node.writes
-                        .entry(action.shard_id.clone())
-                        .or_default()
-                        .lead();
+                    self.take_the_lead(at, &action.shard_id);
                 }
                 self.take_what_is_due(at, &plan);
             }
@@ -241,5 +238,88 @@ impl Cluster {
             }
         }
         Some(Vec::new())
+    }
+}
+
+/// The records that a node writes in the log it starts when it takes a shard over,
+/// before any client writes: no other copy has them.
+pub(super) const LEAD_RECORDS: u64 = 1;
+
+/// Whether the log of `primary` is one it began when it took the shard over and holds
+/// no client write yet.
+pub(super) fn led_without_a_write(primary: &ShardReplicaState) -> bool {
+    let position = primary.log_position.as_ref();
+    position.is_some_and(|it| it.log_id.contains("-led-by-") && it.clock == LEAD_RECORDS)
+}
+
+impl Cluster {
+    /// Whether `primary` was lost before its first client write ([`led_without_a_write`]),
+    /// or a copy is one that lost the lead before it: the plane then waits, though no
+    /// client write is at stake. Each time a check
+    /// lets a shard wait for this, it counts, and the seed says how often.
+    pub(super) fn waits_for_lead_records(&self, primary: &ShardReplicaState) -> bool {
+        let waits = led_without_a_write(primary);
+        let counted = &self.waited_for_lead_records;
+        counted.set(counted.get() + u64::from(waits));
+        waits
+    }
+
+    /// Whether a ready copy of the shard of `primary`, on a node that is there, stands in
+    /// a log that the primary took in, past the end it took in: the plane then waits,
+    /// though what the copy holds past that end was never the primary's. Each time
+    /// a check lets a shard wait for this, it counts, and the seed says how often.
+    pub(super) fn waits_past_the_takeover(
+        &self,
+        primary: &ShardReplicaState,
+        plan: &crate::pb::ClusterPlan,
+    ) -> bool {
+        let Some(target) = primary.log_position.as_ref() else {
+            return false;
+        };
+        let is_here = |node_id: &str| {
+            let mut nodes = plan.nodes.iter();
+            let node = nodes.find(|node| node.node_id == node_id);
+            node.is_some_and(|node| node.state() == crate::pb::ClusterNodeState::Active)
+        };
+        let past = |copy: &&ShardReplicaState| {
+            let position = copy.log_position.as_ref();
+            position.is_some_and(|position| {
+                let took_in = target.took_in.iter();
+                took_in
+                    .into_iter()
+                    .any(|it| it.log_id == position.log_id && it.end_clock < position.clock)
+            })
+        };
+        let mut copies = plan.replicas.iter().filter(|copy| {
+            copy.shard_id == primary.shard_id && copy.ready && is_here(&copy.node_id)
+        });
+        let waits = copies.any(|copy| past(&copy));
+        let counted = &self.waited_past_the_takeover;
+        counted.set(counted.get() + u64::from(waits));
+        waits
+    }
+
+    /// The copy on node `at` leads `shard_id` from now on. A copy of another node that
+    /// did not lead before starts a log of its own, which names the log that it read
+    /// through where it stood, as a node that takes a shard over does: a copy of the
+    /// earlier primary further along that log has records this one lacks. The first
+    /// primary of a shard leads in the log that it began with.
+    pub(super) fn take_the_lead(&mut self, at: usize, shard_id: &str) {
+        let node = &mut self.nodes[at];
+        let node_id = node.lease.node_id.clone();
+        let writes = node.writes.entry(shard_id.to_string()).or_default();
+        if !writes.leads && writes.from.is_some() {
+            let held = node.disk.get_mut(shard_id);
+            if let Some(position) = held.and_then(|held| held.log_position.as_mut()) {
+                position.took_in.push(crate::pb::LogEnd {
+                    log_id: std::mem::take(&mut position.log_id),
+                    end_clock: position.clock,
+                });
+                // Named apart from the names of shards, so each seed plays as before.
+                let log_id = format!("log-{shard_id}-led-by-{node_id}-{}", position.took_in.len());
+                (position.log_id, position.clock) = (log_id, LEAD_RECORDS);
+            }
+        }
+        writes.lead();
     }
 }

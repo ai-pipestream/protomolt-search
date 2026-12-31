@@ -280,3 +280,26 @@ fn a_copy_that_led_past_its_source_keeps_its_rows() {
     );
     assert_eq!(why(&at(20), at(15)), None);
 }
+
+/// A copy that kept its rows once and then takes an image (after the source's log names
+/// it again, or after give-up-copy) drops the mark: it is ready, and no longer reports
+/// that it keeps its rows, or the plane would keep giving its place to another node.
+#[test]
+fn an_image_that_goes_in_clears_the_mark_that_the_copy_keeps_its_rows() {
+    let mut placed = super::PlacedShard {
+        installed: true,
+        keeps_its_rows: "its log is apart from the source's".into(),
+        ..Default::default()
+    };
+    let source = crate::pb::ShardReplicaState {
+        node_id: "a".into(),
+        ..Default::default()
+    };
+    let action = crate::pb::PlacementAction {
+        target_generation: 2,
+        ..Default::default()
+    };
+    super::image::note_the_image(&mut placed, &source, &action, true, None);
+    assert!(placed.keeps_its_rows.is_empty(), "{placed:?}");
+    assert!(placed.ready, "{placed:?}");
+}

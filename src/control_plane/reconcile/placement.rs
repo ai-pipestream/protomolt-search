@@ -317,6 +317,9 @@ impl DurableControlPlane {
             |id: &String| Self::holds_a_lease(state, id) && Self::moves_to(state, shard_id, id);
         let waits = Self::may_give_way(state, primary);
         if !need_copy || waits || copy_nodes.iter().any(takes_over) {
+            if !need_copy {
+                Self::name_turned_down(state, primary, &own, None);
+            }
             return Ok(());
         }
         let source_domain = state
@@ -338,6 +341,7 @@ impl DurableControlPlane {
             state.refused.extend(refusal);
             return Ok(());
         };
+        Self::name_turned_down(state, primary, &own, Some(&target));
         Self::push_action(
             state,
             primary,
