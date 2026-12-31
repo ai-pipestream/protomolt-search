@@ -1,7 +1,7 @@
 //! A collapse by `parent_id` or `group_id` when a shard is lost before the
 //! lineage read: it goes on without the shard where the request accepts a
-//! partial answer, unless the pool keeps a row of that shard, whose lineage
-//! no other shard knows.
+//! partial answer, and without the rows kept from it, whose lineage no other
+//! shard knows.
 
 use super::*;
 use pipestream_search::pb::{CollapseSpec, QueryStatus};
@@ -52,7 +52,7 @@ async fn a_lineage_collapse_over_a_lost_shard_warns_or_fails_as_the_request_asks
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_kept_row_whose_lineage_only_the_lost_shard_knows_fails_the_collapse_by_name() {
+async fn a_kept_row_whose_lineage_only_the_lost_shard_knows_is_not_collapsed() {
     let fleet = FaultyFleet::start_with_identities(true).await;
     let coordinator = fleet.coordinator().with_stream_search(true);
     fleet.faults.rows_then_fail(Code::Unavailable);
@@ -65,14 +65,14 @@ async fn a_kept_row_whose_lineage_only_the_lost_shard_knows_fails_the_collapse_b
     assert_eq!(kept.issues[0].rows_retained, SHARD_DOCS as u64);
     assert_eq!(kept.hits.len(), N_DOCS);
     for column in LINEAGE {
-        let error = query(&coordinator, every_row(&fleet, Some(column), None))
+        let collapsed = query(&coordinator, every_row(&fleet, Some(column), None))
             .await
-            .expect_err("a kept row has no lineage to collapse by");
-        assert_eq!(error.code(), Code::Unavailable, "{column}: {error}");
-        assert!(
-            error.message().starts_with("lineage needs row "),
-            "{column}: {error}"
-        );
+            .unwrap();
+        assert_eq!(collapsed.status, QueryStatus::Warn as i32, "{column}");
+        assert_eq!(collapsed.coverage, coverage(2, 1, 1), "{column}");
+        assert!(!collapsed.hits.is_empty(), "{column}");
+        let mut hits = collapsed.hits.iter();
+        assert!(hits.all(|hit| hit.doc_id < SHARD_DOCS as u64), "{column}");
     }
     fleet.faults.heal();
 }

@@ -302,6 +302,14 @@ that failed. Nothing of an earlier run is kept, so no answer mixes two copies.
   has no copy left to try ends it at once, whichever other shard has one,
   unless a partial answer will do. A shard the search goes on without, such as one
   its filter rules out, doesn't count here.
+- A shard can also fail once the search's rows are merged: a boost, the values of the
+  hits or the texts for a reranker are read then. Its rows can't be taken out of such an
+  answer. When both copies failed or there is only one, a search that accepts a partial
+  answer runs once more without the shard, and the answer names it as lost. A relay that
+  says it has shards left is asked once more instead. It then goes on without the node it lost.
+  Counts, facets and whatever else needs every shard end with the error, and so does a
+  search whose last shard failed. Shards that die one after the other cost a run each. A search
+  that shards end because they are overloaded does this for the last time in its third run.
 - A column that no shard knows is refused only once the shard that failed was
   asked too: when a search went on without that shard, it starts over before it
   calls the column misspelled.
@@ -511,7 +519,9 @@ read under the snapshot the stream opened on, so a kept row can be presented
 without asking its shard again. A stream that collapses rows into parents
 sends none. A later stage that would need the lost shard for a
 kept row, a stored value or an FP32 rescore, cannot be served for that row.
-The query then fails with `UNAVAILABLE` and names the row and the stage.
+The query then [starts over](#a-search-that-starts-over) without the shard and
+its rows. A `QueryStream` that has shown rows fails with `UNAVAILABLE` instead,
+and names the row and the stage.
 
 ## A shard lost on the unary vector route
 
@@ -598,9 +608,10 @@ of that relay, and a second pass over the rest.
   before that holds none of those rows and is not asked: the stage scores
   the rows of the shards the request still has, under their statistics. A
   row the answer kept from a shard that stopped answering cannot be scored,
-  and fails the query. From the stage's first call on, a shard that fails
-  fails the query with its own error: the answer could not be presented
-  without a shard whose rows it holds.
+  and ends the run. From the stage's first call on, so does a shard that
+  fails: the answer could not be presented without a shard whose rows it
+  holds. The search then [starts over](#a-search-that-starts-over) without
+  that shard where it may.
 - **Reranking.** The shortlist is reordered only once the reranker has
   answered. A reranker that times out or cannot be reached leaves every
   score and position of the stage before it as it was, and so does a text
@@ -689,8 +700,9 @@ A lineage read, as a collapse by `parent_id` or `group_id` makes, does not
 ask a shard the request already went on without: the rows left to collapse
 are on the other shards, as for a collapse by a value column. A row kept
 from such a shard fails the read, since only that shard knows its lineage,
-and so does a shard that fails the read itself. Document expansion has its
-own [rule](query-api.md#document-mode).
+and so does a shard that fails the read itself. The search then
+[starts over](#a-search-that-starts-over) without the shard and its rows.
+Document expansion has its own [rule](query-api.md#document-mode).
 
 A cascade is no such route either. It finds rows by their vectors, then scores
 their words, each row on its own shard. A shard that is lost to the scan is missing

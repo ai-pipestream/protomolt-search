@@ -16,7 +16,7 @@ use crate::query_status::{
 pub(super) struct CopiesRead {
     failed: Vec<FailedCopy>,
     /// The shards the run could not go on without when their copy failed.
-    needed: Vec<usize>,
+    needed: Vec<(usize, Status)>,
     /// The run ended because a copy refused of which the other one has a part.
     refused_beside_a_part: bool,
 }
@@ -84,16 +84,21 @@ impl CopiesRead {
     pub(super) fn ended_by(&mut self, shard: usize, address: &str, error: &Status) {
         if replica_may_answer(error) {
             self.failed(shard, address, error);
-            self.needed.push(shard);
+            self.needed.push((shard, error.clone()));
         } else if is_in_another_state(error) && self.has_a_part(shard, error) {
             // The two copies of a relay need not have the same rows, and one that
             // lacks some may refuse where the other could answer for a part.
             self.note(shard, address, error.clone(), Part::InNone);
-            self.needed.push(shard);
+            self.needed.push((shard, error.clone()));
             self.refused_beside_a_part = true;
             // No answer comes of this run, so none has the parts that its scan brought.
             self.gave_none(|_| true);
         }
+    }
+
+    /// As [`Self::ended_by`], when a row kept from `shard` ends the run and no call did.
+    pub(super) fn ended_without_a_call(&mut self, shard: usize, error: &Status) {
+        self.needed.push((shard, error.clone()));
     }
 
     /// Whether a copy of `shard` said that it has shards left, in `error` or before.
@@ -101,6 +106,11 @@ impl CopiesRead {
         let of_shard = self.failed.iter().filter(|copy| copy.shard == shard);
         let mut errors = of_shard.map(|copy| &copy.error).chain([error]);
         errors.any(|error| shards_left(error) > 0 || copy_with_shards_left(error).is_some())
+    }
+
+    /// The shards whose failure ended the run, each with its error.
+    pub(super) fn ended_the_run(&self) -> impl Iterator<Item = (usize, &Status)> {
+        self.needed.iter().map(|(shard, error)| (*shard, error))
     }
 
     /// The run is dropped and another begins on the same copies.
@@ -220,7 +230,7 @@ impl RequestScope {
     pub(in crate::coordinator) fn failed_a_whole_answer(&self) -> Vec<usize> {
         match self.policy.allow_partial {
             true => Vec::new(),
-            false => self.state().copies.needed.clone(),
+            false => self.state().copies.ended_the_run().map(|it| it.0).collect(),
         }
     }
 
@@ -305,7 +315,7 @@ impl RequestScope {
         let is_lost =
             |shard: usize| matches!(state.shards[shard], Coverage::Partial | Coverage::Missing);
         let has_other = |shard: usize| others.iter().any(|other| other.shard == shard);
-        let needed = state.copies.needed.iter().copied();
+        let needed = state.copies.ended_the_run().map(|it| it.0);
         let mut needed = needed.filter(|shard| !is_lost(*shard)).peekable();
         match ended && needed.peek().is_some() {
             true if self.policy.allow_partial => needed.any(has_other),
