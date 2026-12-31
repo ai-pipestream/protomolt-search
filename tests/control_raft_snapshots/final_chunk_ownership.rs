@@ -169,8 +169,9 @@ async fn r153_a_cancelled_final_rpc_keeps_ownership_until_its_retry_can_complete
     );
     let gate = cluster.member().arm_snapshot_install_gate();
     let first = final_chunk.clone();
-    let sending = tokio::spawn(async move { peer.install_snapshot(raft_kit::timed(first)).await });
-    gate.reached().await;
+    let mut sending =
+        tokio::spawn(async move { peer.install_snapshot(raft_kit::timed(first)).await });
+    until_gate(&mut sending, gate.reached(), "install").await;
     sending.abort();
     let _ = sending.await;
     tokio::time::timeout(

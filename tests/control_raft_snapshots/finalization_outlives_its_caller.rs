@@ -297,10 +297,10 @@ async fn a_member_logs_the_step_a_finalization_is_at() {
     let verify = seeding.member().arm_snapshot_verify_gate();
     let install = seeding.member().arm_snapshot_install_gate();
     let held = async {
-        verify.reached().await;
+        in_time(verify.reached(), "verify").await;
         logged("still being checked").await;
         verify.release();
-        install.reached().await;
+        in_time(install.reached(), "install").await;
         logged("still waiting for the Raft core to install it").await;
         install.release();
     };

@@ -34,16 +34,16 @@ async fn a_serve_under_a_concurrent_publish_returns_the_generation_it_read() {
     // directory in place, paused before it publishes.
     let build_gate = host.arm_snapshot_build_gate();
     host.trigger_snapshot().await.unwrap();
-    build_gate.reached().await;
+    in_time(build_gate.reached(), "build").await;
 
     // A serve on the state machine worker, paused after it read the
     // pointer and before it opened the generation.
     let serve_gate = host.arm_snapshot_serve_gate();
-    let serving = {
+    let mut serving = {
         let host = std::sync::Arc::clone(&host);
         tokio::spawn(async move { host.serve_snapshot().await })
     };
-    serve_gate.reached().await;
+    until_gate(&mut serving, serve_gate.reached(), "serve").await;
 
     // The build may publish now. It has this long to move the pointer and
     // remove the first generation under the paused serve.

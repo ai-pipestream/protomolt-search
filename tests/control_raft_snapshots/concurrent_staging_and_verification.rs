@@ -46,9 +46,9 @@ async fn r153_blocking_image_verification_does_not_starve_tokio_workers_under_co
     );
     let verify_gate = cluster.member().arm_snapshot_verify_gate();
     let first_req = final_chunk.clone();
-    let primary =
+    let mut primary =
         tokio::spawn(async move { peer.install_snapshot(raft_kit::timed(first_req)).await });
-    verify_gate.reached().await;
+    until_gate(&mut primary, verify_gate.reached(), "verify").await;
 
     // Issue three concurrent retries on a 2-worker runtime; synchronous mutex
     // waits would pin every Tokio worker thread here.
@@ -117,7 +117,7 @@ async fn r153_a_higher_vote_can_stage_while_an_earlier_install_is_stalled() {
     let vote = raft_kit::current_vote(cluster.leader());
     let gate = cluster.member().arm_snapshot_install_gate();
     let (first_image, first_meta, first_group) = (image.clone(), meta.clone(), group.clone());
-    let first = tokio::spawn(async move {
+    let mut first = tokio::spawn(async move {
         raft_kit::install_chunks(
             &mut peer,
             &first_group,
@@ -129,7 +129,7 @@ async fn r153_a_higher_vote_can_stage_while_an_earlier_install_is_stalled() {
         )
         .await
     });
-    gate.reached().await;
+    until_gate(&mut first, gate.reached(), "install").await;
     let mut successor = raft_kit::peer_client(addr, raft_kit::NODE_ID).await;
     let newer_vote = pipestream_search::pb::storage::RaftVote {
         term: vote.term + 1,

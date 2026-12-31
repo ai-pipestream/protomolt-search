@@ -31,8 +31,14 @@ mod control_adversarial;
 #[path = "control_adversarial/turns.rs"]
 mod turns;
 
+#[cfg(feature = "fault-injection")]
+use std::fmt::Debug;
+#[cfg(feature = "fault-injection")]
+use std::future::Future;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "fault-injection")]
+use std::time::Duration;
 
 use control_adversarial::kit;
 use control_adversarial::raft_kit::{self, Cluster};
@@ -118,6 +124,27 @@ fn grant_command(
             kit::grant(principal, kit::COLLECTION),
         ]),
     )
+}
+
+/// Waits until the member or leader stands at the `gate`, which `call` leads to. Without this
+/// a call that ends before it would leave the test waiting for good.
+#[cfg(feature = "fault-injection")]
+async fn until_gate<C: Future<Output: Debug> + Unpin>(
+    call: &mut C,
+    reached: impl Future<Output = ()>,
+    gate: &str,
+) {
+    tokio::select! {
+        outcome = call => panic!("the call ended before the {gate} gate: {outcome:?}"),
+        () = in_time(reached, gate) => {}
+    }
+}
+
+/// Waits for the `gate` of work that has no call to look at.
+#[cfg(feature = "fault-injection")]
+async fn in_time(reached: impl Future<Output = ()>, gate: &str) {
+    let waited = tokio::time::timeout(Duration::from_secs(60), reached).await;
+    waited.unwrap_or_else(|_| panic!("the {gate} gate was not reached inside 60 s"));
 }
 
 async fn propose_ok(host: &RaftHost, command: &SourceAuthorityCommand) {
