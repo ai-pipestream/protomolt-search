@@ -77,14 +77,16 @@ async fn write_and_delete(client: &mut NodeServiceClient<Channel>, corpus: &[f32
         })))
         .await
         .unwrap();
-    client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+    pipestream_search::harness::add_vectors(
+        client,
+        tokio_stream::iter([AddVectorsRequest::vectors_only(
             corpus.to_vec(),
             DIM as u32,
             TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     let deleted = client
         .delete_documents(DeleteDocumentsRequest {
             doc_ids: DELETED.iter().map(|&row| row as u64).collect(),

@@ -90,12 +90,15 @@ fn encoded_bytes<T: Message>(requests: &[T]) -> usize {
         .fold(0usize, |acc, r| acc.saturating_add(r.encoded_len()))
 }
 
-/// The append run a catch-up holds between records. Only one kind is held
-/// at a time, so documents and vectors reach the replica in source order.
-pub(super) enum Held {
-    Nothing,
-    Documents(Run<AddDocumentsRequest>),
-    Vectors(Run<AddVectorsRequest>),
+/// The append runs that a catch-up holds between records. A client that brings row
+/// by row logs a document, its vector, the next document and so on, so runs of one
+/// kind alone would be as short as its calls, and the replica no faster than it. The
+/// documents are sent first.
+#[derive(Default)]
+pub(super) struct Held {
+    pub(super) documents: Option<Run<AddDocumentsRequest>>,
+    /// They start with the first row that has no document, or end before it.
+    pub(super) vectors: Option<Run<AddVectorsRequest>>,
 }
 
 #[cfg(test)]

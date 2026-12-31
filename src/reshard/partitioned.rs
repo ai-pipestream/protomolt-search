@@ -165,6 +165,7 @@ pub(super) fn spill_row(
                         dim,
                         source_spans: replay.spans.get(&id).copied().into_iter().collect(),
                         embedding_model: String::new(),
+                        first_row: None,
                     }),
                     stable_routing_keys: keys,
                 },

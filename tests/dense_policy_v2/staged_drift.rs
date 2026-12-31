@@ -99,16 +99,18 @@ async fn staged_policy_on_non_staging_fleet_fails_closed_to_exhaustive_and_count
             ..pipestream_search::harness::stated_embedding(TEST_MODEL, DIM)
         };
         let (addr, handle) = start_node(index, cfg).await;
-        let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+        let client = NodeServiceClient::connect(addr.clone()).await.unwrap();
         let slice = &corpus[shard * PER_SHARD * DIM..(shard + 1) * PER_SHARD * DIM];
-        client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        pipestream_search::harness::add_vectors(
+            &client,
+            tokio_stream::iter([AddVectorsRequest::vectors_only(
                 slice.to_vec(),
                 DIM as u32,
                 TEST_MODEL,
-            )]))
-            .await
-            .unwrap();
+            )]),
+        )
+        .await
+        .unwrap();
         addrs.push(addr);
         handles.push(handle);
     }

@@ -254,8 +254,9 @@ come, or when a shard keeps its rows in memory for want of an index path.
 A unary vector pass is dropped and run again when a shard it went on
 without, or the copy of a shard whose answer it did not take, had raised the
 floor and the answer cannot show that nothing under that floor was lost
-(`docs/query-status.md`), or when a `SEEDED_CAP` cap was measured on other
-rows of a shard than the pass read (`docs/hnsw.md`). The second counter
+(`docs/query-status.md`), or when the rows at hand after a `SEEDED_CAP` pass
+do not prove its cap (`docs/hnsw.md`): it then runs again under a lower cap or
+without one, and can be dropped twice. The second counter
 counts the passes the floors of shards' other copies would have dropped on
 their own, whatever a lost shard raised: what winning hedges and failovers
 under those floors cost. Compare its rate with the hedges a coordinator
@@ -269,9 +270,16 @@ Labeled by `slot_offset` (the shard's name in the global id space):
     turbovec_shard_vectors{slot_offset="..."}
     turbovec_shard_documents{slot_offset="..."}
     turbovec_shard_stats_epoch{slot_offset="..."}
+    turbovec_shard_held_up_seconds{slot_offset="..."}
 
 A process serving several shards (one `[[shards]]` entry each) exports
 one labeled sample per shard on one page.
+
+`turbovec_shard_held_up_seconds` is above 0 while documents wait for their
+vectors on a shard that holds vectors: how long the oldest of them has kept the
+rows of everyone else out. It goes back to 0 between the two calls of each
+client, so a value that keeps rising means a client that is gone.
+[Writing data](manual/10-writing-data.md) has the two ways on.
 
 ### Per-member gauges
 

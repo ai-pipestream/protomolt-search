@@ -28,6 +28,8 @@ mod ruled_out_below;
 mod ruled_out_down;
 #[path = "vector_as_of/ruled_out_restart.rs"]
 mod ruled_out_restart;
+#[path = "vector_as_of/ruled_out_writes_below.rs"]
+mod ruled_out_writes_below;
 #[path = "vector_as_of/scanned_then_down.rs"]
 mod scanned_then_down;
 #[path = "vector_as_of/shard_reads.rs"]
@@ -36,6 +38,8 @@ mod shard_reads;
 mod start_over;
 #[path = "vector_as_of/start_over_ruled_out.rs"]
 mod start_over_ruled_out;
+#[path = "vector_as_of/two_dead_primaries.rs"]
+mod two_dead_primaries;
 #[path = "vector_as_of/word_beginnings.rs"]
 mod word_beginnings;
 
@@ -45,7 +49,8 @@ use common::faulty_node::{serve_faulty_in_process, Faults};
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::harness::{
-    embedded_backend_request, fit_calibration, stated_embedding, unit_vectors, TEST_MODEL,
+    embedded_backend_request, fit_calibration, stated_embedding, unit_vectors, StatesHealth,
+    TEST_MODEL,
 };
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
@@ -103,8 +108,11 @@ async fn add(node: &Arc<NodeServiceImpl>, vectors: Vec<f32>, key: u64) {
 }
 
 async fn add_documents(node: &Arc<NodeServiceImpl>, rows: std::ops::Range<usize>, key: u64) {
+    let mut link = NodeLink::local(node.clone());
+    let open_from = link.health_now().await.waits_for_vector;
     let rows: Vec<_> = rows
         .map(|row| AddDocumentsRequest {
+            open_from: open_from.clone(),
             text: format!("row {row}"),
             analysis: Some(body_spec()),
             facets: vec![FacetValue {
@@ -122,14 +130,13 @@ async fn add_documents(node: &Arc<NodeServiceImpl>, rows: std::ops::Range<usize>
             ..Default::default()
         })
         .collect();
-    let mut link = NodeLink::local(node.clone());
     link.add_documents(tokio_stream::iter(rows)).await.unwrap();
 }
 
 async fn add_vectors(node: &Arc<NodeServiceImpl>, vectors: Vec<f32>) {
-    let mut link = NodeLink::local(node.clone());
+    let link = NodeLink::local(node.clone());
     let vectors = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
-    link.add_vectors(tokio_stream::iter([vectors]))
+    pipestream_search::harness::add_vectors(&link, tokio_stream::iter([vectors]))
         .await
         .unwrap();
 }
@@ -521,7 +528,7 @@ async fn documents_that_follow_their_vectors_end_a_version_for_filters_only() {
     let node = node(0, None).await;
     let mut link = NodeLink::local(node.clone());
     let vectors = AddVectorsRequest::vectors_only(target(), DIM as u32, TEST_MODEL);
-    link.add_vectors(tokio_stream::iter([vectors]))
+    pipestream_search::harness::add_vectors(&link, tokio_stream::iter([vectors]))
         .await
         .unwrap();
     let first = version(&node).await;

@@ -62,10 +62,10 @@ pub(crate) async fn ingest_rows(addr: &str, rows: &[Row]) -> u64 {
     assert_eq!(documents.added as usize, rows.len());
     let mut client = client(addr).await;
     let vectors: Vec<f32> = rows.iter().flat_map(|r| r.vector.iter().copied()).collect();
+    let batch = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL)
+        .beside(documents.first_row);
     let added = client
-        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-            vectors, DIM as u32, TEST_MODEL,
-        )]))
+        .add_vectors(tokio_stream::iter([batch]))
         .await
         .unwrap()
         .into_inner();

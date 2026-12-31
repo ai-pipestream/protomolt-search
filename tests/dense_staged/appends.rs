@@ -22,7 +22,9 @@ async fn shard(corpus: &[f32]) -> NodeLink {
 
 async fn add(link: &mut NodeLink, rows: &[f32]) {
     let rows = AddVectorsRequest::vectors_only(rows.to_vec(), DIM as u32, TEST_MODEL);
-    link.add_vectors(tokio_stream::iter([rows])).await.unwrap();
+    pipestream_search::harness::add_vectors(link, tokio_stream::iter([rows]))
+        .await
+        .unwrap();
 }
 
 /// The staged selection's rows and score bits, best first. A shard that

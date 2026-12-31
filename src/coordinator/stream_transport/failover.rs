@@ -91,6 +91,12 @@ impl CoordinatorServiceImpl {
 }
 
 impl StreamFanout {
+    /// Where the copy of `shard` is that is at hand to answer in its place.
+    pub(super) fn other_address(&self, shard: usize) -> Option<&str> {
+        let other = self.failovers[shard].as_ref()?;
+        Some(&other.to.addr)
+    }
+
     /// Ask `shard`'s other copy for the shard, its scan starting at `floor`
     /// (the floor the fan-out has shared, `-inf` before any). Returns false
     /// when the shard has no other copy to ask, or already asked it.
@@ -101,6 +107,7 @@ impl StreamFanout {
         if let Some(failed) = self.reader_aborts[shard].take() {
             failed.abort();
         }
+        self.addresses[shard].clone_from(&failover.to.addr);
         let replica = self.open_copy(shard, failover, floor);
         self.answer_with(replica.tag);
         self.floor_txs[shard] = Some(replica.requests);
@@ -125,6 +132,9 @@ impl StreamFanout {
         if let Some(stream_search_request::Payload::Start(open)) = start.payload.as_mut() {
             open.initial_floor = raised_floor(open.initial_floor, floor);
             open.floor_token = super::open::lane_token(lane);
+            // The time left now until the copy's reads end (`receipt_by`),
+            // not the time the first copy was given.
+            open.caller_timeout_ms = Some(millis_until(failover.receipt_by));
         }
         let (requests_tx, requests) = mpsc::channel(64);
         requests_tx
@@ -166,6 +176,13 @@ fn raised_floor(requested: Option<f32>, shared: f32) -> Option<f32> {
         return requested;
     }
     Some(requested.map_or(shared, |requested| requested.max(shared)))
+}
+
+/// The milliseconds from now to `at`, at least 1, as a relay is told them.
+fn millis_until(at: tokio::time::Instant) -> u32 {
+    let left = at.saturating_duration_since(tokio::time::Instant::now());
+    let max = u128::from(crate::query_status::MAX_TIMEOUT_MS);
+    left.as_millis().clamp(1, max) as u32
 }
 
 #[cfg(test)]

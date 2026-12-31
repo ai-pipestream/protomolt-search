@@ -251,7 +251,7 @@ async fn a_shard_of_vectors_alone_lists_its_live_rows() {
         DIM as u32,
         pipestream_search::harness::TEST_MODEL,
     );
-    node.add_vectors(tokio_stream::iter([vectors]))
+    pipestream_search::harness::add_vectors(&node, tokio_stream::iter([vectors]))
         .await
         .unwrap();
     let request = DeleteDocumentsRequest {

@@ -3,7 +3,10 @@
 //!
 //! Clients write all the time, so the copy is hardly ever level with the old one.
 //! It asks once it lacks no more than what came in less than a round, which is
-//! about how long the writes then stop for.
+//! about how long the writes then stop for. On a slow disk a catch-up takes longer
+//! than that, however few rows are left, and when clients write faster than the copy
+//! can, each one takes longer than the last. So it also asks once another catch-up
+//! takes no less time than the one before: waiting would not make the stop shorter.
 
 use std::time::{Duration, Instant};
 
@@ -71,10 +74,10 @@ impl NodeAgent {
                  It asks again in {left:.1?} at the earliest"
             )));
         }
-        if clocks > self.inner.config.lag_bound && behind.since >= self.round() {
+        if behind.comes_closer {
             return Ok(Some(format!(
-                "shard {shard_id:?} on {addr} gets more writes than the copy here can follow: it \
-                 is {clocks} clocks behind"
+                "the copy here still comes closer to shard {shard_id:?} on {addr}: it is {clocks} \
+                 clocks behind"
             )));
         }
         let live = node_health(addr, self.keepalive()).await?;

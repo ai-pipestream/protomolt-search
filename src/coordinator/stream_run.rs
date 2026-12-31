@@ -4,12 +4,14 @@ mod collect;
 mod finish;
 mod seeded;
 mod takeover;
+mod widen;
 
-use seeded::{KnownCopies, SeededStream};
+use seeded::KnownCopies;
 use takeover::Pass;
 
 use super::stream_collapse::ParentCollector;
 use super::stream_search::RowCollector;
+use super::stream_transport::{widen_offer, Together};
 use super::*;
 use crate::pb::QueryStatus;
 
@@ -53,6 +55,8 @@ pub(super) struct StreamQuery<'a> {
 
 pub(super) struct StreamRunResult {
     pub hits: Vec<ScoredHit>,
+    /// See `StreamFanoutResult::opportunistic`.
+    pub opportunistic: Vec<ScoredHit>,
     /// The shard each of `hits` came from; empty for a collapse stream.
     pub shards: Vec<u32>,
     pub groups: Vec<ParentGroup>,
@@ -71,12 +75,15 @@ pub(super) struct StreamRunResult {
     /// Whether the fan-out that pruned under it was dropped and this one
     /// ran as `LOCAL_ONLY`.
     pub seeded_cap_dropped: bool,
+    /// Whether the rows stand on a second run, under a lower cap.
+    pub seeded_cap_lowered: bool,
 }
 
 impl StreamRunResult {
     fn empty() -> Self {
         Self {
             hits: Vec::new(),
+            opportunistic: Vec::new(),
             shards: Vec::new(),
             groups: Vec::new(),
             chunk_floor: f32::NEG_INFINITY,
@@ -87,6 +94,7 @@ impl StreamRunResult {
             skipped: None,
             seeded_cap: None,
             seeded_cap_dropped: false,
+            seeded_cap_lowered: false,
         }
     }
 }
@@ -232,6 +240,9 @@ struct StreamCompletion {
     asked: Vec<bool>,
     remaining: usize,
     last_floor: f32,
+    /// The highest floor the shards have not been told, and how many batches
+    /// have raised it since they last were.
+    unshared: Option<(f32, usize)>,
     floors_sent: u64,
     colocation: crate::colocation::FleetColocation,
     skipped: Option<Vec<bool>>,
@@ -270,6 +281,7 @@ impl StreamCompletion {
             remaining: asked.iter().filter(|asked| **asked).count(),
             asked,
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),
+            unshared: None,
             floors_sent: 0,
             colocation: crate::colocation::FleetColocation::new(n_nodes, Some(&ruled_out)),
             skipped: None,
@@ -320,6 +332,29 @@ impl StreamCompletion {
         Some(floor)
     }
 
+    /// Hold `floor` back while more batches wait to be read, which may raise
+    /// it again: telling every shard costs more than reading a batch. After
+    /// as many raises as there are shards it goes out regardless. The floor
+    /// to broadcast now, if any.
+    fn hold(&mut self, floor: Option<f32>, more_wait: bool) -> Option<f32> {
+        if let Some(floor) = floor {
+            let raises = self.unshared.map_or(0, |(_, raises)| raises);
+            // The floor held so far goes out only as part of this one.
+            self.floors_sent -= u64::from(raises > 0);
+            self.unshared = Some((floor, raises + 1));
+        }
+        let (_, raises) = self.unshared?;
+        if more_wait && raises < self.summaries.len() {
+            return None;
+        }
+        self.release()
+    }
+
+    /// The floor held back, which is broadcast now.
+    fn release(&mut self) -> Option<f32> {
+        self.unshared.take().map(|(floor, _)| floor)
+    }
+
     fn completed(&mut self, shard: usize, summary: StreamSearchSummary) {
         self.colocation.answer(shard, summary.parents_colocated);
         self.summaries[shard] = Some(summary);
@@ -367,6 +402,7 @@ struct StreamRun<'a> {
     fanout: StreamFanout,
     collector: StreamCollector,
     completion: StreamCompletion,
+    together: Together,
     known: FilterKnown,
     identity_limits: Option<crate::pb::StreamIdentityLimits>,
     scoring_fingerprint: Option<String>,
@@ -422,27 +458,10 @@ impl CoordinatorServiceImpl {
             return Ok(StreamRunResult::empty());
         }
         self.ensure_shard_vector_rows().await?;
-        let Some(seeded) = self.stream_seed(query).await? else {
+        let Some(seed) = self.stream_seed(query).await? else {
             return self.run_unseeded(query, &KnownCopies::default()).await;
         };
-        let known = KnownCopies {
-            on_replica: seeded.on_replica(),
-            ..Default::default()
-        };
-        let mask = self.stream_mask(query);
-        let run =
-            self.start_stream_run(seeded.query(query), mask.as_ref(), Some(&seeded), &known)?;
-        let known = match self.pass(run, |run| run.stood_by(&seeded)).await? {
-            Pass::Answered(mut result) => {
-                seeded.complete(&mut result);
-                return Ok(*result);
-            }
-            Pass::Dropped(known) => known,
-        };
-        self.seeded_passes_dropped();
-        let mut result = self.run_unseeded(query, &known).await?;
-        result.seeded_cap_dropped = true;
-        Ok(result)
+        self.run_seeded(query, seed).await
     }
 
     /// Run `query` without a seed pass. It runs once more, of the copies
@@ -455,17 +474,17 @@ impl CoordinatorServiceImpl {
         known: &KnownCopies,
     ) -> Result<StreamRunResult, Status> {
         let mask = self.stream_mask(query);
-        let run = self.start_stream_run(query, mask.as_ref(), None, known)?;
-        let whole = |run: &StreamRun<'_>| run.short_by_dropped_rows().is_none();
+        let run = self.start_stream_run(query, mask.as_ref(), known)?;
+        let whole = |run: &mut StreamRun<'_>| Ok(run.short_by_dropped_rows().is_none());
         let known = match self.pass(run, whole).await? {
             Pass::Answered(result) => return Ok(*result),
             Pass::Dropped(known) => known,
         };
         let mask = self.stream_mask(query);
-        let mut run = self.start_stream_run(query, mask.as_ref(), None, &known)?;
+        let mut run = self.start_stream_run(query, mask.as_ref(), &known)?;
         match run.collect(self).await {
             Ok(()) => run.finish(self).await,
-            Err(status) => Err(run.end(self, status)),
+            Err(status) => Err(run.end(status)),
         }
     }
 
@@ -479,9 +498,9 @@ impl CoordinatorServiceImpl {
         mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Option<StreamRunResult>, Status> {
         self.validate_stream_query(query)?;
-        let mut run = self.start_stream_run(query, mask, None, &KnownCopies::default())?;
+        let mut run = self.start_stream_run(query, mask, &KnownCopies::default())?;
         if let Err(status) = run.collect(self).await {
-            return Err(run.end(self, status));
+            return Err(run.end(status));
         }
         if run.completion.lost.iter().any(Option::is_some) {
             run.drop_answer(self);
@@ -501,15 +520,13 @@ impl CoordinatorServiceImpl {
         mask
     }
 
-    /// Open the streams of one run of `query` to the shards `mask` keeps. The
-    /// collector starts with the rows of its seed pass when it had one.
+    /// Open the streams of one run of `query` to the shards `mask` keeps.
     /// `copies` says which shards are asked through their replica first, and
     /// whose replica is not asked.
     fn start_stream_run<'q>(
         &self,
         query: StreamQuery<'q>,
         mask: Option<&crate::placement::ShardMask>,
-        seeded: Option<&SeededStream>,
         copies: &KnownCopies,
     ) -> Result<StreamRun<'q>, Status> {
         let timeout_ms = self.identity_window_ms();
@@ -537,16 +554,16 @@ impl CoordinatorServiceImpl {
         )
         .asking(copies)
         .opened_by(mask);
-        let mut collector = StreamCollector::new(query.k, query.collect);
-        if let Some(seeded) = seeded {
-            collector.seed(&seeded.seed.replies)?;
-        }
+        let widens = query.widens_together(completion.remaining);
+        let offer = widens.then(|| widen_offer(query.k, timeout_ms));
+        let open = open.with_widen_together(offer);
         let fanout = self.open_stream_context(open, mask)?;
         Ok(StreamRun {
             query,
             fanout,
-            collector,
+            collector: StreamCollector::new(query.k, query.collect),
             completion,
+            together: Together::new(self.node_addrs.len(), widens),
             known,
             identity_limits: query.identity_limits(timeout_ms),
             scoring_fingerprint: None,

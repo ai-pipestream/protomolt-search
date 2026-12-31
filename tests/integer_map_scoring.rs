@@ -240,14 +240,16 @@ async fn ingest_map_score_fixture(
             }]))
             .await
             .unwrap();
-        client
-            .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+        pipestream_search::harness::add_vectors(
+            client,
+            tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
                 common::unit_vectors(1, 8, 511 + row as u64),
                 8,
                 TEST_MODEL,
-            )]))
-            .await
-            .unwrap();
+            )]),
+        )
+        .await
+        .unwrap();
         if row == 7 {
             client.flush(pb::FlushRequest {}).await.unwrap();
         }

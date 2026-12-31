@@ -175,7 +175,7 @@ async fn a_document_behind_a_vector_without_one_joins_its_parent_only_afterwards
     let node = node(0, None).await;
     let mut link = NodeLink::local(node.clone());
     let vectors = AddVectorsRequest::vectors_only(target(), DIM as u32, TEST_MODEL);
-    link.add_vectors(tokio_stream::iter([vectors]))
+    pipestream_search::harness::add_vectors(&link, tokio_stream::iter([vectors]))
         .await
         .unwrap();
     let first = version(&node).await;

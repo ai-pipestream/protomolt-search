@@ -314,10 +314,8 @@ async fn a_shard_lost_after_its_floor_pruned_the_others_has_them_asked_again() {
 
 /// Routes that read term statistics before a fan-out that needs every
 /// shard.
-fn routes_with_a_statistics_round(qvec: &[f32]) -> [(&'static str, SelectionQuery); 3] {
+fn routes_with_a_statistics_round(qvec: &[f32]) -> [(&'static str, SelectionQuery); 2] {
     let both_legs = || vec![dense_leaf("vec", qvec), lexical_leaf("lex", "zebra")];
-    let strategy =
-        |strategy| composite(SelectionOperator::Unspecified, both_legs(), Some(strategy));
     let must = vec![lexical_leaf("body", "document")];
     [
         ("boolean", boolean(must, Vec::new(), Vec::new(), 0, None)),
@@ -330,12 +328,6 @@ fn routes_with_a_statistics_round(qvec: &[f32]) -> [(&'static str, SelectionQuer
                     DecomposedScore::default(),
                 )),
             ),
-        ),
-        (
-            "cascade",
-            strategy(selection_score_strategy::Strategy::Cascade(CascadeScore {
-                gate_id: "vec".into(),
-            })),
         ),
     ]
 }

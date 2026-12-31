@@ -78,7 +78,8 @@ async fn send_block(
         )
         .into());
     }
-    let batches = court::vector_batches(&vectors, &spans, dim, 512, model)?;
+    let mut batches = court::vector_batches(&vectors, &spans, dim, 512, model)?;
+    batches[0].first_row = response.first_row;
     let response = client
         .add_vectors(tokio_stream::iter(batches))
         .await?

@@ -79,7 +79,9 @@ impl Restarted {
             DIM as u32,
             pipestream_search::harness::TEST_MODEL,
         );
-        link.add_vectors(tokio_stream::iter([near])).await.unwrap();
+        pipestream_search::harness::add_vectors(&link, tokio_stream::iter([near]))
+            .await
+            .unwrap();
         let last = node.flush_before_exit().await;
         last.flushed.unwrap();
         last.kept.unwrap();
@@ -156,11 +158,10 @@ said!(Bm25SearchResponse, |a| a
     .iter()
     .map(|h| h.doc_id)
     .collect());
-said!(HybridSearchResponse, |a| a
-    .hits
-    .iter()
-    .map(|h| h.doc_id)
-    .collect());
+said!(HybridSearchResponse, |a| {
+    let ranked = a.cascade_hits.iter().map(|h| h.doc_id);
+    a.hits.iter().map(|h| h.doc_id).chain(ranked).collect()
+});
 
 fn both_legs(qvec: &[f32]) -> Vec<SelectionQuery> {
     vec![dense_leaf("vec", qvec), lexical_leaf("lex", "zebra")]
@@ -288,7 +289,11 @@ async fn ask_all(
         }
         note("Search", searched(&fleet, qvec, partial).await);
         note("Bm25Search", matched(&fleet, partial).await);
-        for mode in [FusionMode::TwoLevel, FusionMode::GlobalRank] {
+        for mode in [
+            FusionMode::TwoLevel,
+            FusionMode::GlobalRank,
+            FusionMode::Cascade,
+        ] {
             note(
                 &format!("HybridSearch {mode:?}"),
                 fused(&fleet, qvec, mode, partial).await,
@@ -382,21 +387,10 @@ async fn ask_those_that_need_every_row(
         lexical_leaf("body", "document"),
         cel_filter("adult", "year >= 1"),
     ];
-    let cascade = selection_score_strategy::Strategy::Cascade(CascadeScore {
-        gate_id: "vec".into(),
-    });
     let decomposed = selection_score_strategy::Strategy::Decomposed(DecomposedScore::default());
     let either = SelectionOperator::Or;
     let selections = [
         ("Boolean", boolean(must, Vec::new(), Vec::new(), 0, None)),
-        (
-            "cascade",
-            composite(
-                SelectionOperator::Unspecified,
-                both_legs(qvec),
-                Some(cascade),
-            ),
-        ),
         (
             "decomposed hybrid",
             composite(either, both_legs(qvec), Some(decomposed)),

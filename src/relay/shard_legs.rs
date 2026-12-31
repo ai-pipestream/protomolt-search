@@ -7,13 +7,14 @@ use tonic::{Request, Response, Status};
 use crate::coordinator::{CoordinatorServiceImpl, RequestFilters};
 use crate::fusion::{LegBudget, LegCut};
 use crate::metrics::Route;
-use crate::pb::{ShardLegsRequest, ShardLegsResponse};
+use crate::pb::{QueryStage, ShardLegsRequest, ShardLegsResponse};
 use crate::placement::ShardMask;
 use crate::stats_identity::StatsClaim;
 
-use super::fanout::{fan_out, Opened};
+use super::fanout::Opened;
+use super::first_reads::{ask_wanted_children, tell_parent, Terms};
 use super::merge_util::KnownFlags;
-use super::rows_versions::RowsVersions;
+use super::rows_versions::DataVersions;
 use super::shard_scan::{add_scan_stats, check_child_part_stats, clear_part_counts};
 use super::{grpc_timeout, RelayService};
 
@@ -40,13 +41,14 @@ impl RelayService {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
             super::merge_lexical::refuse_as_of("ShardLegs", req.as_of.as_ref())?;
-            let mut opened = self.open_children(
+            let mut opened = self.open_for_first_read(
                 "ShardLegs",
                 None,
-                req.expected_stats_epoch,
-                &req.expected_stats_incarnation,
+                (req.expected_stats_epoch, &req.expected_stats_incarnation),
+                &req.left_out,
             )?;
-            opened.frozen = opened.frozen.asking_every_shard(req.ask_every_child);
+            let relaying = opened.frozen.asking_every_shard(req.ask_every_child);
+            opened.frozen = Terms::of_legs(&req, timeout).applied_to(relaying);
             let read_claims = req
                 .read_context
                 .as_ref()
@@ -58,7 +60,7 @@ impl RelayService {
                             &context.expected_stats_incarnation,
                         ),
                         &opened.children,
-                        &[],
+                        &req.left_out,
                     )
                 })
                 .transpose()?;
@@ -70,7 +72,7 @@ impl RelayService {
                 .collect();
             let scope = LegScope::new(&opened.frozen, &req);
             let claims = read_claims.as_deref();
-            let shares = shard_legs_shares(&opened, &req, &scope, claims, timeout);
+            let shares = shard_legs_shares(&opened, &req, &scope, claims);
             let unasked = self.check_unasked_children(
                 &opened,
                 scope.mask.as_ref(),
@@ -79,22 +81,30 @@ impl RelayService {
                     .map(|ms| Duration::from_millis(ms.into())),
             );
             let (shares, ()) = tokio::try_join!(shares, unasked)?;
+            let answered: Vec<usize> = shares.iter().map(|(child, _)| *child).collect();
             let (mut merged, receipts, binding) =
                 merge_leg_shares(&req, &scope, shares, &child_nonempty)?;
             let cut = LegCut::raw(req.k as usize, req.tie_complete);
             bound_legs(&mut merged, cut, LegBudget::MESSAGE)?;
             if let Some(context) = &req.read_context {
-                let mut receipt = self.read_receipt(
+                // A child that did not answer stands under the version the parent
+                // holds of it.
+                let mut of_child = vec![None; opened.children.len()];
+                for (child, receipt) in answered.iter().zip(&receipts) {
+                    of_child[*child] = Some(receipt);
+                }
+                let mut receipt = self.receipt_over(
                     &opened.pinned,
                     opened.children.clone(),
                     context.visibility.as_ref(),
                     read_claims.as_deref(),
-                    &receipts,
+                    &of_child,
                 )?;
                 receipt.vector_binding = binding.flatten();
                 merged.read_receipt = Some(receipt);
             }
             self.still_current(&opened.pinned, "ShardLegs")?;
+            tell_parent(&opened.frozen, &mut merged, req.allow_partial_results)?;
             Ok(Response::new(merged))
         })
         .await
@@ -134,18 +144,19 @@ async fn shard_legs_shares(
     req: &ShardLegsRequest,
     scope: &LegScope,
     read_claims: Option<&[StatsClaim]>,
-    timeout: Option<Duration>,
 ) -> Result<Vec<(usize, ShardLegsResponse)>, Status> {
+    let mask = scope.mask.as_ref();
+    let caller_timeout_ms = Some(opened.frozen.fanout_timeout_ms());
     let requests = opened
         .claims
         .iter()
         .enumerate()
         .map(|(shard, claim)| {
-            let mask = scope.mask.as_ref();
-            if mask.is_some_and(|mask| mask.skipped[shard]) {
+            if opened.left_out[shard] || mask.is_some_and(|mask| mask.skipped[shard]) {
                 return None;
             }
             let mut child = req.clone();
+            child.caller_timeout_ms = caller_timeout_ms;
             child.filter = CoordinatorServiceImpl::shard_filter_tree(&scope.filters, mask, shard);
             child.expected_stats_epoch = claim.epoch;
             child.expected_stats_incarnation = claim.incarnation();
@@ -156,12 +167,11 @@ async fn shard_legs_shares(
             Some(child)
         })
         .collect();
-    fan_out(
+    ask_wanted_children(
         &opened.frozen,
-        &opened.children,
+        mask,
         requests,
-        timeout,
-        "shard legs",
+        ("shard legs", QueryStage::Hybrid),
         |mut link, request| async move { link.shard_legs(request).await },
     )
     .await
@@ -208,7 +218,9 @@ fn merge_leg_shares(
     let mut binding = None;
     let runs_vector = req.k > 0 && !req.vector.is_empty();
     let mut missing_parts = false;
-    let mut versions = RowsVersions::default();
+    let mut versions = DataVersions::default();
+    merged.left_out_heeded =
+        !req.left_out.is_empty() && shares.iter().all(|(_, share)| share.left_out_heeded);
     for (shard, share) in shares {
         match (&req.read_context, share.read_receipt.as_ref()) {
             (Some(_), Some(receipt)) => {
@@ -262,7 +274,7 @@ fn merge_leg_shares(
     }
     merged.geo_columns_known = known.geo;
     merged.filter_columns_known = known.tree;
-    merged.data_version = versions.combined(&[]);
+    merged.data_version = versions.of_those_that_answered();
     Ok((merged, receipts, binding))
 }
 

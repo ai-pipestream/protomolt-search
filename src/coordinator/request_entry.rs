@@ -54,8 +54,7 @@ impl FanoutTerms {
     /// How long a wait on a shard that starts now may last, in milliseconds, as
     /// a relay is told of it.
     pub(in crate::coordinator) fn wait_ms(&self) -> u32 {
-        let now = tokio::time::Instant::now();
-        as_timeout_ms(self.deadline().saturating_duration_since(now))
+        ms_until(self.deadline())
     }
 
     /// Whether the request may go on without the shard that returned
@@ -88,6 +87,12 @@ impl FanoutTerms {
             admission.fail(error.clone());
         }
     }
+}
+
+/// How long a wait that starts now and ends at `deadline` lasts, in milliseconds, as a
+/// relay is told of it.
+pub(in crate::coordinator) fn ms_until(deadline: tokio::time::Instant) -> u32 {
+    as_timeout_ms(deadline.saturating_duration_since(tokio::time::Instant::now()))
 }
 
 /// `wait` as a request states a time limit: one that is over is stated as the
@@ -362,6 +367,7 @@ impl CoordinatorServiceImpl {
             held: Vec::new(),
             rows: 0,
             elapsed,
+            by_replica: false,
         };
         self.lose_shard_keeping(shard, stage, error, keeping)
     }
@@ -378,10 +384,12 @@ impl CoordinatorServiceImpl {
         let Some(scope) = &self.request_scope else {
             return false;
         };
+        let asked = self.copy_address(shard, keeping.by_replica);
         if !scope.may_lose(error) {
-            scope.failed(shard, error);
+            scope.failed(shard, asked, error);
             return false;
         }
+        scope.copy_failed(shard, asked, error);
         scope.lose(ShardLoss {
             shard,
             stage,
@@ -415,20 +423,29 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// `shard` gave an answer that may stand, though it can go on to more.
+    pub(crate) fn shard_gave_an_answer(&self, shard: usize) {
+        if let Some(scope) = &self.request_scope {
+            scope.gave_an_answer(shard);
+        }
+    }
+
+    /// Where `shard` is asked, or its replica when the request reads both.
+    fn copy_address(&self, shard: usize, by_replica: bool) -> &str {
+        let replica = self.replica_addrs.get(shard).and_then(Option::as_deref);
+        let replica = replica.filter(|_| by_replica);
+        replica.unwrap_or(&self.node_addrs[shard])
+    }
+
     /// Report a shard that answered a stage, as `ShardAnswer` takes it.
     pub(crate) fn shard_answered(&self, report: ShardReport) {
         let Some(scope) = &self.request_scope else {
             return;
         };
-        let replica = self
-            .replica_addrs
-            .get(report.shard)
-            .and_then(Option::as_deref)
-            .filter(|_| report.by_replica);
         scope.answered(ShardAnswer {
             shard: report.shard,
             stage: report.stage,
-            target: replica.unwrap_or(&self.node_addrs[report.shard]),
+            target: self.copy_address(report.shard, report.by_replica),
             rows: report.rows,
             elapsed: report.elapsed,
         });
@@ -443,6 +460,20 @@ impl CoordinatorServiceImpl {
     ) {
         if let Some(scope) = &self.request_scope {
             scope.pruned_by_dropped_rows(shard, stage);
+        }
+    }
+
+    /// Report that a shard returned a full reply of a beam narrower than
+    /// the answer, whose lowest row still made the answer.
+    pub(in crate::coordinator) fn shard_beam_full(
+        &self,
+        shard: usize,
+        stage: QueryStage,
+        beam: u32,
+        rows: usize,
+    ) {
+        if let Some(scope) = &self.request_scope {
+            scope.beam_full(shard, stage, beam, rows);
         }
     }
 
@@ -499,6 +530,8 @@ pub(crate) struct KeptRows {
     pub(crate) rows: u64,
     /// How long the shard had been given.
     pub(crate) elapsed: Duration,
+    /// Whether the copy that failed last is the shard's replica.
+    pub(crate) by_replica: bool,
 }
 
 /// One shard's answer to one stage, as a fan-out reports it.

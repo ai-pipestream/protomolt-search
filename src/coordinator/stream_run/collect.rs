@@ -39,6 +39,10 @@ impl StreamRun<'_> {
                     Ok(())
                 }
             };
+            let result = match result {
+                Ok(()) => self.widen(coordinator, deadline).await,
+                failed => failed,
+            };
             if let Err(status) = result {
                 return self.fanout.cancel_with(status).await;
             }
@@ -54,13 +58,25 @@ impl StreamRun<'_> {
         let Some(inbound) = self.route(role, inbound) else {
             return Ok(());
         };
+        if !is_batch(&inbound) {
+            self.share_held_floor(coordinator);
+        }
         match inbound {
             // A shard the query went on without may still have messages
             // queued; nothing it says counts any more.
             Inbound::Message(shard, _) | Inbound::Closed(shard) | Inbound::Failed(shard, _)
-                if self.completion.lost[shard].is_some() =>
+                if self.completion.lost[shard].is_some() || self.together.stood(shard) =>
             {
                 Ok(())
+            }
+            // A shard that paused has given an answer, and it stands when
+            // the shard cannot go on from there.
+            Inbound::Failed(shard, error) if self.together.is_paused(shard) => {
+                self.fanout.did_without(shard, &error);
+                self.stand(coordinator, shard)
+            }
+            Inbound::Closed(shard) if self.together.is_paused(shard) => {
+                self.stand(coordinator, shard)
             }
             // A shard that certified its scan and is not asked again has
             // given its whole answer: its stream going away after that
@@ -112,6 +128,7 @@ impl StreamRun<'_> {
             (false, Inbound::Failed(_, error))
                 if crate::query_status::replica_may_answer(&error) =>
             {
+                self.fanout.copy_failed(shard, &error);
                 self.fanout.replica_won(shard);
                 self.set_rows_aside(shard, &error);
                 None
@@ -129,13 +146,15 @@ impl StreamRun<'_> {
                 Some(inbound)
             }
             (true, Inbound::Failed(_, error)) => {
+                self.fanout.racer_failed(shard, &error);
                 self.fanout.primary_won(shard);
                 self.completion.replica_error[shard] = Some(error);
                 None
             }
             (true, Inbound::Closed(_)) => {
-                self.fanout.primary_won(shard);
                 let closed = Status::internal("the replica closed its stream before answering");
+                self.fanout.racer_failed(shard, &closed);
+                self.fanout.primary_won(shard);
                 self.completion.replica_error[shard] = Some(closed);
                 None
             }
@@ -174,7 +193,7 @@ impl StreamRun<'_> {
             }
         }
         let error = self.copy_error(shard, &error);
-        coordinator.shard_failed(shard, &error);
+        self.fanout.mark_failed(shard, &error);
         self.go_on_without(coordinator, shard, error)
     }
 
@@ -182,11 +201,15 @@ impl StreamRun<'_> {
     /// scanning, as the unary fan-out does: not for a refusal, and only
     /// once. That copy starts at the floor shared so far.
     fn fail_over(&mut self, shard: usize, error: &Status) -> bool {
-        let asked = self.completion.scanning(shard)
+        let may = self.completion.scanning(shard)
             && self.completion.failed_over[shard].is_none()
             && self.completion.replica_error[shard].is_none()
-            && crate::query_status::replica_may_answer(error)
-            && self.fanout.fail_over(shard, self.completion.last_floor);
+            && crate::query_status::replica_may_answer(error);
+        if !may {
+            return false;
+        }
+        self.fanout.copy_failed(shard, error);
+        let asked = self.fanout.fail_over(shard, self.completion.last_floor);
         if asked {
             self.set_rows_aside(shard, error);
         }
@@ -194,10 +217,8 @@ impl StreamRun<'_> {
     }
 
     /// `shard`'s other copy answers for it from now on: the rows held from
-    /// the copy that failed are set aside, with whether they had raised a
-    /// floor the other shards pruned under: one already shared, or a seeded
-    /// cap, which the seed rows held here (among them this shard's) set
-    /// before any stream opened.
+    /// the copy that failed are set aside, with whether they may have raised
+    /// a floor that was shared and that the other shards pruned under.
     pub(super) fn set_rows_aside(&mut self, shard: usize, error: &Status) {
         self.completion.failed_over[shard] = Some(error.clone());
         self.completion.by_replica[shard] = !self.completion.by_replica[shard];
@@ -270,30 +291,39 @@ impl StreamRun<'_> {
             };
             let from = delivery.1.shard();
             if let Err(status) = self.inbound(coordinator, delivery) {
-                self.mark_late(coordinator, &error, Some(from));
+                self.mark_late(&error, Some(from));
                 return Err(status);
             }
         }
-        for shard in self.mark_late(coordinator, &error, None) {
-            let error = self.copy_error(shard, &error);
+        self.share_held_floor(coordinator);
+        for shard in self.together.shards() {
+            self.stand(coordinator, shard)?;
+        }
+        for shard in self.mark_late(&error, None) {
+            let error = self.late_error(shard, &error);
             self.go_on_without(coordinator, shard, error)?;
         }
         Ok(())
     }
 
+    /// As [`Self::copy_error`], for a timeout: when both copies were still raced, it
+    /// is the timeout of both.
+    fn late_error(&self, shard: usize, timeout: &Status) -> Status {
+        match &self.fanout.races[shard] {
+            Some(_) => crate::query_status::both_failed(shard as u32, timeout, timeout),
+            None => self.copy_error(shard, timeout),
+        }
+    }
+
     /// Mark every shard still scanning, apart from `ended`, whose own
     /// delivery ended the query, as timed out; returns them.
-    fn mark_late(
-        &self,
-        coordinator: &CoordinatorServiceImpl,
-        error: &Status,
-        ended: Option<usize>,
-    ) -> Vec<usize> {
+    fn mark_late(&self, error: &Status, ended: Option<usize>) -> Vec<usize> {
         let late: Vec<usize> = (0..self.completion.summaries.len())
             .filter(|shard| Some(*shard) != ended && self.completion.scanning(*shard))
             .collect();
         for shard in &late {
-            coordinator.shard_failed(*shard, &self.copy_error(*shard, error));
+            self.fanout
+                .mark_failed(*shard, &self.late_error(*shard, error));
         }
         late
     }
@@ -310,12 +340,27 @@ impl StreamRun<'_> {
         let ends_at_summary = self.ends_at_summary();
         let summary = match message.payload {
             Some(stream_search_response::Payload::Batch(batch)) => {
+                self.together.check_rows(shard)?;
                 return self.batch(coordinator, shard, batch);
+            }
+            Some(stream_search_response::Payload::Unsettled(unsettled)) if ends_at_summary => {
+                return self.paused(shard, unsettled);
             }
             Some(stream_search_response::Payload::IdentityReady(ready)) if !ends_at_summary => {
                 ready
                     .scan
                     .ok_or_else(|| Status::internal("IdentityReady has no scan certificate"))?
+            }
+            // A shard that was told the bar and abandoned the wider walk
+            // (it was cancelled) did not complete the scan past the pause:
+            // its answer up to there stands, as it would had it failed.
+            Some(stream_search_response::Payload::Summary(summary))
+                if ends_at_summary
+                    && self.together.is_paused(shard)
+                    && !summary.certified()
+                    && summary.issues.is_empty() =>
+            {
+                return self.stand(coordinator, shard);
             }
             Some(stream_search_response::Payload::Summary(summary)) if ends_at_summary => summary,
             Some(stream_search_response::Payload::Summary(_)) => {
@@ -332,6 +377,17 @@ impl StreamRun<'_> {
                 }))
             }
         };
+        self.certified(coordinator, shard, summary)
+    }
+
+    /// A shard has given its whole answer, which `summary` certifies.
+    pub(super) fn certified(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+        shard: usize,
+        mut summary: StreamSearchSummary,
+    ) -> Result<(), Status> {
+        self.together.finished(shard, &mut summary);
         self.validate_summary(coordinator, shard, &summary)?;
         self.known.merge_shard(
             shard,
@@ -339,10 +395,19 @@ impl StreamRun<'_> {
             &summary.filter_columns_known,
         )?;
         self.completion.completed(shard, summary);
-        if ends_at_summary {
+        if self.ends_at_summary() {
             self.fanout.mark_completed(shard);
         }
         Ok(())
+    }
+
+    /// Broadcast a floor held back. What a failed shard's rows did to the
+    /// others is read from the floors shared, so none is held past anything
+    /// but another batch.
+    pub(super) fn share_held_floor(&mut self, coordinator: &CoordinatorServiceImpl) {
+        if let Some(floor) = self.completion.release() {
+            coordinator.push_stream_floor(&self.fanout, floor);
+        }
     }
 
     fn batch(
@@ -351,9 +416,14 @@ impl StreamRun<'_> {
         shard: usize,
         batch: crate::pb::StreamSearchBatch,
     ) -> Result<(), Status> {
+        if batch.opportunistic && self.query.filters.max_opportunistic_hops.is_none() {
+            return Err(crate::coordinator::opportunistic::unasked(shard));
+        }
         let update = self.collector.batch(shard, batch, self.query.k)?;
         (self.fanout.held).identities(self.collector.identity_bytes())?;
-        if let Some(floor) = self.completion.batch(update) {
+        let floor = self.completion.batch(update);
+        let more_wait = self.fanout.queued() > 0;
+        if let Some(floor) = self.completion.hold(floor, more_wait) {
             coordinator.push_stream_floor(&self.fanout, floor);
         }
         self.collector.publish(
@@ -372,11 +442,7 @@ impl StreamRun<'_> {
         shard: usize,
         summary: &StreamSearchSummary,
     ) -> Result<(), Status> {
-        if !summary.certified() && summary.issues.is_empty() {
-            return Err(Status::internal(format!(
-                "shard {shard} stopped before completing its scan"
-            )));
-        }
+        check_certificate(shard, summary)?;
         coordinator.shard_reported(
             shard,
             summary.status,
@@ -389,6 +455,25 @@ impl StreamRun<'_> {
         }
         Ok(())
     }
+}
+
+/// Refuse a certificate of a scan that was not completed, unless it says
+/// which of a relay's children it went on without.
+pub(super) fn check_certificate(shard: usize, summary: &StreamSearchSummary) -> Result<(), Status> {
+    if !summary.certified() && summary.issues.is_empty() {
+        return Err(Status::internal(format!(
+            "shard {shard} stopped before completing its scan"
+        )));
+    }
+    Ok(())
+}
+
+fn is_batch(inbound: &Inbound) -> bool {
+    let Inbound::Message(_, message) = inbound else {
+        return false;
+    };
+    let payload = message.payload.as_ref();
+    payload.is_some_and(|it| matches!(it, stream_search_response::Payload::Batch(_)))
 }
 
 /// A shard's certificate ends its part of the collection: a message after

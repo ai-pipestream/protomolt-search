@@ -141,7 +141,9 @@ async fn load_shard(addr: &str) {
         .await
         .unwrap();
         drop(tx);
-        client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+            .await
+            .unwrap();
     }
     // Seal the tail too, so the on-disk set is the whole corpus and a
     // reopened shard answers the same questions.

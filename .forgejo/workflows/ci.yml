@@ -217,6 +217,18 @@ jobs:
       - name: Clippy, examples included
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      # The benchmark packages are workspaces of their own, so nothing above
+      # compiles them when the library that they use changes. The ANN one needs
+      # RUSTC_BOOTSTRAP (its README says why). Build scripts of shared
+      # dependencies look at that variable, so it gets a target dir of its own:
+      # in the shared one each run would compile those dependencies twice.
+      - name: Benchmark packages compile
+        run: |
+          set -euo pipefail
+          cargo check --locked --all-targets --manifest-path benchmarks/ivf-eval/Cargo.toml
+          RUSTC_BOOTSTRAP=corenn_kernels CARGO_TARGET_DIR="$CARGO_TARGET_DIR/benchmarks-ann" \
+            cargo check --locked --all-targets --manifest-path benchmarks/ann/Cargo.toml
+
       # A link in the public documentation to an item that it doesn't show is a
       # warning that neither the compiler nor Clippy gives.
       - name: Public documentation

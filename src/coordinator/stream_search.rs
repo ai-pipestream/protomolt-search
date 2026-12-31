@@ -30,11 +30,13 @@ impl CoordinatorServiceImpl {
             .await?;
         Ok(StreamFanoutResult {
             hits: result.hits,
+            opportunistic: result.opportunistic,
             summaries: result.summaries,
             floors_sent: result.floors_sent,
             shards_floor_pruned: result.shards_floor_pruned,
             seeded_cap: result.seeded_cap,
             seeded_cap_dropped: result.seeded_cap_dropped,
+            seeded_cap_lowered: result.seeded_cap_lowered,
         })
     }
 }
@@ -55,6 +57,13 @@ impl Ranked for HeldRow {
     }
 }
 
+/// One 12-byte batch record.
+fn record(rec: &[u8; 12]) -> (u64, f32) {
+    let id = rec[..8].try_into().expect("8-byte id");
+    let score = rec[8..].try_into().expect("4-byte score");
+    (u64::from_le_bytes(id), f32::from_le_bytes(score))
+}
+
 pub(super) struct RowCollector {
     k: usize,
     best: BestRows<HeldRow>,
@@ -67,6 +76,9 @@ pub(super) struct RowCollector {
     /// Whether every batch carries one identity per row.
     inline_identities: bool,
     identity_bytes: usize,
+    /// Rows found past a walk's deterministic end. They take no place in
+    /// `best`, so no floor the coordinator broadcasts counts them.
+    opportunistic: Vec<(u32, ScoredHit)>,
 }
 
 impl RowCollector {
@@ -78,6 +90,7 @@ impl RowCollector {
             seen: RowSet::with_capacity_and_hasher(k as usize * 2, Default::default()),
             inline_identities,
             identity_bytes: 0,
+            opportunistic: Vec::new(),
         }
     }
 
@@ -97,13 +110,26 @@ impl RowCollector {
 
     /// The best `k` rows held so far, in no order. No row is dropped for it.
     pub(super) fn snapshot(&self) -> Vec<(u64, f32)> {
+        let hits = self.best_hits().into_iter();
+        hits.map(|hit| (hit.vector_id, hit.score)).collect()
+    }
+
+    /// The score of the `k`-th best of all the rows taken, or none while
+    /// there are fewer. No row is dropped for it.
+    pub(super) fn settled_kth(&self) -> Option<f32> {
+        let hits = self.best_hits();
+        let last = hits.iter().copied().max_by(|a, b| cmp_hits(a, b));
+        last.filter(|_| hits.len() == self.k).map(|hit| hit.score)
+    }
+
+    /// The best `k` of the rows held, or all of them while there are fewer.
+    fn best_hits(&self) -> Vec<&MergedHit> {
         let mut hits: Vec<&MergedHit> = self.best.rows().iter().map(|row| &row.hit).collect();
         if hits.len() > self.k {
             hits.select_nth_unstable_by(self.k, |a, b| cmp_hits(a, b));
             hits.truncate(self.k);
         }
-        let rows = hits.into_iter().map(|hit| (hit.vector_id, hit.score));
-        rows.collect()
+        hits
     }
 
     pub(super) fn batch(
@@ -119,12 +145,20 @@ impl RowCollector {
             )));
         }
         check_identity_count(shard, &batch, bytes.len() / 12, self.inline_identities)?;
+        if batch.opportunistic {
+            self.set_aside(shard as u32, batch)?;
+            return Ok(super::stream_run::BatchUpdate {
+                full: false,
+                kth: None,
+            });
+        }
         let mut identities = batch.identities.into_iter();
         for rec in bytes.as_chunks::<12>().0 {
+            let (vector_id, score) = record(rec);
             let hit = MergedHit {
-                vector_id: u64::from_le_bytes(rec[..8].try_into().expect("8-byte id")),
+                vector_id,
                 shard: shard as u32,
-                score: f32::from_le_bytes(rec[8..12].try_into().expect("4-byte score")),
+                score,
             };
             let identity = identities.next();
             let identity = identity.filter(|identity| !identity.document_key.is_empty());
@@ -167,11 +201,47 @@ impl RowCollector {
         Ok(())
     }
 
+    /// Keep the rows of an opportunistic batch that can still have a place
+    /// beside the top k.
+    fn set_aside(&mut self, shard: u32, batch: crate::pb::StreamSearchBatch) -> Result<(), Status> {
+        let kth = self.kth();
+        let mut identities = batch.identities.into_iter();
+        for rec in batch.hits.as_chunks::<12>().0 {
+            let (vector_id, score) = record(rec);
+            let identity = identities.next();
+            if kth.is_some_and(|kth| score < kth) {
+                continue;
+            }
+            let identity = identity.filter(|identity| !identity.document_key.is_empty());
+            let hit = MergedHit {
+                vector_id,
+                shard,
+                score,
+            };
+            self.identity_bytes += arrived_identity(&hit, identity.as_ref())?;
+            let hit = ScoredHit {
+                vector_id,
+                score,
+                identity,
+                ..Default::default()
+            };
+            self.opportunistic.push((shard, hit));
+        }
+        check_held_identities(self.identity_bytes)
+    }
+
+    /// The opportunistic rows held, with the shard that sent each.
+    pub(super) fn take_opportunistic(&mut self) -> Vec<(u32, ScoredHit)> {
+        std::mem::take(&mut self.opportunistic)
+    }
+
     /// Take every row of `shard` out of the collection, each with the
     /// identity it arrived with, and forget which of its rows were seen:
     /// another copy of the shard numbers its rows on its own. No other row is
     /// dropped: one past the best `k` may take a place the shard's rows leave,
-    /// and no floor shared so far accounts for it.
+    /// and no floor shared so far accounts for it. The shard's opportunistic
+    /// rows go for good: no floor counted them, so an answer without the
+    /// shard leaves them out as well.
     pub(super) fn take_shard(&mut self, shard: usize) -> Vec<HeldRow> {
         let shard = shard as u32;
         let (taken, kept): (Vec<_>, Vec<_>) = (self.best.take().into_iter())
@@ -181,10 +251,12 @@ impl RowCollector {
             self.best.push(row);
         }
         self.seen.retain(|(of, _)| *of != shard);
-        let bytes = taken
+        let dropped = self.opportunistic.extract_if(.., |(of, _)| *of == shard);
+        let dropped = dropped.map(|(_, hit)| identity_bytes(hit.identity.as_ref()));
+        let taken_bytes = taken
             .iter()
             .map(|row| identity_bytes(row.identity.as_deref()));
-        self.identity_bytes -= bytes.sum::<usize>();
+        self.identity_bytes -= dropped.chain(taken_bytes).sum::<usize>();
         taken
     }
 
@@ -355,6 +427,7 @@ mod tests {
                         })
                         .collect(),
                     identities: batch.iter().map(|hit| identity(hit.vector_id)).collect(),
+                    ..Default::default()
                 };
                 let update = rows.batch(shard as usize, sent).unwrap();
                 want.extend(batch);
@@ -381,10 +454,10 @@ mod tests {
             // The other rounds end with rows no selection has weighed yet.
             if round % 2 == 0 {
                 rows.settle();
-                let bytes = want.iter().map(|hit| identity(hit.vector_id));
-                let bytes = bytes.map(|identity| identity_bytes(Some(&identity)));
+                let bytes = (want.iter()).map(|hit| identity_bytes(Some(&identity(hit.vector_id))));
                 assert_eq!(rows.identity_bytes, bytes.sum::<usize>(), "round {round}");
             }
+            assert_eq!(rows.settled_kth(), want.get(k - 1).map(|hit| hit.score));
             let mut shown = rows.snapshot();
             shown.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
             assert_eq!(shown.len(), want.len(), "round {round}, k {k}");

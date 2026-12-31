@@ -7,10 +7,13 @@ use std::time::Duration;
 
 use tonic::{Request, Response, Status};
 
+use crate::coordinator::CoordinatorServiceImpl;
 use crate::metrics::Route;
-use crate::pb::{Bm25RescoreRequest, Bm25RescoreResponse};
+use crate::pb::{Bm25RescoreRequest, Bm25RescoreResponse, QueryStage};
+use crate::placement::ShardMask;
 
 use super::fanout::{fan_out, read_metadata, shares_only, Opened};
+use super::first_reads::{ask_wanted_children, tell_parent, Terms};
 use super::merge_util::{add_count, by_score_then_id, merge_known};
 use super::{grpc_timeout, RelayService};
 
@@ -194,40 +197,49 @@ impl RelayService {
                 &req.expected_stats_incarnation[..],
             );
             let visibility = req.visibility.as_ref();
-            let Routed { opened, by_child } = self
-                .open_routed(
-                    "Bm25Rescore",
-                    visibility,
-                    claim,
-                    &req.left_out,
-                    timeout,
-                    &req.candidate_ids,
-                )
+            let mut opened =
+                self.open_children_without("Bm25Rescore", visibility, claim, &req.left_out)?;
+            opened.frozen = Terms::of_rescoring(&req, timeout).applied_to(opened.frozen);
+            let mask = pool_mask(&opened.frozen, &req);
+            // A child that is gone doesn't tell its range either.
+            opened.goes_without |= req.allow_partial_results || mask.is_some();
+            let by_child = self
+                .route_opened(&opened, &req.candidate_ids, timeout)
                 .await?;
             let requested: Vec<HashSet<u64>> = by_child
                 .iter()
                 .map(|ids| ids.iter().copied().collect())
                 .collect();
+            let caller_timeout_ms = Some(opened.frozen.fanout_timeout_ms());
             let requests = opened.requests(by_child, |candidate_ids, claim| {
                 let mut child_req = req.clone();
+                child_req.caller_timeout_ms = caller_timeout_ms;
                 child_req.candidate_ids = candidate_ids;
                 child_req.expected_stats_epoch = claim.epoch;
                 child_req.expected_stats_incarnation = claim.incarnation();
                 child_req
             });
-            let shares = fan_out(
-                &opened.frozen,
-                &opened.children,
-                requests,
-                timeout,
-                "bm25 rescore",
-                |mut link, request| async move { link.bm25_rescore(request).await },
-            )
-            .await?;
+            let patience = req.caller_timeout_ms;
+            let patience = patience.map(|ms| Duration::from_millis(ms.into()));
+            let unasked = self.check_unasked_children(&opened, mask.as_ref(), timeout, patience);
+            let shares = rescored_by_children(&opened.frozen, mask.as_ref(), requests);
+            let (shares, ()) = tokio::try_join!(shares, unasked)?;
+            let answered: Vec<usize> = shares.iter().map(|(child, _)| *child).collect();
             let (hits, stage_known, receipts) = merge_bm25_rescores(&requested, shares)?;
             self.still_current(&opened.pinned, "Bm25Rescore")?;
-            let receipt = self.opened_receipt(&opened, visibility, &receipts)?;
-            Ok(Response::new(Bm25RescoreResponse {
+            // A child that did not answer stands under the version the parent holds of it.
+            let mut of_child = vec![None; opened.children.len()];
+            for (child, receipt) in answered.iter().zip(&receipts) {
+                of_child[*child] = Some(receipt);
+            }
+            let receipt = self.receipt_over(
+                &opened.pinned,
+                opened.children.clone(),
+                visibility,
+                Some(&opened.claims),
+                &of_child,
+            )?;
+            let mut merged = Bm25RescoreResponse {
                 stats_epoch: receipt.stats_epoch,
                 stats_incarnation: receipt.stats_incarnation,
                 visibility_fingerprint: receipt.visibility_fingerprint,
@@ -235,10 +247,43 @@ impl RelayService {
                 hits,
                 stage_columns_known: stage_known
                     .unwrap_or_else(|| vec![false; req.score_stages.len()]),
-            }))
+                ..Default::default()
+            };
+            tell_parent(&opened.frozen, &mut merged, req.allow_partial_results)?;
+            Ok(Response::new(merged))
         })
         .await
     }
+}
+
+/// The children that the filter of a cascade's pool rules out. Under a document
+/// scope, or with score stages, every child has to answer for itself.
+fn pool_mask(frozen: &CoordinatorServiceImpl, req: &Bm25RescoreRequest) -> Option<ShardMask> {
+    let every_child = req.visibility.is_some() || !req.score_stages.is_empty();
+    let mask = (!every_child).then(|| frozen.vector_scan_mask(req.filter.as_ref()));
+    mask.flatten()
+}
+
+/// The scores of every child that `mask` keeps, each with its index.
+async fn rescored_by_children(
+    frozen: &CoordinatorServiceImpl,
+    mask: Option<&ShardMask>,
+    mut requests: Vec<Option<Bm25RescoreRequest>>,
+) -> Result<Vec<(usize, Bm25RescoreResponse)>, Status> {
+    for (child, request) in requests.iter_mut().enumerate() {
+        if mask.is_some_and(|mask| mask.skipped[child]) {
+            *request = None;
+        }
+    }
+    let route = ("bm25 rescore", QueryStage::Hybrid);
+    ask_wanted_children(
+        frozen,
+        mask,
+        requests,
+        route,
+        |mut link, request| async move { link.bm25_rescore(request).await },
+    )
+    .await
 }
 
 type ExactMerge = (

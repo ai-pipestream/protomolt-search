@@ -246,6 +246,7 @@ pub(super) fn append_committed_wal_ops(
                     dim: vec_op.dim as u32,
                     source_spans: Vec::new(),
                     embedding_model: String::new(),
+                    first_row: None,
                 }),
                 stable_routing_keys: stable_routing_key.into_iter().collect(),
             }),

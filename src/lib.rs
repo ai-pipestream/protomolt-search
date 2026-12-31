@@ -105,6 +105,7 @@ pub mod visibility;
 pub mod vocab;
 pub mod wal;
 mod write_calls;
+pub mod write_outcome;
 
 // Implementation modules exposed for integration tests.
 #[doc(hidden)]

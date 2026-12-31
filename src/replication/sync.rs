@@ -52,11 +52,13 @@ pub(super) struct ReplicaWriter {
     pub(super) target: HealthResponse,
     /// The embedding the primary declares, named on each vector batch.
     pub(super) source_embedding: Option<crate::pb::VectorEmbedding>,
+    /// The primary has vectors, so its documents have theirs in the same round.
+    pub(super) brings_vectors: bool,
     /// An earlier attempt may have applied a record but failed before
     /// flushing or acknowledging it. In-memory tips and already_bound do
     /// not prove durability, so retries must cross the flush boundary too.
     requires_flush: bool,
-    /// Admitted append records waiting to share one stream.
+    /// Admitted append records waiting to share streams.
     pub(super) held: Held,
     /// Whether the replica may hold a document of this catch-up that is not
     /// in a segment yet.
@@ -217,8 +219,9 @@ pub async fn sync_once_within(
         client: replica,
         target,
         source_embedding: source.vector_embedding.clone(),
+        brings_vectors: source.num_vectors > 0,
         requires_flush: false,
-        held: Held::Nothing,
+        held: Held::default(),
         unsealed_documents: false,
         turn,
     };

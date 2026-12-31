@@ -48,7 +48,7 @@ pub use self::scan::{
     observe_scan, scan_batch_counters, scan_rate, ScanRate, ScanWindow, SCAN_WINDOW_MIN_SAMPLES,
     SCAN_WINDOW_MS, SCAN_WINDOW_SAMPLES,
 };
-pub use self::service::{Closing, NodeServiceImpl, WhileOpen};
+pub use self::service::{Closing, NodeServiceImpl, WhileOpen, PAUSED_WALK_BYTES};
 #[cfg(feature = "net")]
 pub(crate) use self::service::{GivenBy, KnowsTheRows, Lacks, IF_IT_IS_LOST};
 pub use self::service::{HostTime, WriteGrants};
@@ -77,14 +77,15 @@ pub(crate) use self::publication::{
 };
 #[cfg(feature = "net")]
 pub(crate) use self::rpc::StagedImage;
-pub(crate) use self::rpc::{check_kept, collapse_conflict};
+pub(crate) use self::rpc::{check_kept, check_widen_offer, collapse_conflict, BarSlot};
+pub(in crate::node) use self::rpc::{PausedWalks, WalkBytes};
 #[cfg(feature = "net")]
 pub(crate) use self::shard::Released;
 pub(crate) use self::shard::{
     f64_from_order_bits, f64_order_bits, i64_from_order_bits, i64_order_bits, parse_score_stages,
     physical_rows, read_shard, timestamp_to_epoch_micros, validate_geo_filter,
-    validate_geo_filters, validate_range_facet_fields, write_shard, ParentMap, ScoreStageSpec,
-    ShardState, SharedShard,
+    validate_geo_filters, validate_range_facet_fields, write_shard, ParentMap, RowsSeen,
+    ScoreStageSpec, ShardState, SharedShard,
 };
 pub(crate) use self::snapshot::Becomes;
 #[cfg(feature = "net")]
@@ -92,6 +93,7 @@ pub(crate) use self::storage::open_rows_told;
 pub(crate) use self::storage::{
     generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest, RowPart,
 };
+pub(crate) use self::storage::{Renumbered, WaitingRows};
 
 pub(in crate::node) use self::aggregate::{rankable_bits, resolve_rankable};
 #[cfg(test)]
@@ -104,8 +106,8 @@ pub(in crate::node) use self::boolean::EvaluatedLeaf;
 #[cfg(test)]
 pub(in crate::node) use self::boolean::LeafSlot;
 pub(in crate::node) use self::boolean::{
-    check_enumerate_threshold, check_floor_prune_options, check_patience_options,
-    check_prune_floor, selection_controls,
+    check_enumerate_threshold, check_floor_prune_options, check_opportunistic_hops,
+    check_patience_options, check_prune_floor, selection_controls,
 };
 pub(in crate::node) use self::config::{
     check_placement_columns, declare_derived_columns, declare_placement_column, node_knobs,
@@ -140,7 +142,7 @@ pub(in crate::node) use self::snapshot::{end_interrupted_install, stream_file};
 pub(in crate::node) use self::storage::{
     check_wal_tables, durable_live_docs, export_staging_dir, internal_backend_config, open_wal,
     persist_live_docs, refuse_rows_without_manifest, sealed_rows, segments_old_dir, unsealed_rows,
-    wire_backend_config, wire_backend_descriptor, SealedRows,
+    wire_backend_config, wire_backend_descriptor, SealedRows, TailSeal,
 };
 pub(crate) use self::storage::{probe_path_exists, sealed_row_tip};
 

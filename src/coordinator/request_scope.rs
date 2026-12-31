@@ -19,8 +19,8 @@ use crate::pb::{
     ShardQueryStats,
 };
 use crate::query_status::{
-    complete_or_refused, is_shard_loss, kept_row_needs, lacks_rows, lost_shard_failure,
-    may_degrade, no_shard_answered, scan_status, shard_reason, QueryOutcome,
+    complete_or_refused, is_shard_loss, kept_row_needs, lacks_a_child_status, lacks_rows,
+    lost_shard_failure, may_degrade, no_shard_answered, scan_status, shard_reason, QueryOutcome,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub(crate) struct KeptRow {
 pub(crate) struct ShardLoss<'a> {
     pub(crate) shard: usize,
     pub(crate) stage: QueryStage,
-    /// The address that was asked.
+    /// The address the request knows the shard by.
     pub(crate) target: &'a str,
     pub(crate) error: &'a Status,
     /// How many rows the answer keeps from the shard.
@@ -131,7 +131,7 @@ impl ScopeState {
             lexical_basis: None,
             #[cfg(feature = "net")]
             behind_backend: vec![false; shards],
-            copies: other_copies::CopiesRead::new(primaries),
+            copies: other_copies::CopiesRead::default(),
         }
     }
 }
@@ -363,30 +363,14 @@ impl RequestScope {
                 elapsed_ms: loss.elapsed.as_secs_f32() * 1e3,
             });
         }
-        state.copies.failed(loss.shard, loss.error);
+        state.copies.lost(loss.shard);
         drop(state);
         self.ledger.issue(&self.primaries[loss.shard], reason);
     }
 
-    /// Record that the answer dropped a lost shard's primary rows that had
-    /// already raised a floor: the answer may be short.
-    pub(crate) fn pruned_by_dropped_rows(&self, shard: usize, stage: QueryStage) {
-        self.state().issues.push(QueryIssue {
-            reason: QueryIssueReason::PrunedByDroppedRows as i32,
-            stage: stage as i32,
-            shard: Some(shard as u32),
-            target: self.primaries[shard].clone(),
-            detail: "the rows of the shard's failed copy, dropped for its other copy's, had already raised the \
-                     floor that pruned the other shards: the answer may hold fewer rows than \
-                     asked"
-                .into(),
-            rows_retained: 0,
-        });
-    }
-
-    /// Record a shard that answered a stage. A relay that went on without
-    /// shards below it has answered, but not in full: its statistic is WARN,
-    /// and only a full answer of the primary sees the primary well.
+    /// Record a shard that answered a stage. A relay that went on without shards below
+    /// it has answered, but not in full: its statistic is WARN, and only a full answer
+    /// of the primary sees the primary well. Its other copy may have what it lacks.
     pub(crate) fn answered(&self, answer: ShardAnswer<'_>) {
         let mut state = self.state();
         let whole = state.coming_back[answer.shard].is_none()
@@ -394,6 +378,16 @@ impl RequestScope {
                 below.shards_partial == 0 && below.shards_missing == 0 && !below.timed_out
             });
         let by_primary = self.primaries[answer.shard] == answer.target;
+        if let Some(lost) = state.loss_below(answer.shard) {
+            let left = state.below[answer.shard].map_or(0, |below| below.shards_complete);
+            // It waited for a silent one: the other copy has no time to do so too.
+            let error = match lost.reason() {
+                QueryIssueReason::ShardTimeout => Status::deadline_exceeded(&lost.detail),
+                _ => Status::unavailable(&lost.detail),
+            };
+            let error = lacks_a_child_status(error, left);
+            state.copies.gave_a_part(answer.shard, answer.target, error);
+        }
         if state.shards[answer.shard] == Coverage::Unplanned {
             state.shards[answer.shard] = Coverage::Complete;
         }
@@ -413,6 +407,15 @@ impl RequestScope {
             self.by_replica(answer.shard, answer.stage);
         } else if whole {
             self.ledger.query_ok(answer.target);
+        }
+    }
+
+    /// `shard` has given an answer the request may stand on already, though
+    /// it goes on to give more: [`Self::answered`] follows.
+    pub(crate) fn gave_an_answer(&self, shard: usize) {
+        let mut state = self.state();
+        if state.shards[shard] == Coverage::Unplanned {
+            state.shards[shard] = Coverage::Complete;
         }
     }
 
@@ -574,6 +577,7 @@ impl RequestScope {
 }
 
 mod coming_back;
+mod copy_issues;
 #[cfg(test)]
 mod coverage_tests;
 mod left_out;

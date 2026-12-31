@@ -53,7 +53,9 @@ async fn seal_the_late_rows(fleet: &Restarted) {
         DIM as u32,
         pipestream_search::harness::TEST_MODEL,
     );
-    shard.add_vectors(tokio_stream::iter([last])).await.unwrap();
+    pipestream_search::harness::add_vectors(&shard, tokio_stream::iter([last]))
+        .await
+        .unwrap();
     shard.flush(FlushRequest {}).await.unwrap();
 }
 

@@ -45,7 +45,7 @@ async fn read_backend(
     (shard, failed): (usize, &FailedCopy),
     mut primary: crate::link::NodeLink,
     replica: Option<crate::link::NodeLink>,
-    request: crate::pb::GetVectorBackendRequest,
+    mut request: crate::pb::GetVectorBackendRequest,
 ) -> Result<BackendAnswer, Status> {
     let error = match primary.get_vector_backend(request.clone()).await {
         Ok(backend) => return Ok((backend.into_inner(), None)),
@@ -56,6 +56,7 @@ async fn read_backend(
         return Err(error);
     };
     failed.primary(&error);
+    request.caller_timeout_ms = failed.time_left_ms(request.caller_timeout_ms);
     match replica.get_vector_backend(request).await {
         Ok(backend) => Ok((backend.into_inner(), Some(error))),
         Err(replica_error) => Err(crate::query_status::both_failed(
@@ -375,7 +376,7 @@ impl CoordinatorServiceImpl {
             let deadline = deadline.map(|deadline| self.deadline_of(shard, deadline));
             let task = tokio::spawn(async move {
                 let started = std::time::Instant::now();
-                let failed = FailedCopy::default();
+                let failed = FailedCopy::until(deadline);
                 let read = async {
                     match &meant {
                         Some((addr, meant)) => {

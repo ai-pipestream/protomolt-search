@@ -323,8 +323,7 @@ async fn ingest_unsigned_batches(
             8,
             TEST_MODEL,
         );
-        client
-            .add_vectors(tokio_stream::iter([vec_req]))
+        pipestream_search::harness::add_vectors(client, tokio_stream::iter([vec_req]))
             .await
             .unwrap();
         client.flush(pb::FlushRequest {}).await.unwrap();

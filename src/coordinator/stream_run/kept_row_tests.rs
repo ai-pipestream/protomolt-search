@@ -27,6 +27,10 @@ mod race_exchange_tests;
 mod result_memory_tests;
 #[path = "stale_copy_tests.rs"]
 mod stale_copy_tests;
+#[path = "tagged_row_tests.rs"]
+mod tagged_row_tests;
+#[path = "widen_tests.rs"]
+mod widen_tests;
 
 const SHARD_A: &str = "http://shard-a";
 const SHARD_B: &str = "http://shard-b";
@@ -67,6 +71,7 @@ fn two_shard_run_over(query: StreamQuery<'_>, lane: usize) -> (StreamRun<'_>, Sh
         udp_key: None,
         udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         scope: None,
+        addresses: vec![SHARD_A.into(), SHARD_B.into()],
         failovers: (0..2).map(|_| None).collect(),
         broke_after_scan: None,
         races: (0..2).map(|_| None).collect(),
@@ -78,6 +83,7 @@ fn two_shard_run_over(query: StreamQuery<'_>, lane: usize) -> (StreamRun<'_>, Sh
         fanout,
         collector: StreamCollector::new(query.k, query.collect),
         completion: StreamCompletion::new(2, |_| None, None),
+        together: Together::new(2, query.widens_together(2)),
         known: CoordinatorServiceImpl::filter_known(query.filters, None),
         identity_limits: None,
         scoring_fingerprint: None,
@@ -101,6 +107,7 @@ fn one_row(id: u64, score: f32, key: &[u8]) -> StreamSearchResponse {
         payload: Some(stream_search_response::Payload::Batch(StreamSearchBatch {
             hits,
             identities: vec![identity(key)],
+            ..Default::default()
         })),
     }
 }
@@ -152,6 +159,11 @@ fn scoped(allow_partial: bool) -> CoordinatorServiceImpl {
         .enter_request(asks, None)
         .unwrap()
         .expect("a fresh coordinator serves no request yet")
+}
+
+/// `run` belongs to the request of `coordinator`, whose record then has its failures.
+fn in_the_request(run: &mut StreamRun<'_>, coordinator: &CoordinatorServiceImpl) {
+    run.fanout.scope.clone_from(&coordinator.request_scope);
 }
 
 /// Shard A emits 0.95 and falls silent, shard B prunes its 0.90 on the
@@ -218,6 +230,7 @@ async fn a_shard_that_times_out_after_pruning_another_keeps_its_row_in_a_warn_an
             parent_id: 0,
             identity: Some(identity(b"doc-7")),
             rerank_candidate: None,
+            ..Default::default()
         }],
         "the row that pruned shard B stays in the answer"
     );

@@ -36,7 +36,7 @@ impl RelayService {
         let mut reads = tokio::task::JoinSet::new();
         for (shard, (addr, claim)) in opened.children.iter().zip(&opened.claims).enumerate() {
             let ruled_out = mask.is_some_and(|mask| mask.skipped[shard]);
-            if !ruled_out || *claim == StatsClaim::default() {
+            if !ruled_out || opened.left_out[shard] || *claim == StatsClaim::default() {
                 continue;
             }
             let mut link = opened.frozen.node_client(addr)?;

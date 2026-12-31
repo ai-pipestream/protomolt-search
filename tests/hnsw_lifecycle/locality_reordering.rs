@@ -72,13 +72,15 @@ async fn seed_locality_segments(addr: &str) -> BTreeMap<u64, RichRow> {
             .await
             .unwrap()
             .into_inner();
-        let v_res = cli
-            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+        let v_res = pipestream_search::harness::add_vectors(
+            &cli,
+            tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
                 vecs, DIM as u32, TEST_MODEL,
-            )]))
-            .await
-            .unwrap()
-            .into_inner();
+            )]),
+        )
+        .await
+        .unwrap()
+        .into_inner();
         assert_eq!(d_res.first_id, v_res.first_id);
         for (off, r) in rows_batch.into_iter().enumerate() {
             live.insert(d_res.first_id + off as u64, r);
@@ -119,15 +121,17 @@ async fn mutate_locality_rows(addr: &str, live: &mut BTreeMap<u64, RichRow>) {
             .await
             .unwrap()
             .into_inner();
-        let v_res = cli
-            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+        let v_res = pipestream_search::harness::add_vectors(
+            &cli,
+            tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
                 replacement.vector.clone(),
                 DIM as u32,
                 TEST_MODEL,
-            )]))
-            .await
-            .unwrap()
-            .into_inner();
+            )]),
+        )
+        .await
+        .unwrap()
+        .into_inner();
         assert_eq!(d_res.first_id, v_res.first_id);
         let committed = cli
             .commit_replacements(CommitReplacementsRequest {

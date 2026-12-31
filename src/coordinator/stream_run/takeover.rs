@@ -23,17 +23,17 @@ impl CoordinatorServiceImpl {
     pub(super) async fn pass<'q>(
         &self,
         mut run: StreamRun<'q>,
-        usable: impl Fn(&StreamRun<'q>) -> bool,
+        usable: impl FnOnce(&mut StreamRun<'q>) -> Result<bool, Status>,
     ) -> Result<Pass, Status> {
-        let resolved = match run.collect(self).await {
-            Ok(()) if !usable(&run) => return Ok(Pass::Dropped(run.drop_answer(self))),
-            Ok(()) => run.resolve(self).await,
+        let resolved = match run.collect(self).await.and_then(|()| usable(&mut run)) {
+            Ok(false) => return Ok(Pass::Dropped(run.drop_answer(self))),
+            Ok(true) => run.resolve(self).await,
             Err(status) => Err(status),
         };
         match resolved {
             Ok(resolved) => Ok(Pass::Answered(Box::new(run.answer(self, resolved)))),
             Err(_) if run.other_copy_takes_over() => Ok(Pass::Dropped(run.drop_answer(self))),
-            Err(status) => Err(run.end(self, status)),
+            Err(status) => Err(run.end(status)),
         }
     }
 }
@@ -48,6 +48,7 @@ impl StreamRun<'_> {
         let untried = self.completion.failed_over[shard].is_none()
             && self.completion.replica_error[shard].is_none();
         if untried {
+            self.fanout.copy_failed(shard, &error);
             self.set_rows_aside(shard, &error);
         } else {
             self.fanout.broke_after_scan = Some((shard, error));
@@ -57,12 +58,12 @@ impl StreamRun<'_> {
 
     /// The error a run ends the query with. A copy that broke after its scan
     /// is marked here, and weighed with the failure of the copy before it.
-    pub(super) fn end(&mut self, coordinator: &CoordinatorServiceImpl, status: Status) -> Status {
+    pub(super) fn end(&mut self, status: Status) -> Status {
         let Some((shard, error)) = self.fanout.broke_after_scan.take() else {
             return status;
         };
         let error = self.copy_error(shard, &error);
-        coordinator.shard_failed(shard, &error);
+        self.fanout.mark_failed(shard, &error);
         shard_failure(shard, &error)
     }
 }
