@@ -209,6 +209,15 @@ impl StoredLogPosition {
         !self.same_clocks(other) && !other.names_the_log_of(self)
     }
 
+    /// Whether this log ends before where a copy at `other` stands: the two are one log and
+    /// the copy is further in it, or the copy's log went on from this one.
+    pub(super) fn ends_before(&self, other: &Self) -> bool {
+        match self.same_clocks(other) {
+            true => self.clock < other.clock,
+            false => other.names_the_log_of(self),
+        }
+    }
+
     /// The same position, with the earlier identities of `log`, which is in
     /// the same log: a copy that follows a primary stands in its log, and has
     /// its lineage.

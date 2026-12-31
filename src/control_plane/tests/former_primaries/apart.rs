@@ -120,7 +120,8 @@ fn a_removal_does_not_count_on_a_copy_of_an_earlier_primary() {
 
 /// `b` was restored from an older image and goes on in a log of its own, while `c`
 /// stands further on in the log before: neither has all of the other. `c` is no copy of
-/// `b` and takes no image. The plan names it, and with no other node also the way out.
+/// `b` and takes no image. The plan names it in one line, with the way out: it would
+/// stay on its node for good, also once `d` has the copy that the shard lacks.
 #[test]
 fn a_copy_in_a_log_apart_from_the_primary_is_neither_counted_nor_replaced() {
     for has_d in [true, false] {
@@ -155,8 +156,9 @@ fn a_copy_in_a_log_apart_from_the_primary_is_neither_counted_nor_replaced() {
             let refused: Vec<_> = refused.filter(names_c).map(|it| &*it.reason).collect();
             let says = |what: &str| refused.iter().any(|it| it.contains(what));
             assert!(says("can't follow the log of its primary"), "{refused:?}");
-            assert_eq!(says("older image"), !has_d, "{refused:?}");
-            assert_eq!(says("give-up-copy"), !has_d, "{refused:?}");
+            assert!(says("older image"), "{refused:?}");
+            assert!(says("give-up-copy"), "{refused:?}");
+            assert_eq!(refused.len(), 1, "{refused:?}");
         }
     }
 }

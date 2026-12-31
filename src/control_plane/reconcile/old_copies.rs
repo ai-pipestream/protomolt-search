@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use super::absent::has_all_of;
 use crate::control_plane::state::{
     replica_key, StoredLogPosition, StoredNodeState, StoredReplica, StoredRole, StoredState,
+    PRIMARY_HAS_SPOKEN,
 };
 use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
@@ -39,16 +40,26 @@ fn confirmed_position(copy: &StoredReplica) -> Option<&StoredLogPosition> {
 }
 
 /// Whether the confirmed log of `primary` went on from that of `copy` before where
-/// `copy` stands, as after a restore of the primary from an older image: the copy
-/// has records past that end, which the primary lacks, and follows it no more.
+/// `copy` stands, or ends before that, as after a restore of the primary from an older
+/// image: the copy has records past that end, which the primary lacks, and follows it no
+/// more.
 /// Logs that name nothing of each other prove nothing here (a log that took more
 /// compactions than its name keeps track of is one).
 pub(super) fn stands_apart(copy: &StoredReplica, primary: &StoredReplica) -> bool {
-    let (Some(copy), Some(primary)) = (confirmed_position(copy), confirmed_position(primary))
-    else {
+    let (Some(at), Some(of)) = (confirmed_position(copy), confirmed_position(primary)) else {
         return false;
     };
-    primary.went_on_before(copy)
+    of.went_on_before(at) || stands_past_the_end(copy, primary)
+}
+
+/// Whether `copy` stands past the end of the log of `primary`, as after a backup went in
+/// that is older than the copy, before anything was written to it. A copy reads only what
+/// its primary has, so it can stand there for the plane while the primary's report is the
+/// older one. That is over once the primary has spoken since.
+fn stands_past_the_end(copy: &StoredReplica, primary: &StoredReplica) -> bool {
+    let positions = (primary.log_position.as_ref()).zip(copy.log_position.as_ref());
+    copy.primary_reports >= PRIMARY_HAS_SPOKEN
+        && positions.is_some_and(|(of, at)| of.ends_before(at))
 }
 
 /// Whether the log of `primary` can't be read on from where `copy` stands: a compaction, a
@@ -61,7 +72,9 @@ pub(in crate::control_plane) fn is_left_behind(
     primary: &StoredReplica,
 ) -> bool {
     let positions = (primary.log_position.as_ref()).zip(copy.log_position.as_ref());
-    copy.node_id != primary.node_id && positions.is_some_and(|(of, at)| of.has_left_behind(at))
+    copy.node_id != primary.node_id
+        && (positions.is_some_and(|(of, at)| of.has_left_behind(at))
+            || stands_past_the_end(copy, primary))
 }
 
 /// Whether `copy` gets the rows that `primary` takes. One that does not lacks them until
@@ -136,8 +149,10 @@ impl DurableControlPlane {
     /// (`keeps_its_rows`): it turned the image down, as after a restore of the primary
     /// from a backup, unless confirmed positions now show that the primary has every
     /// record of it (the right backup went in after a wrong one), when the node takes
-    /// the image by the same comparison. A copy that is only not ready, such as one
-    /// still catching up, is none of these.
+    /// the image by the same comparison. One that the primary's log has left behind can
+    /// too, unless the same positions show that it has none: its node would turn the image
+    /// down, and the copy would not be ready to take over from then on. A copy that is only
+    /// not ready, such as one still catching up, is none of these.
     pub(super) fn with_records_of_its_own(
         state: &StoredState,
         primary: &StoredReplica,
@@ -148,8 +163,10 @@ impl DurableControlPlane {
             is_confirmed && target.is_some_and(|target| has_all_of(primary, copy, target))
         };
         let can_have_more = |copy: &StoredReplica| {
-            (copy.is_of_an_earlier_primary || copy.keeps_its_rows) && !has_all(copy)
-                || stands_apart(copy, primary)
+            let is_apart = copy.is_of_an_earlier_primary
+                || copy.keeps_its_rows
+                || is_left_behind(copy, primary);
+            is_apart && !has_all(copy) || stands_apart(copy, primary)
         };
         let copies = state.replicas.values();
         copies

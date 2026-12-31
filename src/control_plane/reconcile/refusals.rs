@@ -65,8 +65,14 @@ impl DurableControlPlane {
                 false => format!("; the one on node {node_id:?} is in its configuration"),
             };
         }
+        let has_its_own_line = |id: &String| {
+            let copy = state.replicas.get(&replica_key(shard_id, id));
+            copy.is_some_and(|copy| is_named_as_left_behind(copy, primary))
+        };
         for node_id in own.iter().filter(|id| !kept.contains(*id)) {
-            reason += &Self::spared_copy(state, primary, node_id)?;
+            if !has_its_own_line(node_id) {
+                reason += &Self::spared_copy(state, primary, node_id)?;
+            }
         }
         Some(StoredRefusal {
             shard_id: shard_id.clone(),
@@ -114,10 +120,11 @@ impl DurableControlPlane {
     }
 
     /// Name each copy that can't follow the log of `primary` any more and gets no image of
-    /// it now: it stays as it is, and its node only logs that it is refused. One made
-    /// before the primary took over is not one that this log left behind.
+    /// it now, in a line of its own: it stays as it is, and its node only logs that it is
+    /// refused.
     pub(super) fn name_left_behind(state: &mut StoredState, primary: &StoredReplica) {
         let shard_id = &primary.shard_id;
+        let own = Self::with_records_of_its_own(state, primary);
         let gets_an_image = |copy: &StoredReplica| {
             state.actions.iter().any(|action| {
                 action.kind == PlacementActionKind::CopyReplica as i32
@@ -130,19 +137,24 @@ impl DurableControlPlane {
             .values()
             .filter(|it| it.shard_id == *shard_id);
         let named: Vec<StoredRefusal> = of_shard
-            .filter(|it| it.ready && !it.removed)
-            .filter(|it| !it.is_of_an_earlier_primary)
-            .filter(|it| super::old_copies::is_left_behind(it, primary) && !gets_an_image(it))
-            .map(|copy| StoredRefusal {
-                shard_id: shard_id.clone(),
-                kind: PlacementActionKind::CopyReplica as i32,
-                reason: format!(
-                    "the copy of shard {shard_id:?} on node {:?} can't follow the log of its \
-                     primary on node {:?} any more, as after a compaction, a restore or a backup \
-                     laid in there, and gets no image of it now: it keeps its {} rows, no search \
-                     goes to it, and it counts as none of the shard's copies",
-                    copy.node_id, primary.node_id, copy.rows
-                ),
+            .filter(|it| is_named_as_left_behind(it, primary) && !gets_an_image(it))
+            .map(|copy| {
+                let spared = own.contains(&copy.node_id);
+                let spared = spared.then(|| Self::spared_copy(state, primary, &copy.node_id));
+                StoredRefusal {
+                    shard_id: shard_id.clone(),
+                    kind: PlacementActionKind::CopyReplica as i32,
+                    reason: format!(
+                        "the copy of shard {shard_id:?} on node {:?} can't follow the log of its \
+                         primary on node {:?} any more, as after a compaction, a restore or a \
+                         backup laid in there, and gets no image of it now: it keeps its {} rows, \
+                         no search goes to it, and it counts as none of the shard's copies{}",
+                        copy.node_id,
+                        primary.node_id,
+                        copy.rows,
+                        spared.flatten().unwrap_or_default()
+                    ),
+                }
             })
             .collect();
         state.refused.extend(named);
@@ -163,6 +175,10 @@ impl DurableControlPlane {
                 "stands past where the primary's log went on from its own, as after a restore \
                  of the primary from an older image,"
             }
+            () if !copy.keeps_its_rows => {
+                "stands in a log that the primary's does not place, as after a restore of the \
+                 primary from a backup,"
+            }
             () => {
                 "was turned down by its node, whose log the primary's does not name, as after \
                  a restore of the primary from a backup,"
@@ -176,6 +192,16 @@ impl DurableControlPlane {
             state.collection
         ))
     }
+}
+
+/// Whether the plan has a line of its own for `copy` while it gets no image
+/// ([`DurableControlPlane::name_left_behind`]). One made before the primary took over is
+/// not one that this log left behind, and one that is not ready is named for that.
+fn is_named_as_left_behind(copy: &StoredReplica, primary: &StoredReplica) -> bool {
+    copy.ready
+        && !copy.removed
+        && !copy.is_of_an_earlier_primary
+        && super::old_copies::is_left_behind(copy, primary)
 }
 
 /// Why no copy of `shard` can take over from `primary`, whose last reported

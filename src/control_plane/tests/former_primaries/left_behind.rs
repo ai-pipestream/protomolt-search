@@ -36,7 +36,8 @@ fn compacted(it: &mut LogPosition) {
     });
 }
 
-/// Every way to another log: the copy gets an image, and no search until it is in.
+/// Every way to another log that has all of the one before: the copy gets an image, and no
+/// search until it is in.
 #[test]
 fn a_copy_in_another_log_than_its_primary_gets_an_image() {
     let took_in = |it: &mut LogPosition| {
@@ -45,11 +46,7 @@ fn a_copy_in_another_log_than_its_primary_gets_an_image() {
             end_clock: 100,
         }];
     };
-    let ways: [(&str, Change); 3] = [
-        ("took it in", took_in),
-        ("compacted", compacted),
-        ("names nothing of it", |_| ()),
-    ];
+    let ways: [(&str, Change); 2] = [("took it in", took_in), ("compacted", compacted)];
     for (way, change) in ways {
         let plane = DurableControlPlane::in_memory(policy());
         let [a, b] = a_and_b(&plane);
@@ -153,6 +150,40 @@ fn a_copy_past_a_restored_primary_is_named_while_another_node_takes_the_copy() {
     assert!(names_b, "{:?}", plan.refused_actions);
 }
 
+/// `a` was restored from a backup whose log names nothing of the one that `b` reads, or
+/// goes on from an earlier place in the log that both come from. Nothing shows that `a` has
+/// every record of `b`, whose node would turn an image down and call the copy not ready: so
+/// none is planned, and `b` can still be forced to lead.
+#[test]
+fn a_copy_that_can_have_more_than_a_restored_primary_gets_no_image() {
+    let end = |end_clock| crate::pb::LogEnd {
+        log_id: "log-a".into(),
+        end_clock,
+    };
+    for has_one_origin in [false, true] {
+        let plane = DurableControlPlane::in_memory(policy());
+        let [a, b] = a_and_b(&plane);
+        let mut restored = a_in("log-new", |_| ());
+        if has_one_origin {
+            report_replica(&plane, &b, b_at(110, true), 3);
+            restored.log_position.as_mut().unwrap().earlier = vec![end(90)];
+        }
+        report_replica(&plane, &a, restored, 3);
+        let plan = plane.reconcile(false, 4).unwrap().0;
+        assert!(
+            copies_planned(&plan).is_empty(),
+            "{has_one_origin}: {plan:?}"
+        );
+        assert_eq!(route(&plan).1, "", "{has_one_origin}");
+        let refused = plan.refused_actions.iter();
+        let says_how = refused.filter(|it| it.reason.contains("give-up-copy --"));
+        let said = says_how.count();
+        assert_eq!(said, 1, "{has_one_origin}: {:?}", plan.refused_actions);
+        let mut copies = plan.replicas.iter();
+        assert!(copies.any(|it| it.node_id == "b" && it.ready), "{plan:?}");
+    }
+}
+
 /// `b` has the image of a compacted log, and the last report of `a` is from before the
 /// compaction: the older report says nothing against the copy.
 #[test]
@@ -195,4 +226,74 @@ fn a_removal_does_not_count_on_a_copy_that_is_left_behind() {
     assert!(!waits());
     report_replica(&plane, &a, a_in("log-new", |_| ()), 3);
     assert!(waits());
+}
+
+/// The copy of `b` in `log-a` or in the log that went on from it at clock 100.
+fn b_at(clock: u64, is_restarted: bool) -> ShardReplicaState {
+    let mut copy = a_in(["log-a", "log-again"][usize::from(is_restarted)], |it| {
+        it.clock = clock;
+        if is_restarted {
+            it.earlier = vec![crate::pb::LogEnd {
+                log_id: "log-a".into(),
+                end_clock: 100,
+            }];
+        }
+    });
+    copy.role = Replica as i32;
+    copy
+}
+
+/// `b` reports that it has read on, and `a` reports less: the first time that can be from
+/// before, the second time `a` has lost records that `b` has. No image goes over them,
+/// and `b` counts again once `a` has them back.
+#[test]
+fn a_copy_past_the_end_of_its_primary_is_left_behind_once_that_has_spoken() {
+    let leads_at = |clock| copy_of(Primary, clock, Some("log-a"));
+    for is_restarted in [false, true] {
+        let plane = DurableControlPlane::in_memory(policy());
+        let [a, b] = a_and_b(&plane);
+        report_replica(&plane, &b, b_at(110, is_restarted), 3);
+        let counts = |step: &str| {
+            let plan = plane.reconcile(false, 4).unwrap().0;
+            assert!(copies_planned(&plan).is_empty(), "{step}: {plan:?}");
+            assert!(plan.refused_actions.is_empty(), "{step}: {plan:?}");
+            assert_eq!(route(&plan).1, "b", "{step}");
+        };
+        counts("no report of a since");
+        report_replica(&plane, &a, leads_at(90), 3);
+        counts("one report of a since");
+        // `b` says the same again, which takes nothing from what `a` has said.
+        report_replica(&plane, &b, b_at(110, is_restarted), 3);
+        report_replica(&plane, &a, leads_at(90), 3);
+        let plan = plane.reconcile(false, 4).unwrap().0;
+        assert!(copies_planned(&plan).is_empty(), "{plan:?}");
+        assert_eq!(route(&plan).1, "");
+        let mut refused = plan.refused_actions.iter();
+        let names_b = refused.any(|it| it.reason.contains("on node \"b\" can't follow"));
+        assert!(names_b, "{:?}", plan.refused_actions);
+
+        let whole = ShardReplicaState {
+            role: Primary as i32,
+            ..b_at(110, is_restarted)
+        };
+        report_replica(&plane, &a, whole, 5);
+        counts("a has them back");
+    }
+}
+
+/// Under steady writes each of the two is ahead of what the plane last heard of the
+/// other. The reports of `a` from before `b` read on say nothing of where `b` is now.
+#[test]
+fn a_copy_that_reads_on_is_not_measured_by_older_reports() {
+    let plane = DurableControlPlane::in_memory(policy());
+    let [a, b] = a_and_b(&plane);
+    for clock in (110..200).step_by(10) {
+        report_replica(&plane, &a, copy_of(Primary, clock - 1, Some("log-a")), 3);
+        report_replica(&plane, &a, copy_of(Primary, clock - 1, Some("log-a")), 3);
+        report_replica(&plane, &b, b_at(clock, false), 3);
+        let plan = plane.reconcile(false, 4).unwrap().0;
+        assert!(copies_planned(&plan).is_empty(), "{plan:?}");
+        assert!(plan.refused_actions.is_empty(), "{plan:?}");
+        assert_eq!(route(&plan).1, "b");
+    }
 }

@@ -545,10 +545,18 @@ always show it: a restored log can have the number of the one before, and a prim
 that took over reports the number of its image. So the plane compares the two log
 positions as well. While neither log names the place where the other stands, as an
 identity before a restart, no search goes to the copy and it counts as none of the
-shard's copies. The plan has a `COPY_REPLICA` for its node, with the reason, or names
-the copy in `refused_actions` when it gets no image, as when other nodes have the
-copies that the shard needs. The copy stays `ready`, which says that it has its data
-and can be chosen to take over, and it takes over only by the rules for that.
+shard's copies. The same holds when the primary's log ends before the place where the
+copy stands, as after a backup before anything is written to it: the plane takes that
+from the primary's second report since the copy came to stand there, because the first
+can be older than the copy's.
+
+The plan has a `COPY_REPLICA` for the copy's node, with the reason, when the positions
+show that the primary has every record of the copy. When they don't, the copy can have
+records that a backup lacks. No image goes over it then, another node gets the copy
+that the shard lacks, and `refused_actions` names the copy with the command that gives
+it up. A copy that other nodes make superfluous is named too. The copy stays `ready`,
+which says that it has its data and can be chosen to take over or be forced to, and it
+takes over only by the rules for that.
 
 `DROP_REPLICA` closes the copy's listener, removes its directory, and
 completes with no output; the plane lists drops for retired copies after

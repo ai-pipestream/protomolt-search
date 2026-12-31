@@ -9,7 +9,7 @@ use crate::pb::{
 
 use super::state::{
     replica_key, StoredLogPosition, StoredNode, StoredNodeState, StoredReplica, StoredRole,
-    StoredState,
+    StoredState, PRIMARY_HAS_SPOKEN,
 };
 use super::DurableControlPlane;
 
@@ -207,6 +207,10 @@ impl DurableControlPlane {
         let held = state.replicas.get(&key);
         let is_of_an_earlier_primary = held.is_some_and(|it| it.is_of_an_earlier_primary);
         let log_position = Self::position_of(&state, &replica, &request.node_id);
+        let primary_reports = held.map_or(0, |it| it.primary_reports_at(log_position.as_ref()));
+        if role == StoredRole::Primary {
+            Self::primary_has_reported(&mut state, &replica.shard_id, &request.node_id);
+        }
         state.replicas.insert(
             key,
             StoredReplica {
@@ -237,6 +241,7 @@ impl DurableControlPlane {
                 configured: replica.configured,
                 is_of_an_earlier_primary,
                 keeps_its_rows: replica.keeps_its_rows,
+                primary_reports,
             },
         );
         state.revision = revision;
@@ -288,6 +293,14 @@ impl DurableControlPlane {
         let others = others.filter(|it| it.shard_id == report.shard_id && it.node_id != node_id);
         position.keep_logs_of(others.filter_map(|it| it.log_position.as_ref()));
         Some(position)
+    }
+
+    /// Count the report of the primary on `node_id` for each other copy of the shard.
+    fn primary_has_reported(state: &mut StoredState, shard_id: &str, node_id: &str) {
+        let copies = state.replicas.values_mut();
+        for copy in copies.filter(|it| it.shard_id == shard_id && it.node_id != node_id) {
+            copy.primary_reports = (copy.primary_reports + 1).min(PRIMARY_HAS_SPOKEN);
+        }
     }
 
     pub(super) fn has_heard(state: &mut StoredState, node_id: &str, number: u64) {

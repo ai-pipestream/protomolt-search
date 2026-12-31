@@ -5,12 +5,17 @@ use super::closed_tests::over;
 use super::empty_start_tests::Pair;
 use super::host::node_health;
 use super::moves_tests::lose;
+use super::replaced_generation_tests::copy_dir;
 use super::split::retry_tests::{
     add_rows, agent_with, directory, empty, filled, install_from, ROWS,
 };
 use super::NodeAgent;
 use crate::pb::node_service_client::NodeServiceClient;
-use crate::pb::{CompactShardRequest, FlushRequest, ShardReplicaRole};
+use crate::pb::PlacementActionKind::CopyReplica;
+use crate::pb::{
+    CompactShardRequest, DeleteDocumentsRequest, FlushRequest, ForcePromoteReplicaRequest,
+    ShardReplicaRole,
+};
 
 /// Each node reports, does what the plan has for it, and reports that.
 async fn rounds(nodes: &[&NodeAgent], count: usize) {
@@ -56,10 +61,8 @@ async fn a_copy_gets_the_rows_written_after_a_backup_was_put_back() {
     drop(backup);
     rounds(&[&it.a, &it.c], 2).await;
     let generation = it.record_of("a").await.generation;
-    let shard = it.a.shards().remove("s0").unwrap();
-    shard.stop().await;
-    let restored = it.starts_again("backup").await;
-    std::mem::replace(&mut it.a, restored).stop();
+    goes_down(&it).await;
+    comes_back_on(&mut it, "backup").await;
     rounds(&[&it.a], 1).await;
     assert_eq!(it.record_of("a").await.generation, generation);
     for row in ["one", "two", "three"] {
@@ -110,4 +113,122 @@ async fn a_copy_gets_the_rows_written_after_its_placed_primary_was_compacted() {
     it.end();
     assert_eq!(rows, (2, 2), "{plan:?}");
     assert!(plan.actions.is_empty(), "{:?}", plan.actions);
+}
+
+/// Copy the files of the shard `from` in `dir` to those of a shard `to`.
+fn copy_shard(dir: &std::path::Path, from: &str, to: &str) {
+    for it in std::fs::read_dir(dir).unwrap() {
+        let it = it.unwrap();
+        let name = it.file_name().into_string().unwrap();
+        let Some(rest) = name.strip_prefix(from) else {
+            continue;
+        };
+        let to = dir.join(format!("{to}{rest}"));
+        match it.file_type().unwrap().is_dir() {
+            true => copy_dir(&it.path(), &to),
+            false => drop(std::fs::copy(it.path(), to).unwrap()),
+        }
+    }
+}
+
+async fn goes_down(it: &Pair) {
+    let shard = it.a.shards().remove("s0").unwrap();
+    shard.stop().await;
+}
+
+/// `a`, which went down, is back on the files `index`.
+async fn comes_back_on(it: &mut Pair, index: &str) {
+    let back = it.starts_again(index).await;
+    std::mem::replace(&mut it.a, back).stop();
+}
+
+/// The shard of `a` is backed up as files. It goes on, two of its rows are deleted by
+/// mistake, which `c` follows, and the backup is put back.
+async fn with_a_backup_put_back(tag: &str) -> Pair {
+    let dir = directory(tag);
+    let (node, addr, _) = filled(dir.join("source")).await;
+    let mut it = Pair::of(dir.clone(), 2, node, addr, ROWS).await;
+    goes_down(&it).await;
+    copy_shard(&dir, "source", "backup");
+    comes_back_on(&mut it, "source").await;
+    let addr = it.a.shard_addr("s0").unwrap();
+    let mut client = NodeServiceClient::connect(addr).await.unwrap();
+    let request = DeleteDocumentsRequest {
+        doc_ids: vec![0, 1],
+        ..Default::default()
+    };
+    client.delete_documents(request).await.unwrap();
+    client.flush(FlushRequest {}).await.unwrap();
+    rounds(&[&it.a, &it.c], 3).await;
+    let of_c = it.record_of("c").await;
+    assert!(of_c.ready && of_c.tombstones == 2, "{of_c:?}");
+    assert_ne!(it.c.plan().await.unwrap().topology[0].replica, "");
+    goes_down(&it).await;
+    comes_back_on(&mut it, "backup").await;
+    it
+}
+
+/// The plan names the copy of `c`, sends it neither a search nor an image, and keeps it as
+/// one that can take over.
+async fn assert_c_is_named(it: &Pair) {
+    let plan = it.c.plan().await.unwrap();
+    assert_eq!(plan.topology[0].replica, "", "{plan:?}");
+    // The compaction that the two deleted rows called for can still be listed.
+    let mut copies = plan.actions.iter().filter(|it| it.kind() == CopyReplica);
+    assert_eq!(copies.next(), None);
+    let mut refused = plan.refused_actions.iter();
+    let names_c = refused.any(|it| it.reason.contains("on node \"c\" can't follow"));
+    assert!(names_c, "{:?}", plan.refused_actions);
+    let of_c = it.record_of("c").await;
+    assert!(of_c.ready && !of_c.keeps_its_rows, "{of_c:?}");
+}
+
+/// Nobody writes after the backup is back: the log of `a` ends before where `c` stands,
+/// which lacks the two rows. A search that `c` answered would lack them too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_past_a_backup_gets_no_search_before_anything_is_written() {
+    let it = with_a_backup_put_back("left-behind-past-a-backup").await;
+    rounds(&[&it.a, &it.c], 4).await;
+    assert_eq!(it.record_of("a").await.tombstones, 0);
+    assert_c_is_named(&it).await;
+
+    // A free node gets the copy, with the two rows.
+    let d = agent_with(&it.dir.join("d"), "d", "http://plane", Vec::new());
+    let d = over(it.plane.clone(), d.inner.config.clone());
+    d.register().await.unwrap();
+    rounds(&[&it.a, &it.c, &d], 4).await;
+    let plan = it.c.plan().await.unwrap();
+    let of_d = it.record_of("d").await;
+    d.stop();
+    it.end();
+    assert_eq!((of_d.rows, of_d.tombstones), (ROWS, 0), "{of_d:?}");
+    assert_eq!(plan.topology[0].replica, of_d.addr);
+}
+
+/// The log of `a` goes on from the backup, and that of `c` from a later place in the same
+/// log, so neither names the other. The records of `c` are its own then: when `a` is lost,
+/// an operator can still choose it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_with_records_that_a_backup_lacks_can_be_forced_to_lead() {
+    let it = with_a_backup_put_back("left-behind-with-its-own").await;
+    write(&it.a, "after the backup").await.unwrap();
+    rounds(&[&it.a, &it.c], 4).await;
+    assert_c_is_named(&it).await;
+
+    lose(&it.clock, &it.a, &[&it.c]).await;
+    let request = ForcePromoteReplicaRequest {
+        shard_id: "s0".into(),
+        node_id: "c".into(),
+        accept_record_loss: true,
+        ..Default::default()
+    };
+    let mut control = it.c.control().await.unwrap();
+    control.force_promote_replica(request).await.unwrap();
+    rounds(&[&it.c], 2).await;
+    let of_c = it.record_of("c").await;
+    let took = write(&it.c, "after the backup").await;
+    it.end();
+    assert_eq!(of_c.role(), ShardReplicaRole::Primary);
+    assert_eq!((of_c.rows, of_c.tombstones), (ROWS, 2), "{of_c:?}");
+    took.unwrap();
 }
