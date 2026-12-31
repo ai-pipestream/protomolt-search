@@ -393,6 +393,17 @@ impl CoordinatorServiceImpl {
         Ok(self.pinned_at(read))
     }
 
+    /// This request pinned at `versions`, as if every shard had told them.
+    pub(super) fn at_versions(&self, versions: &[(String, StatsClaim)]) -> Self {
+        let shards = versions.len();
+        let told = VersionsRead {
+            versions: versions.to_vec(),
+            unheard: vec![false; shards],
+            prefixes: vec![None; shards],
+        };
+        self.pinned_at(told).0
+    }
+
     fn pinned_at(&self, read: VersionsRead) -> (Self, Vec<(String, StatsClaim)>) {
         let mut reads = read.versions;
         let mut pinned = self.clone();
