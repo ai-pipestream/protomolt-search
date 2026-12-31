@@ -221,14 +221,24 @@ impl RequestScope {
         self.mark_health(shard, error);
     }
 
-    /// The shards of which one copy failed this request and the other did not, or could
-    /// answer for a part of them if it were asked for that.
-    /// `replicas` names each shard's replica.
-    pub(in crate::coordinator) fn other_copies(
+    /// The copies that a second run reads, when it may have what this one lacked. `ended`
+    /// says that a copy's error ended this run, and `replicas` names each shard's replica.
+    ///
+    /// Calls that nobody awaits any more still note their failures, so all of this is
+    /// read at one moment: a shard that fails after it says nothing about this run.
+    pub(in crate::coordinator) fn to_read_instead(
         &self,
         replicas: &[Option<String>],
-    ) -> Vec<OtherCopy> {
+        ended: bool,
+    ) -> Option<Vec<OtherCopy>> {
         let state = self.state();
+        let others = self.other_copies(&state, replicas);
+        self.gains_from(&state, &others, ended).then_some(others)
+    }
+
+    /// The shards of which one copy failed this request and the other did not, or could
+    /// answer for a part of them if it were asked for that.
+    fn other_copies(&self, state: &ScopeState, replicas: &[Option<String>]) -> Vec<OtherCopy> {
         let copies = &state.copies;
         let mut others: Vec<OtherCopy> = Vec::new();
         for failed in &copies.failed {
@@ -276,8 +286,7 @@ impl RequestScope {
     /// second run may go on without the rest. A relay that answered without a node
     /// below it lacks something too. A copy that answered already in this run adds
     /// nothing.
-    pub(in crate::coordinator) fn gains_from(&self, others: &[OtherCopy], ended: bool) -> bool {
-        let state = self.state();
+    fn gains_from(&self, state: &ScopeState, others: &[OtherCopy], ended: bool) -> bool {
         let is_lost =
             |shard: usize| matches!(state.shards[shard], Coverage::Partial | Coverage::Missing);
         let has_other = |shard: usize| others.iter().any(|other| other.shard == shard);

@@ -332,6 +332,64 @@ async fn a_shard_the_search_does_without_keeps_no_second_run_away() {
     }
 }
 
+/// Two shards have failed, and a run ends with the first that does: each run goes on to
+/// the other copy of one more, and stays with it.
+#[tokio::test]
+async fn a_search_without_an_answer_goes_on_while_a_shard_has_another_copy() {
+    let lose_second: Run = |run| lose(run, 1, Status::unavailable("gone too"));
+    let orders = [
+        ([lose_first as Run, lose_second], [0, 1]),
+        ([lose_second, lose_first], [1, 0]),
+    ];
+    for ([one, two], order) in orders {
+        let (answer, runs) = serve(&fleet(), strict(), &[one, two, whole]).await;
+        assert_eq!(runs.len(), 3);
+        let copies = ["http://a2", "http://b2"];
+        assert_eq!(runs[1].node_addrs[order[0]], copies[order[0]]);
+        assert_eq!(runs[2].node_addrs[..2], copies);
+        let mut told = reasons(&answer.unwrap());
+        told.retain(|(_, reason)| *reason == StartedOver);
+        told.sort_by_key(|(shard, _)| *shard);
+        assert_eq!(told, [(Some(0), StartedOver), (Some(1), StartedOver)]);
+        // Both copies of one failed.
+        let (answer, runs) = serve(&fleet(), strict(), &[one, one, whole]).await;
+        assert_eq!((answer.is_err(), runs.len()), (true, 2));
+    }
+}
+
+/// However many runs there were, the error names the first failure and the last, and each
+/// once.
+#[tokio::test]
+async fn a_search_that_no_run_answered_names_the_first_failure_and_the_last() {
+    let lose_second: Run = |run| lose(run, 1, Status::resource_exhausted("too busy"));
+    let (answer, runs) = serve(&fleet(), strict(), &[lose_first, lose_second, lose_last]).await;
+    let error = answer.unwrap_err();
+    assert_eq!((runs.len(), error.code()), (3, Code::Unavailable));
+    let told = "gone; the search started over 2 times on other copies, the last time: gone too";
+    assert_eq!(error.message(), told);
+    let (answer, _) = serve(&fleet(), strict(), &[lose_first, lose_last]).await;
+    let told = "gone; the search started over on the shard's other copy: gone too";
+    assert_eq!(answer.unwrap_err().message(), told);
+}
+
+/// A copy that is too busy starts one more run. The next copy that fails starts none, or
+/// a fleet that is too busy would get a run from each search for each of its shards.
+#[tokio::test]
+async fn a_copy_that_is_too_busy_starts_one_more_run() {
+    let busy: Run = |run| lose(run, 0, Status::resource_exhausted("busy"));
+    let busy_too: Run = |run| lose(run, 1, Status::resource_exhausted("busy too"));
+    let gone_too: Run = |run| lose(run, 1, Status::unavailable("gone too"));
+    for next in [busy_too, gone_too] {
+        let (answer, runs) = serve(&fleet(), strict(), &[busy, next, whole]).await;
+        assert_eq!((answer.is_err(), runs.len()), (true, 2));
+    }
+    let (answer, runs) = serve(&fleet(), strict(), &[busy, whole]).await;
+    assert_eq!((answer.is_ok(), runs.len()), (true, 2));
+    // The first run failed for another reason, so the second may start one.
+    let (answer, runs) = serve(&fleet(), strict(), &[lose_first, busy_too, whole]).await;
+    assert_eq!((answer.is_ok(), runs.len()), (true, 3));
+}
+
 /// Two shards end the search, and only one has another copy. The second run gives
 /// a partial answer, to whoever takes one.
 #[tokio::test]
