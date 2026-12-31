@@ -190,9 +190,7 @@ async fn a_copy_past_where_its_source_went_on_keeps_its_rows() {
         let source = source_a(&it).await;
         let node = it.c.served("s0").unwrap().node;
         let checked = it.c.lacks_rows_of_source(&node, &source).await;
-        let refused = checked
-            .err()
-            .expect("the image of a would go over the copy");
+        let refused = checked.expect_err("the image of a would go over the copy");
         assert!(
             refused.contains("went on from it"),
             "{compactions}: {refused}"

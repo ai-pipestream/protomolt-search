@@ -155,21 +155,7 @@ impl NodeAgent {
             None if shard.placed.is_some() => ShardReplicaRole::Replica as i32,
             None => ShardReplicaRole::Primary as i32,
         };
-        // The plane has a record of a child once it took the split, whatever
-        // this node has written down since.
-        let is_taken = |placed: &PlacedShard| {
-            placed.split_action != 0
-                && record.is_some_and(|record| record.slot_offset == placed.slot_offset)
-        };
-        let (generation, ready) = match &shard.placed {
-            Some(placed) => {
-                let is_primary = role == ShardReplicaRole::Primary as i32;
-                let generation = placed.reported_generation(is_primary);
-                let keeps = !placed.keeps_its_rows.is_empty();
-                (generation, placed.ready && !keeps || is_taken(placed))
-            }
-            None => (health.wal_generation, true),
-        };
+        let (generation, ready) = generation_and_ready(shard, role, record, &health);
         let log_position = log_position_of(role, &health, shard.placed.as_ref());
         let index_path = shard.node.config().index_path.clone();
         Ok(Some(ShardReplicaState {
@@ -254,4 +240,23 @@ pub(super) fn log_position_of(
     }
     let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;
     placed.filter(known).map(PlacedShard::cursor)
+}
+
+/// The generation and readiness that a served shard reports. A placed copy that keeps
+/// rows the plane's image would replace is not ready. The plane has a record of a child
+/// once it took the split, whatever this node has written down since.
+fn generation_and_ready(
+    shard: &ServedShard,
+    role: i32,
+    record: Option<&ShardReplicaState>,
+    health: &crate::pb::HealthResponse,
+) -> (u64, bool) {
+    let Some(placed) = &shard.placed else {
+        return (health.wal_generation, true);
+    };
+    let is_taken = placed.split_action != 0
+        && record.is_some_and(|record| record.slot_offset == placed.slot_offset);
+    let generation = placed.reported_generation(role == ShardReplicaRole::Primary as i32);
+    let keeps = !placed.keeps_its_rows.is_empty();
+    (generation, placed.ready && !keeps || is_taken)
 }

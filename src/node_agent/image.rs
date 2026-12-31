@@ -105,30 +105,9 @@ impl NodeAgent {
         // stays on record as leading, and no cursor names its rows.
         let _role = self.role_of(shard_id).await;
         let follows = node.follow_turn() == turn;
+        let follows = follows.then_some((&cutoff, &earlier[..]));
         self.update_placed(shard_id, |placed| {
-            if is_ready {
-                placed
-                    .generation_before
-                    .get_or_insert(placed.source_generation);
-            }
-            placed.ready = is_ready;
-            placed.installed = true;
-            placed.keeps_its_rows.clear();
-            placed.image_of = source.node_id.clone();
-            placed.source_generation = action.target_generation;
-            if follows {
-                placed.leads = false;
-                placed.opened_with = None;
-                (
-                    placed.cursor_generation,
-                    placed.cursor_clock,
-                    placed.cursor_log,
-                ) = cutoff.clone();
-                placed.cursor_log_made_from = None;
-                // With the cutoff, so a ready copy states where it stands
-                // before its next sync.
-                placed.cursor_log_earlier.clone_from(&earlier);
-            }
+            note_the_image(placed, source, action, is_ready, follows);
         })?;
         Ok(())
     }
@@ -223,4 +202,40 @@ async fn fetch_image(
         ));
     }
     Ok(image)
+}
+
+/// Where an image's log ends: its generation, clock and log id.
+type Cutoff = (u64, u64, String);
+
+/// What a placed copy records once it has the image of `source`. When it follows the
+/// source from there, it no longer leads, and its cursor is at the image's cutoff, with
+/// the earlier logs, so a ready copy states where it stands before its next sync.
+fn note_the_image(
+    placed: &mut PlacedShard,
+    source: &ShardReplicaState,
+    action: &PlacementAction,
+    is_ready: bool,
+    follows: Option<(&Cutoff, &[crate::wal::EarlierLog])>,
+) {
+    if is_ready {
+        placed
+            .generation_before
+            .get_or_insert(placed.source_generation);
+    }
+    placed.ready = is_ready;
+    placed.installed = true;
+    placed.keeps_its_rows.clear();
+    placed.image_of = source.node_id.clone();
+    placed.source_generation = action.target_generation;
+    if let Some((cutoff, earlier)) = follows {
+        placed.leads = false;
+        placed.opened_with = None;
+        (
+            placed.cursor_generation,
+            placed.cursor_clock,
+            placed.cursor_log,
+        ) = cutoff.clone();
+        placed.cursor_log_made_from = None;
+        placed.cursor_log_earlier = earlier.to_vec();
+    }
 }

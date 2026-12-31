@@ -13,10 +13,6 @@ pub(crate) fn has_all_of(position: &LogPosition, other: &LogPosition) -> bool {
     StoredLogPosition::from(position.clone()).has_all_of(&other.clone().into())
 }
 
-/// Whether a copy at `one` has every record that one at `other` has, both read with the
-/// earlier identities of `target`, the log of the primary: the comparison the plane makes
-/// before it plans an image over a copy, and the node of that copy before the image goes
-/// over it.
 /// Whether the log at `one` went on from that of a copy at `other` before where that
 /// copy stands ([`StoredLogPosition::went_on_before`]).
 #[cfg(feature = "net")]
@@ -27,6 +23,7 @@ pub(crate) fn went_on_before(one: &LogPosition, other: &LogPosition) -> bool {
 
 /// Whether the log at `one` names the log of a copy at `other`
 /// ([`StoredLogPosition::names_the_log_of`]).
+#[cfg(feature = "net")]
 pub(crate) fn names_the_log_of(one: &LogPosition, other: &LogPosition) -> bool {
     let other = StoredLogPosition::from(other.clone());
     StoredLogPosition::from(one.clone()).names_the_log_of(&other)
@@ -38,6 +35,10 @@ pub(crate) fn names_no_record(position: &LogPosition) -> bool {
     StoredLogPosition::from(position.clone()).names_no_record()
 }
 
+/// Whether a copy at `one` has every record that one at `other` has, both read with the
+/// earlier identities of `target`, the log of the primary: the comparison the plane makes
+/// before it plans an image over a copy, and the node of that copy before the image goes
+/// over it.
 #[cfg(feature = "net")]
 pub(crate) fn has_all_of_in_log(
     one: &LogPosition,
