@@ -166,12 +166,14 @@ async fn seed_aligned_parent_gen(dir: &std::path::Path) -> PathBuf {
         .unwrap();
     });
     assert_eq!(
-        client
-            .add_vectors(tokio_stream::wrappers::ReceiverStream::new(rx))
-            .await
-            .unwrap()
-            .into_inner()
-            .added as usize,
+        pipestream_search::harness::add_vectors(
+            &client,
+            tokio_stream::wrappers::ReceiverStream::new(rx)
+        )
+        .await
+        .unwrap()
+        .into_inner()
+        .added as usize,
         rows
     );
     client.flush(FlushRequest {}).await.unwrap();

@@ -21,8 +21,10 @@ where
 }
 
 /// The first document without a vector. A shard that has just started names it once the
-/// rows from its log are back, and states until then that it has fewer vectors.
+/// rows from its log are back, and states until then that it has fewer vectors. Panics
+/// where they don't come back.
 async fn first_that_waits(client: &impl StatesHealth) -> Option<crate::pb::RowRef> {
+    let asked = std::time::Instant::now();
     loop {
         let health = client.health_now().await;
         let sealed = health.sealed_rows.map_or(0, |sealed| sealed.rows);
@@ -31,6 +33,12 @@ async fn first_that_waits(client: &impl StatesHealth) -> Option<crate::pb::RowRe
         if health.waits_for_vector.is_some() || !comes_back {
             return health.waits_for_vector;
         }
+        let waited = asked.elapsed();
+        assert!(
+            waited.as_secs() < 60,
+            "rows stay in the log of {:?}",
+            health.shard
+        );
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 }

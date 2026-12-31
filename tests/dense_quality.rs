@@ -94,11 +94,14 @@ async fn start_fixture(tag: &str, rows_per_shard: &[usize]) -> Fixture {
         ))
         .await
         .unwrap();
-        node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-            fixture.corpus[start * DIM..(start + rows) * DIM].to_vec(),
-            DIM as u32,
-            TEST_MODEL,
-        )]))
+        pipestream_search::harness::add_vectors(
+            &node,
+            tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+                fixture.corpus[start * DIM..(start + rows) * DIM].to_vec(),
+                DIM as u32,
+                TEST_MODEL,
+            )]),
+        )
         .await
         .unwrap();
         node.flush(FlushRequest {}).await.unwrap();

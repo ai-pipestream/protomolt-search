@@ -46,7 +46,10 @@ pub(crate) async fn ingest_range(addr: &str, from: usize, to: usize) {
         DIM as u32,
         pipestream_search::harness::TEST_MODEL,
     )]);
-    let added = client(addr).await.add_vectors(vectors).await.unwrap();
+    let client = client(addr).await;
+    let added = pipestream_search::harness::add_vectors(&client, vectors)
+        .await
+        .unwrap();
     assert_eq!(added.into_inner().added as usize, last - from);
     flush(addr).await;
     ingest_documents(addr, last, to).await;

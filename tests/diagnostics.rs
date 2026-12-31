@@ -121,7 +121,9 @@ async fn load_shard(addr: &str) {
         .await
         .unwrap();
         drop(tx);
-        client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+            .await
+            .unwrap();
     }
     client.flush(FlushRequest {}).await.unwrap();
 }

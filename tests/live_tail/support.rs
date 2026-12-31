@@ -9,7 +9,8 @@ use pipestream_search::analyzer::{analyze_batch_streams, body_spec, NATIVE_ANALY
 use pipestream_search::config::{ShardMap, ShardMapShard};
 use pipestream_search::coordinator::{stable_routing_hash, CoordinatorServiceImpl};
 use pipestream_search::harness::{
-    embedded_backend_request, fit_calibration, test_embedding, unit_vectors, TEST_MODEL,
+    embedded_backend_request, fit_calibration, test_embedding, unit_vectors, StatesHealth,
+    TEST_MODEL,
 };
 use pipestream_search::node::{segments_root, NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
@@ -61,7 +62,7 @@ async fn serve(
     slot_offset: u64,
     analysis: &str,
     faults: Faults,
-) -> (String, Client) {
+) -> (NodeServiceImpl, String, Client) {
     let config = NodeConfig {
         index_path: Some(index_path),
         slot_offset,
@@ -71,9 +72,9 @@ async fn serve(
         ..Default::default()
     };
     let node = NodeServiceImpl::open(config, None).unwrap();
-    let (addr, _server) = serve_faulty(node, faults).await;
+    let (addr, _server) = serve_faulty(node.clone(), faults).await;
     let client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-    (addr, client)
+    (node, addr, client)
 }
 
 /// `message` as the one row of an append stream, under the key of `row`.
@@ -102,6 +103,7 @@ async fn add_document_analyzed(shard: &mut Client, row: usize, analysis: Option<
     let document = AddDocumentsRequest {
         text: text(row),
         analysis,
+        open_from: shard.health_now().await.waits_for_vector,
         ..Default::default()
     };
     shard.add_documents(keyed(row, document)).await.unwrap();
@@ -114,6 +116,7 @@ pub async fn flush(shard: &mut Client) {
 /// The shard being resharded, and every row it got.
 pub struct Source {
     pub addr: String,
+    node: NodeServiceImpl,
     client: Client,
     analysis: String,
     /// The analysis each document names.
@@ -134,12 +137,13 @@ impl Source {
 
     async fn start_with(root: &Path, analysis: String, named: Option<AnalysisSpec>) -> Self {
         let path = root.join("source.tv");
-        let (addr, mut client) = serve(path, 0, &analysis, Faults::default()).await;
+        let (node, addr, mut client) = serve(path, 0, &analysis, Faults::default()).await;
         let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
         let backend = embedded_backend_request(DIM, 4, &shift, &scale);
         client.configure_vector_backend(backend).await.unwrap();
         Self {
             addr,
+            node,
             client,
             analysis,
             named,
@@ -147,7 +151,8 @@ impl Source {
         }
     }
 
-    /// Write `rows` and seal them into one segment.
+    /// Write `rows` and seal them into one segment. Documents alone are sealed as earlier
+    /// versions did it for a client, so such logs are there.
     pub async fn write(&mut self, rows: &[Row]) {
         for row in rows {
             let number = self.rows.len();
@@ -159,7 +164,7 @@ impl Source {
             }
             self.rows.push(*row);
         }
-        flush(&mut self.client).await;
+        self.node.flush_index().unwrap();
     }
 }
 
@@ -260,7 +265,7 @@ impl Reshard {
         for image in &baseline.images.children {
             let faults = Faults::default();
             let path = image.vector_path.clone();
-            let (addr, client) = serve(
+            let (_, addr, client) = serve(
                 path.clone(),
                 image.slot_offset,
                 &source.analysis,

@@ -87,8 +87,7 @@ async fn load(addr: &str, shard: usize, vectors: &[f32], calibration: &(Vec<f32>
             .unwrap();
         let batch = vectors[rows.start * DIM..rows.end * DIM].to_vec();
         let batch = AddVectorsRequest::vectors_only(batch, DIM as u32, TEST_MODEL);
-        client
-            .add_vectors(tokio_stream::iter([batch]))
+        pipestream_search::harness::add_vectors(&client, tokio_stream::iter([batch]))
             .await
             .unwrap();
     }

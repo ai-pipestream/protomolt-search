@@ -65,14 +65,16 @@ pub(super) async fn vector_node(
     ingest_pairs(&addr, &CORPUS[rows.clone()], Some(body_spec())).await;
     let vectors = corpus[rows.start * DIM..rows.end * DIM].to_vec();
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-    client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+    pipestream_search::harness::add_vectors(
+        &client,
+        tokio_stream::iter([AddVectorsRequest::vectors_only(
             vectors,
             DIM as u32,
             pipestream_search::harness::TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     (addr, handle)
 }
 

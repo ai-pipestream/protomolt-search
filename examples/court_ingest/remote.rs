@@ -503,8 +503,7 @@ async fn send_vectors_only(
         }
         Ok(())
     });
-    let vecs = client
-        .add_vectors(ReceiverStream::new(rx))
+    let vecs = pipestream_search::harness::add_vectors(client, ReceiverStream::new(rx))
         .await?
         .into_inner();
     vf.await??;

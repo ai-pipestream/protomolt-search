@@ -27,8 +27,9 @@ async fn whole_rows(addr: &str, from: usize, to: usize) {
     let vectors = unit_vectors(to, DIM, 0x5EED_CA11)[from * DIM..].to_vec();
     let model = pipestream_search::harness::TEST_MODEL;
     let vectors = AddVectorsRequest::vectors_only(vectors, DIM as u32, model);
-    let mut client = client(addr).await;
-    let added = client.add_vectors(tokio_stream::iter([vectors])).await;
+    let client = client(addr).await;
+    let added =
+        pipestream_search::harness::add_vectors(&client, tokio_stream::iter([vectors])).await;
     assert_eq!(added.unwrap().into_inner().added as usize, to - from);
     flush(addr).await;
 }

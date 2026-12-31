@@ -72,7 +72,7 @@ async fn write_a_row(addr: &str) -> Result<(), tonic::Status> {
         0,
         "multiprocess-unit-vectors",
     );
-    let added = client.add_vectors(tokio_stream::iter([row])).await;
+    let added = pipestream_search::harness::add_vectors(&client, tokio_stream::iter([row])).await;
     added.map(|_| ())
 }
 

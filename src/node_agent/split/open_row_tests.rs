@@ -13,7 +13,7 @@ use tonic::transport::Channel;
 
 pub(super) type Client = NodeServiceClient<Channel>;
 
-fn key_of(row: u64) -> Vec<u8> {
+pub(super) fn key_of(row: u64) -> Vec<u8> {
     format!("{row} of the cases").into_bytes()
 }
 

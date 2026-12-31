@@ -148,7 +148,9 @@ pub async fn add_vectors(addr: &str, rows: usize) {
         pipestream_search::harness::TEST_MODEL,
     );
     let mut c = client(addr).await;
-    let added = c.add_vectors(tokio_stream::iter([batch])).await.unwrap();
+    let added = pipestream_search::harness::add_vectors(&c, tokio_stream::iter([batch]))
+        .await
+        .unwrap();
     assert_eq!(added.into_inner().added as usize, rows);
 }
 

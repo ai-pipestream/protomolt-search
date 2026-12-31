@@ -132,7 +132,9 @@ async fn load_shard(addr: &str, shard: usize) {
         .await
         .unwrap();
         drop(tx);
-        client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+            .await
+            .unwrap();
     }
     client.flush(FlushRequest {}).await.unwrap();
 }
@@ -346,7 +348,9 @@ async fn uneven_fleet(tag: &str) -> Fleet {
             .await
             .unwrap();
             drop(tx);
-            client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+            pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+                .await
+                .unwrap();
         }
         client.flush(FlushRequest {}).await.unwrap();
     }
@@ -365,7 +369,9 @@ async fn uneven_fleet(tag: &str) -> Fleet {
     .await
     .unwrap();
     drop(tx);
-    client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+        .await
+        .unwrap();
     client.flush(FlushRequest {}).await.unwrap();
     addrs.push(addr);
     handles.push(handle);
