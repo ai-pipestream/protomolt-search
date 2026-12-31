@@ -4,15 +4,17 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use crate::pb::node_service_server::NodeService;
 use crate::pb::{
-    ClusterPlan, HealthResponse, PlacementAction, PlacementActionKind, ShardReplicaRole,
-    ShardReplicaState,
+    ClusterPlan, HealthRequest, HealthResponse, PlacementAction, PlacementActionKind,
+    ShardReplicaRole, ShardReplicaState,
 };
 use crate::replication::{sync_once_within, ReplicaCursor};
 use crate::wal::MadeFrom;
 
 use super::host::node_health;
 use super::moves::can_take_long;
+use super::state::HeldAtCursor;
 use super::NodeAgent;
 
 /// What a copy lacks after a round of its catch-up.
@@ -283,6 +285,12 @@ impl NodeAgent {
             let began = Instant::now();
             cursor = sync_once_within(&cursor, self.keepalive(), Some(turn)).await?;
             let _role = self.role_of(shard_id).await;
+            let held = shard
+                .node
+                .health(tonic::Request::new(HealthRequest {}))
+                .await;
+            let held = held.map_err(|e| format!("health of shard {shard_id:?}: {e}"))?;
+            let held = HeldAtCursor::of(held.get_ref());
             if shard.node.follow_turn() != Some(turn) {
                 return Err(format!(
                     "the copy of shard {shard_id:?} here stopped following in turn {turn} during \
@@ -303,6 +311,7 @@ impl NodeAgent {
                 // With the records: a copy in a log that states no earlier
                 // identity would be compared with none in them.
                 placed.cursor_log_earlier.clone_from(&cursor.log_earlier);
+                placed.held_at_cursor = Some(held);
             })?;
             let source = node_health(&primary.addr, self.keepalive()).await?;
             self.note_origin_of_log(shard_id, &source)?;

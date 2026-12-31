@@ -170,6 +170,10 @@ impl NodeAgent {
             None => (health.wal_generation, true),
         };
         let log_position = log_position_of(role, &health, shard.placed.as_ref());
+        let rows_past_position = match (&shard.placed, &log_position) {
+            (Some(placed), Some(_)) => placed.rows_past_cursor(&health),
+            _ => 0,
+        };
         let index_path = shard.node.config().index_path.clone();
         Ok(Some(ShardReplicaState {
             shard_id: shard.shard_id.clone(),
@@ -200,6 +204,7 @@ impl NodeAgent {
             removed: false,
             given_up: false,
             configured: shard.placed.is_none(),
+            rows_past_position,
         }))
     }
 

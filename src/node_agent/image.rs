@@ -116,6 +116,7 @@ impl NodeAgent {
                     placed.cursor_log,
                 ) = cutoff.clone();
                 placed.cursor_log_made_from = None;
+                placed.held_at_cursor = None;
                 // With the cutoff, so a ready copy states where it stands
                 // before its next sync.
                 placed.cursor_log_earlier.clone_from(&earlier);

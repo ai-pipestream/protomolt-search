@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::files::create_dir_durably;
-use crate::pb::LogPosition;
+use crate::pb::{HealthResponse, LogPosition};
 use crate::wal::{EarlierLog, MadeFrom};
 
 /// The durable record of a dynamically placed shard
@@ -89,6 +89,11 @@ pub struct PlacedShard {
     /// log as a copy that is still in one of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cursor_log_earlier: Vec<EarlierLog>,
+    /// What the copy held at the cursor, so that the rows of a round that was cut
+    /// off can be told from those before it. Nothing until it has caught up once
+    /// with its image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_at_cursor: Option<HeldAtCursor>,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
     /// The action for which the copy asks its source to take no more writes; 0 for
@@ -129,7 +134,36 @@ pub struct OpenedWith {
     pub deleted: u64,
 }
 
+/// The whole rows of a copy. A compaction of the copy, which drops rows, starts
+/// another generation of its own log, and the numbers of two generations say nothing
+/// about each other.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HeldAtCursor {
+    pub generation: u64,
+    pub whole_rows: u64,
+}
+
+impl HeldAtCursor {
+    pub(super) fn of(health: &HealthResponse) -> Self {
+        Self {
+            generation: health.wal_generation,
+            whole_rows: match health.num_vectors {
+                0 => health.document_slots,
+                vectors => vectors.min(health.document_slots),
+            },
+        }
+    }
+}
+
 impl PlacedShard {
+    /// How many whole rows the copy, which is as `health` says, has past the cursor.
+    pub(super) fn rows_past_cursor(&self, health: &HealthResponse) -> u64 {
+        let now = HeldAtCursor::of(health);
+        let then = self.held_at_cursor.filter(|_| !self.leads);
+        let then = then.filter(|then| then.generation == now.generation);
+        then.map_or(0, |then| now.whole_rows.saturating_sub(then.whole_rows))
+    }
+
     /// The logs that the copy has every record of, each up to its end, by where it
     /// has read them: the one its cursor is in, and that one's identities before
     /// restarts. None while no image of it is installed.
