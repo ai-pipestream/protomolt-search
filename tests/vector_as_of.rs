@@ -38,6 +38,8 @@ mod shard_reads;
 mod start_over;
 #[path = "vector_as_of/start_over_ruled_out.rs"]
 mod start_over_ruled_out;
+#[path = "vector_as_of/two_dead_primaries.rs"]
+mod two_dead_primaries;
 #[path = "vector_as_of/word_beginnings.rs"]
 mod word_beginnings;
 

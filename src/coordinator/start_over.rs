@@ -64,9 +64,13 @@ impl CoordinatorServiceImpl {
                 return ended;
             }
             answer = self.better_of(answer, ended, &others);
-            let again = |shard| {
-                let mut others = others.iter();
-                others.any(|it| it.shard == shard && it.beside_a_part)
+            // A search without an answer goes on as long as each run moves another shard
+            // to its other copy: a run ends with the first shard that fails it, and says
+            // nothing of the next one.
+            let refused = answer.is_err();
+            let again = |shard| match others.iter().find(|it| it.shard == shard) {
+                Some(moved) => moved.beside_a_part,
+                None => refused,
             };
             for (shard, replica) in replicas.iter_mut().enumerate() {
                 replica.take_if(|_| !again(shard));

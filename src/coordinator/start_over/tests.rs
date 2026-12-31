@@ -334,6 +334,27 @@ async fn a_shard_the_search_does_without_keeps_no_second_run_away() {
     }
 }
 
+/// Two shards have failed, and a run ends with the first that does: each run goes on to
+/// the other copy of one more, and stays with it.
+#[tokio::test]
+async fn a_search_without_an_answer_goes_on_while_a_shard_has_another_copy() {
+    let lose_second: Run = |run| lose(run, 1, Status::unavailable("gone too"));
+    let orders = [
+        ([lose_first as Run, lose_second], [0, 1]),
+        ([lose_second, lose_first], [1, 0]),
+    ];
+    for ([one, two], order) in orders {
+        let (answer, runs) = serve(&fleet(), strict(), &[one, two, whole]).await;
+        assert_eq!((answer.is_ok(), runs.len()), (true, 3));
+        let copies = ["http://a2", "http://b2"];
+        assert_eq!(runs[1].node_addrs[order[0]], copies[order[0]]);
+        assert_eq!(runs[2].node_addrs[..2], copies);
+        // Both copies of one failed.
+        let (answer, runs) = serve(&fleet(), strict(), &[one, one, whole]).await;
+        assert_eq!((answer.is_err(), runs.len()), (true, 2));
+    }
+}
+
 /// Two shards end the search, and only one has another copy. The second run gives
 /// a partial answer, to whoever takes one.
 #[tokio::test]
