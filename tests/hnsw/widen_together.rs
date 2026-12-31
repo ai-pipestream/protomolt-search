@@ -45,7 +45,7 @@ pub(super) fn on_side(count: usize, side: f32, seed: u64) -> Vec<f32> {
     rows
 }
 
-fn far_query(q: u64) -> Vec<f32> {
+pub(super) fn far_query(q: u64) -> Vec<f32> {
     on_side(1, -1.0, 0x71DE_F000 + q)
 }
 
@@ -162,6 +162,15 @@ impl Talk {
                 assert_eq!(identity.document_key, key);
             }
         }
+    }
+
+    /// The scan has said nothing since it paused: it still waits for its bar.
+    async fn still_paused(&mut self, after: &str) {
+        let said = tokio::time::timeout(Duration::from_millis(1), self.answers.message()).await;
+        assert!(
+            said.is_err(),
+            "the scan is still paused after the {after}: {said:?}"
+        );
     }
 
     async fn paused(&mut self) -> StreamSearchSummary {
@@ -354,20 +363,19 @@ async fn writes_during_the_wait_change_nothing_for_the_scan() {
         talk.paused().await;
         let late = rows.keys().find(|id| !talk.rows.contains_key(id));
         let late = *late.expect("a row found past the pause") as usize;
-        let done = tokio::time::timeout(Duration::from_secs(30), async {
-            match write {
-                "append" => append_identified(addr, &[ROWS], 1, far_query(q)).await,
-                "delete" => delete(addr, vec![late]).await,
-                "flush" => flush(addr).await,
-                _ => {
-                    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-                    let request = CompactShardRequest::default();
-                    let done = client.compact_shard(request).await.unwrap().into_inner();
-                    assert!(done.tombstones_reclaimed as usize >= GONE);
-                }
+        match write {
+            "append" => append_identified(addr, &[ROWS], 1, far_query(q)).await,
+            "delete" => delete(addr, vec![late]).await,
+            "flush" => flush(addr).await,
+            _ => {
+                let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+                let request = CompactShardRequest::default();
+                let done = client.compact_shard(request).await.unwrap().into_inner();
+                assert!(done.tombstones_reclaimed as usize >= GONE);
             }
-        });
-        done.await.expect("a paused scan holds up no write");
+        }
+        // The write returned while the scan still waits for its bar.
+        talk.still_paused(write).await;
         talk.bar(None).await;
         let summary = talk.summary().await;
         assert_eq!(
