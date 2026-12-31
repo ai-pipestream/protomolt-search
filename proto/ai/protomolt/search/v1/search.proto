@@ -1120,8 +1120,9 @@ message BrowseShardResponse {
   reserved 16;
   reserved "sort_contract_version";
   // From a relay: the shards below it that this answer stands for, and with
-  // `allow_partial_results` why it lacks any. Absent from a node, from a relay that
-  // does not know the field, and from one that left out only what it was told to.
+  // `allow_partial_results` why it lacks any. One that it was told to leave out is
+  // counted as missing either way: a relay in between learns of it by this alone.
+  // Absent from a node and from a relay that does not know the field.
   QueryCoverage coverage = 17;
   repeated QueryIssue issues = 18;
 }
@@ -2744,8 +2745,9 @@ message GetVectorBackendResponse {
   uint64 read_epoch = 13;
   bytes read_incarnation = 14;
   // From a relay: the shards below it that this answer stands for, and with
-  // `allow_partial_results` why it lacks any. Absent from a node, from a relay that
-  // does not know the field, and from one that left out only what it was told to.
+  // `allow_partial_results` why it lacks any. One that it was told to leave out is
+  // counted as missing either way: a relay in between learns of it by this alone.
+  // Absent from a node and from a relay that does not know the field.
   QueryCoverage coverage = 16;
   repeated QueryIssue issues = 17;
 }
@@ -4012,8 +4014,9 @@ message TermStatsResponse {
   // One for each of the request's `prefixes`, in its order.
   repeated TermPrefixMatches prefix_matches = 11;
   // From a relay: the shards below it that this answer stands for, and with
-  // `allow_partial_results` why it lacks any. Absent from a node, from a relay that
-  // does not know the field, and from one that left out only what it was told to.
+  // `allow_partial_results` why it lacks any. One that it was told to leave out is
+  // counted as missing either way: a relay in between learns of it by this alone.
+  // Absent from a node and from a relay that does not know the field.
   QueryCoverage coverage = 12;
   repeated QueryIssue issues = 13;
 }

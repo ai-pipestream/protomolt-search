@@ -6,8 +6,10 @@ use std::sync::Arc;
 use tonic::Status;
 
 use crate::coordinator::CoordinatorServiceImpl;
-use crate::pb::{QueryCoverage, QueryIssue, QueryIssueReason, QueryStage, QueryStatus};
-use crate::query_status::is_shard_loss;
+use crate::pb::{
+    Bm25RescoreResponse, QueryCoverage, QueryIssue, QueryIssueReason, QueryStage, QueryStatus,
+};
+use crate::query_status::{is_shard_loss, lacks_a_child_status};
 
 impl ScopeState {
     /// The first node the relay `shard` said it answered without.
@@ -140,6 +142,35 @@ impl CoordinatorServiceImpl {
         losses.all(|issue| known(&issue.target))
     }
 
+    /// How many shards below the relay `shard` its last answer lacked, or had in part.
+    fn lacks_below(&self, shard: usize) -> u32 {
+        let scope = self.request_scope.as_ref();
+        let below = scope.and_then(|scope| scope.state().below[shard]);
+        below.map_or(0, |it| it.shards_missing.saturating_add(it.shards_partial))
+    }
+
+    /// Refuse the scores of the relay `shard` when it left nodes out that the scan had:
+    /// another copy of it answered that. The rows of those nodes would stand unscored in
+    /// an answer that calls every shard complete. A loss it tells of now is let through,
+    /// since the round then runs again.
+    pub(in crate::coordinator) fn scored_every_node(
+        &self,
+        shard: usize,
+        scored: &Bm25RescoreResponse,
+    ) -> Result<(), Status> {
+        let Some(coverage) = &scored.coverage else {
+            return Ok(());
+        };
+        let missing = coverage.shards_missing;
+        if missing <= self.lacks_below(shard) || !self.lost_below(shard, &scored.issues) {
+            return Ok(());
+        }
+        let told =
+            format!("shard {shard} left {missing} shards below it unscored, not all by the scan");
+        let told = Status::unavailable(told);
+        Err(lacks_a_child_status(told, coverage.shards_complete))
+    }
+
     /// Whether a first read or a scoring round of `shard` may come back without a node
     /// below it. Not when the shard has a replica: that one may answer for all of
     /// them, in a second run when this reader is pinned to the primary. Nor when
@@ -207,10 +238,15 @@ impl CoordinatorServiceImpl {
         if let (Some(scope), Some(_)) = (&self.request_scope, &coverage) {
             scope.state().says_what_it_lacks[shard] = true;
         }
-        if issues.is_empty() {
-            return Ok(());
-        }
-        self.shard_reported(shard, QueryStatus::Warn as i32, coverage, issues)
+        // Without causes it is short of the nodes that this request named itself.
+        let status = match issues[..] {
+            [] if coverage.is_none_or(|it| it.shards_missing <= self.lacks_below(shard)) => {
+                return Ok(());
+            }
+            [] => QueryStatus::Success,
+            _ => QueryStatus::Warn,
+        };
+        self.shard_reported(shard, status as i32, coverage, issues)
     }
 
     /// This relay scan without the children at `targets`.
@@ -370,5 +406,53 @@ mod tests {
         let outcome = request.request_outcome().unwrap();
         assert_eq!(outcome.coverage.shards_missing, 1);
         assert_eq!(outcome.issues.len(), 1);
+    }
+    /// Rows of the node are in hand from another copy of the relay, and would go without
+    /// a score.
+    #[test]
+    fn scores_without_a_node_that_the_scan_had_are_refused() {
+        let request = above_a_relay(2).relaying(true, None);
+        let (short, issues) = short_of_b();
+        let without = |issues: &[QueryIssue]| Bm25RescoreResponse {
+            coverage: Some(short),
+            issues: issues.to_vec(),
+            ..Default::default()
+        };
+        assert!(
+            request.scored_every_node(0, &without(&issues)).is_ok(),
+            "news"
+        );
+        let warn = QueryStatus::Warn as i32;
+        let first_read = request.shard_reported(0, warn, Some(short), issues.clone());
+        first_read.unwrap();
+        assert!(
+            request.scored_every_node(0, &without(&[])).is_ok(),
+            "as short"
+        );
+        let whole = QueryCoverage {
+            shards_planned: 2,
+            shards_complete: 2,
+            ..Default::default()
+        };
+        let success = QueryStatus::Success as i32;
+        let scan = request.shard_reported(0, success, Some(whole), Vec::new());
+        scan.unwrap();
+        for issues in [&[][..], &issues] {
+            let refused = request.scored_every_node(0, &without(issues)).unwrap_err();
+            assert_eq!(refused.code(), tonic::Code::Unavailable);
+            assert_eq!(crate::query_status::shards_left(&refused), 1);
+        }
+    }
+    /// A relay whose own relay was told of the node says how many are missing, and no
+    /// more. The parent of both hears of it that way alone.
+    #[test]
+    fn a_node_left_out_further_down_is_missing_here_too() {
+        let request = above_a_relay(2).relaying(false, None);
+        let (short, _) = short_of_b();
+        request.round_told(0, Some(short), Vec::new()).unwrap();
+        request.children_answered(None);
+        let outcome = request.request_outcome().unwrap();
+        assert_eq!(outcome.coverage.shards_missing, 1);
+        assert!(outcome.issues.is_empty());
     }
 }
