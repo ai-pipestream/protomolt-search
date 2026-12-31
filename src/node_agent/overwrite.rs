@@ -93,7 +93,8 @@ impl NodeAgent {
         // stands (as after a restore of the source from an older image). Any other
         // copy (one that led, or followed another node) has to be shown to lack
         // nothing: the plane asks the same of a copy made before its primary took over.
-        let follows_the_source = placed.goes_on_from(&source.node_id);
+        let follows_the_source =
+            follows_with_every_name(&placed, &source.node_id, of_source, crate::wal::REMEMBERED);
         let Some(here) = position_here(&placed, &health) else {
             return match (follows_the_source, health.document_slots) {
                 (true, _) | (_, 0) => Ok(()),
@@ -123,6 +124,20 @@ impl NodeAgent {
         );
         Err(keeps_its_rows(&why))
     }
+}
+
+/// Whether the copy follows `node_id`, whose log at `of_source` names every log it went
+/// on from: a list of taken-in logs as long as `kept` may have dropped one, and the
+/// evidence that the source went on from the copy's log before the copy's place
+/// could be among them, so the copy is then compared as one that followed another
+/// node.
+pub(super) fn follows_with_every_name(
+    placed: &PlacedShard,
+    node_id: &str,
+    of_source: &LogPosition,
+    kept: usize,
+) -> bool {
+    placed.goes_on_from(node_id) && of_source.took_in.len() < kept
 }
 
 /// Where the copy here stands: one that led in its own log, as far as its log goes;

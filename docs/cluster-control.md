@@ -745,7 +745,11 @@ log that names no record, has none of its own; one with rows in such a log does 
 count as empty. The plane plans no copy onto such a node
 and calls off one planned earlier; the node checks again, with the source's answer
 from before the fetch and the image's own log, and turns the image down when it
-cannot show that the image has every record of the copy. This holds for a drain
+cannot show that the image has every record of the copy. A copy that only followed
+the source needs evidence for that: the source's log names the copy's log with an end
+before the copy's place. A copy that led, followed another node, or names no source
+has to be shown to lack nothing, and so does one whose source keeps the longest list
+of logs it has taken in (128), which may have dropped the name. This holds for a drain
 too: with no other node free, the node stays undrained, and `refused_actions` and
 the plane's log name the copy with the command that lets it go,
 `pipestream-search give-up-copy --data-dir=DIR --collection=NAME --shard=ID`, to run

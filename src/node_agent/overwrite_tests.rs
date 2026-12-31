@@ -198,3 +198,33 @@ async fn a_copy_past_where_its_source_went_on_keeps_its_rows() {
         it.ended();
     }
 }
+
+/// A source whose list of taken-in logs is as long as it is kept may have dropped the
+/// name that shows it went on from the copy's log: the copy is then no plain follower
+/// and has to be shown to lack nothing.
+#[test]
+fn a_full_list_of_names_makes_a_follower_prove_it_lacks_nothing() {
+    let placed = super::PlacedShard {
+        installed: true,
+        image_of: "a".into(),
+        ..Default::default()
+    };
+    let named = |logs: usize| crate::pb::LogPosition {
+        took_in: (0..logs)
+            .map(|at| crate::pb::LogEnd {
+                log_id: format!("log {at}"),
+                end_clock: 1,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let follows = |logs| super::overwrite::follows_with_every_name(&placed, "a", &named(logs), 2);
+    assert!(follows(0) && follows(1));
+    assert!(!follows(2), "a full list can have dropped a name");
+    assert!(!super::overwrite::follows_with_every_name(
+        &placed,
+        "b",
+        &named(0),
+        2
+    ));
+}
