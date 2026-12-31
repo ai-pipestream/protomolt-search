@@ -129,6 +129,32 @@ flag in upper case with underscores (`--shard-map-reload-ms` reads
 underscores. Settings resolve CLI flag, environment variable, config file,
 built-in default.
 
+## Open files
+
+A shard with a write-ahead log keeps one file open for each of the log's
+buckets, and up to two beside them. With the default 64 buckets that is:
+
+| The shard | Files open |
+|---|---|
+| is at rest | 65 or 66 |
+| makes its log durable (`Flush`, a seal) | up to 132 |
+| is compacted while it takes writes and flushes | up to 264 |
+
+Segments and vector images are mapped, not held open, so their number does not
+count. Connections do: one for each client, peer node and coordinator.
+
+A shell, systemd or a container usually starts a process with a soft limit of
+1,024 open files, which a node reaches with fifteen shards at rest or four busy
+ones. Past the limit, flushes and new connections fail with `Too many open
+files`, and a shard that cannot open a file of its log goes on without the log
+(see `retiring the log` on standard error). A serving process and the console
+therefore raise their soft limit to the hard limit when they start, and say on
+standard error how many files they may hold. A node also warns when its
+configured shards may need more; shards that a control plane places on it later
+are not part of that sum. Then raise the hard limit (`LimitNOFILE=` under
+systemd, `--ulimit nofile=` for a container), or create the logs with fewer
+buckets (`--wal-buckets`).
+
 ## When a process panics
 
 A panic in a serving `pipestream-search` process ends the process, in every

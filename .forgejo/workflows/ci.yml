@@ -202,6 +202,10 @@ jobs:
           CODE_HYGIENE_BASE: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: |
           echo "code_hygiene merge-base rules compare with: ${CODE_HYGIENE_BASE:-the merge base with main, or the parent of HEAD on main}"
+          # A container starts with a soft limit of 1,024 open files. One test
+          # holds up to 414, and many run side by side.
+          ulimit -Sn "$(ulimit -Hn)"
+          echo "open files: $(ulimit -Sn)"
           cargo test --locked --no-fail-fast --lib --bins --tests
 
       - name: Doc tests

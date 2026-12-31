@@ -2,6 +2,7 @@
 //! ceiling.
 
 use super::*;
+use pipestream_search::open_files;
 
 /// A spill plan past the open-files limit is refused before the pass,
 /// naming the files it would hold and the limit; the process's own
@@ -34,9 +35,8 @@ async fn a_spill_plan_past_the_open_files_limit_is_refused_by_name() {
         error.contains("spill logs and analysis sidecars"),
         "{error}"
     );
-    let before = reshard::open_files_soft_limit().expect("Linux exposes the limit");
-    let raised = reshard::raise_open_files_limit().expect("the net build can raise it");
-    assert!(raised >= before, "{raised} >= {before}");
-    assert_eq!(reshard::open_files_soft_limit(), Some(raised));
+    let raised = open_files::raise_limit().unwrap();
+    assert!(raised.to >= raised.from, "{raised:?}");
+    assert_eq!(open_files::soft_limit(), Some(raised.to));
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -8,6 +8,7 @@ use pipestream_search::config::{Config, Role};
 use pipestream_search::harness;
 use pipestream_search::node::{LastFlush, NodeServiceImpl, WriteMemory};
 use pipestream_search::node_agent::NodeAgent;
+use pipestream_search::open_files::needed_by_logs;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::SearchRequest;
 use pipestream_search::phrases::PhraseIndex;
@@ -20,6 +21,7 @@ use super::{listeners, membership, node_role, transport, turbo, Startup, TaskHan
 pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     // Before anything is opened or spawned: no panic of this process unwinds.
     pipestream_search::fail_stop::install();
+    pipestream_search::open_files::raise_and_report(files_of_logs(&cfg));
     // Before any listener accepts, the node registers, or a configured
     // shard is served: in the layout from before collection roots the
     // retired markers that decide which configured shards serve are not
@@ -92,6 +94,13 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
         handle.await??;
     }
     end_process(&cfg, shards.services, &agents).await
+}
+
+/// The files the logs of the configured shards may hold open.
+fn files_of_logs(cfg: &Config) -> u64 {
+    let serves = matches!(cfg.role, Role::Node | Role::Both);
+    let logs = cfg.shards.iter().filter(|shard| serves && shard.wal);
+    needed_by_logs(logs.map(|shard| shard.wal_buckets))
 }
 
 /// The last flush of every shard, once no agent places or removes one any

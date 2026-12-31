@@ -68,6 +68,7 @@ pub mod metrics;
 pub mod node;
 #[cfg(feature = "net")]
 pub mod node_agent;
+pub mod open_files;
 pub mod pb;
 pub mod phrases;
 pub mod placement;
