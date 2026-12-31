@@ -12,6 +12,7 @@ use crate::pb::wal::wal_record;
 use crate::pb::{CompactShardRequest, IngestMappedRequest, WriteCall};
 
 /// The two calls of a client that brings documents and vectors by themselves.
+#[path = "sent_again_tests/in_two_calls.rs"]
 mod in_two_calls;
 
 /// How many rows the stream has, and how many of them have come when it breaks.
