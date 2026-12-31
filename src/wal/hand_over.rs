@@ -127,6 +127,7 @@ impl NextLog {
         } else if !put_in_place(&mut self.log, &place)? {
             return Err(io::Error::other(format!("{} exists", place.display())));
         }
+        super::newest::remember(&wal_dir, generation);
         let _ = remove_next(&wal_dir);
         Ok(())
     }

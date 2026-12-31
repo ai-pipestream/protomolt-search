@@ -168,7 +168,10 @@ fn a_refused_open_logs_no_binding() {
                     assert!(logged.is_empty(), "{reason}: {} bytes", logged.len());
                 }
                 Log::Installed => {
-                    assert_eq!(shard_files(shard_dir(&config)), before, "{reason}")
+                    // Which log it refused stays written down.
+                    let mut after = shard_files(shard_dir(&config));
+                    after.retain(|name, _| !name.ends_with("newest-log.toml"));
+                    assert_eq!(after, before, "{reason}")
                 }
             }
             std::fs::remove_file(&path).unwrap();

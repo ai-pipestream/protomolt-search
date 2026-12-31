@@ -20,6 +20,7 @@ use super::manifest::{
     check_manifest_tables, check_version, new_log_id, read_manifest, validate_derived,
     write_manifest, WalManifest,
 };
+use super::newest::remember;
 use super::recover::cut_to_durable_point;
 use super::sources;
 use super::stage::Touched;
@@ -91,7 +92,10 @@ pub fn open_over<'a>(
             None => WalWriter::create_or_resume(wal_dir, sealed_rows, fresh.clone()).map(Some),
         };
         match attempt {
-            Ok(Some(log)) => return Ok(log),
+            Ok(Some(log)) => {
+                remember(wal_dir, log.generation());
+                return Ok(log);
+            }
             Ok(None) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
                 std::thread::sleep(PEER_CREATE_POLL);
@@ -115,6 +119,8 @@ fn go_on_in<'a>(
         return Ok(None);
     }
     if !newest.is_lost {
+        // Also for an open that is refused: somebody may move the folder away then.
+        remember(wal_dir, newest.generation);
         let manifest = read_manifest(&newest.dir)?;
         let resumed = resume_at_durable_point(&newest.dir, manifest, fresh, sealed_rows, &held);
         match resumed {

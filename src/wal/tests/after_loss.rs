@@ -268,7 +268,8 @@ fn nodes_that_start_together_begin_one_log() {
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["gen-000000.broken", "gen-000001"]);
+    let expected = ["gen-000000.broken", "gen-000001", "newest-log.toml"];
+    assert_eq!(names, expected);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

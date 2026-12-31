@@ -150,8 +150,12 @@ the file and what is wrong with it, because clients may have been told that
 writes after that flush are stored. Damage before the last marker or the note stops the open and
 nothing is cut: what is lost there can have been confirmed. That is so also if
 the flush of that marker failed and only the markers reached the disk, because
-the log can't tell. Moving the log's folder away then starts a new log over all
-the rows of the shard's files; only deletes since the flush before can be lost.
+the log can't tell. To go on without the log, name its folder `.broken`, for
+example `gen-000003.broken` for `gen-000003`: the next start then begins a new
+log over all the rows of the shard's files, as below for a log that is gone. Only
+deletes since the flush before can be lost. Don't move the folder away: an older
+log can be beside it, from before a compaction or an image, and its row numbers
+mean other rows.
 The same holds for `sources.wal`, which has the original documents of the rows.
 
 The damaged bytes can be the last marker itself. If its flush saved rows, the
@@ -160,7 +164,7 @@ flush that saved only deletes leaves that count as it was, so the open also
 compares the deletes before it cuts: a row that is deleted in the shard's files,
 but not in the part of the log that would stay, was deleted by a flush that the
 log no longer shows. The open then refuses, names the row and cuts nothing. Put
-`markers.wal` back from a copy, or move the log's folder away as above; the
+`markers.wal` back from a copy, or name the log's folder `.broken` as above; the
 shard's files keep their deletes either way.
 
 A log that holds no marker for the catalog's rows, and did not start
@@ -168,8 +172,17 @@ over exactly those rows, does not describe that catalog; the open
 refuses and cuts nothing. That is what a log left behind looks like: the
 log of a shard reopened with logging switched back on after rows were
 written without it, or the old generation after a snapshot install
-that crashed before it rotated the log. Move the stale log out of the WAL
-directory to start a new one over the rows the shard holds.
+that crashed before it rotated the log. Name the stale log's folder `.broken` to
+start a new one over the rows the shard holds.
+
+**A log that was moved away.** `newest-log.toml` beside the logs has the number of
+the one that the shard was in last. It is written at a start, also at one that then
+refuses the log, and after each compaction, image and change of the log. If that
+log is not there and an older one is, the open refuses, names both and changes
+nothing; put the folder back, or name it `.broken`. An empty folder with that name
+does when the log is lost. With no other log there, the next one begins over the
+rows of the shard's files. A folder that is moved away before this version has
+started the shard once can't be missed.
 
 **A log that is gone.** Versions before this one gave a log up when an append
 failed: they renamed its folder to `gen-000003.broken` and went on without one.
@@ -182,12 +195,13 @@ One case stops the open: a live log beside a newer lost one, for example
 `gen-000000` beside `gen-000001.broken`. Older versions went on in such a log
 after the loss, either in the one before the lost one or in a new one that got
 the first number again because the other folders had been moved away. Then it has
-the shard's last writes. The open passes over it only if a lost log's manifest
-names it as the log before it, with the id that it still has: a log that was
-opened again takes another id with its next record. Otherwise the open refuses,
+the shard's last writes. The open passes over it only if `newest-log.toml` or a
+lost log's manifest names it as an older one, with the id that it still has: a log
+that was opened again takes another id with its next record. Otherwise the open refuses,
 names both folders and changes nothing. The shard's log is the one whose files
 were written last. Move the other folder out of the WAL directory, keep it until
-the shard is back, and start again.
+the shard is back, and start again. If the log with the lower number is the
+shard's, remove `newest-log.toml` too.
 
 Copies of the shard stand in the lost log still. The new manifest therefore says
 in `took_in` how much of that log the shard has. The open compares the lost log

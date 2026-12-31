@@ -25,21 +25,30 @@ fn a_live_log_beside_a_newer_lost_one_is_not_passed_over() {
         if begins_anew {
             std::fs::rename(&live, aside.join("gen-000000")).unwrap();
         }
+        // The older version doesn't know this file.
+        let note = logs.join("newest-log.toml");
+        let noted = std::fs::read(&note).unwrap();
+        std::fs::remove_file(&note).unwrap();
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
         delete(&node, &[1, 2]).unwrap();
         append_text(&node, "kept").unwrap();
         runtime.block_on(node.flush_before_exit()).kept.unwrap();
         drop(node);
 
+        std::fs::write(&note, noted).unwrap();
         std::fs::rename(&hidden, &lost).unwrap();
         let before = files_in(&live);
         let refusal = NodeServiceImpl::open(config.clone(), None).map(drop);
         let refusal = refusal.unwrap_err().to_string();
         assert!(refusal.contains("gen-000000 is a log"), "{refusal}");
         assert!(refusal.contains("gen-000001.broken"), "{refusal}");
+        assert!(refusal.contains("remove newest-log.toml"), "{refusal}");
         assert_eq!(files_in(&live), before);
 
         std::fs::rename(&lost, &hidden).unwrap();
+        let refusal = NodeServiceImpl::open(config.clone(), None).map(drop);
+        assert!(refusal.unwrap_err().contains("newest-log.toml"));
+        std::fs::remove_file(&note).unwrap();
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
         runtime.block_on(node.rows_restored()).unwrap();
         assert_eq!(log_of(&node).generation, 0);
@@ -143,9 +152,10 @@ fn a_start_does_not_lose_a_delete_with_the_marker_of_its_flush() {
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
         assert_eq!(served_texts(&node).len(), 4, "{label}");
         drop(node);
-        std::fs::remove_dir_all(logs_of(&config)).unwrap();
+        std::fs::rename(&generation, generation.with_extension("broken")).unwrap();
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
         assert_eq!(served_texts(&node).len(), 4, "{label}");
+        assert_eq!(log_of(&node).generation, 1 + u64::from(compacts), "{label}");
         drop(node);
         remove_shard(&config);
     }

@@ -139,6 +139,11 @@ fn finds_later(
     }))
 }
 
+/// How somebody goes on without this log. An older one can be beside it, so moving this one
+/// away is no way.
+const NEW_LOG: &str = "name the log's folder .broken (gen-000003.broken for gen-000003): the \
+                       next start then begins a new log over the rows that the shard's files hold";
+
 fn damaged_before(file: &impl std::fmt::Display, error: &io::Error) -> io::Error {
     refuse_damage(&format!("{file}: {error}"))
 }
@@ -150,9 +155,8 @@ pub(super) fn refuse_damage(damage: &str) -> io::Error {
         io::ErrorKind::InvalidData,
         format!(
             "{damage}. The log has a flush or the note of a stop behind that place, so what is \
-             lost there can have been confirmed, and nothing is cut. Restore the file, or move the log's \
-             folder out of the WAL directory to start a new log over the rows that the shard's \
-             files hold"
+             lost there can have been confirmed, and nothing is cut. Restore the file, or \
+             {NEW_LOG}"
         ),
     )
 }
@@ -228,8 +232,7 @@ fn read_to_durable_point(
                          on disk) and started over {started_over} rows; the log does not describe \
                          this catalog and is left as it is. A snapshot install interrupted before \
                          it rotated the log, or a log from before logging was switched off or \
-                         retired, leaves this. Restore the log, or move it aside to start a new \
-                         one over the rows the shard holds",
+                         retired, leaves this. Restore the log, or {NEW_LOG}",
                         gen_dir.display()
                     ),
                 ))
@@ -292,8 +295,7 @@ fn refuse_lost_deletes(
             format!(
                 "row {row} is deleted in the shard's files, and the log has no delete of it up to \
                  the last flush that can be read, so the marker of a later flush is damaged or \
-                 gone. Nothing is cut. Restore markers.wal, or move the log's folder out of the \
-                 WAL directory to start a new log over the rows that the shard's files hold"
+                 gone. Nothing is cut. Restore markers.wal, or {NEW_LOG}"
             ),
         )),
         None => Ok(()),

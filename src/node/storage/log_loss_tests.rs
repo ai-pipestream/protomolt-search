@@ -12,6 +12,8 @@ use crate::pb::wal::wal_record::Op;
 use crate::wal::faults::{self, Step};
 use crate::wal::{newest_gen, AfterLoss, EarlierLog, WalManifest};
 
+#[path = "log_moved_away_tests.rs"]
+mod moved_away;
 #[path = "log_loss_random_tests.rs"]
 mod random;
 #[path = "log_loss_same_rows_tests.rs"]

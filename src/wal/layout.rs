@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::manifest::read_manifest;
+use super::newest::{is_missing, last_known};
 
 /// The on-disk format version (manifest `format_version`). Every
 /// generation is written at this version, whether or not it carries
@@ -75,7 +76,8 @@ pub struct NewestGen {
 ///
 /// An error if a live log is beside a newer lost one and can be what the shard went on in
 /// after the loss: older versions did that, in the log before it as well as in a new one
-/// with the first number.
+/// with the first number. Also an error if only an older log is there than the one that was
+/// the shard's last. Without any live log that one is lost.
 pub fn newest_gen(wal_dir: &Path) -> io::Result<Option<NewestGen>> {
     let entries = match std::fs::read_dir(wal_dir) {
         Ok(entries) => entries,
@@ -111,17 +113,35 @@ pub fn newest_gen(wal_dir: &Path) -> io::Result<Option<NewestGen>> {
             newest = Some(one);
         }
     }
+    let last = last_known(wal_dir)?;
+    let is_there = |last: u64| newest.as_ref().is_some_and(|it| it.generation >= last);
+    let noted = last.as_ref().map(|last| last.generation);
+    if let Some(generation) = noted.filter(|last| !is_there(*last)) {
+        return match live {
+            Some(live) => Err(is_missing(wal_dir, generation, &live.dir)),
+            None => Ok(Some(NewestGen {
+                generation,
+                dir: gen_dir(wal_dir, generation),
+                is_lost: true,
+            })),
+        };
+    }
     match (&newest, &live) {
-        (Some(last), Some(live)) if last.is_lost && !is_continued(&live.dir, &lost) => {
-            Err(may_be_the_log(&live.dir, &last.dir))
+        (Some(it), Some(live)) if it.is_lost => {
+            let older = last.map_or_else(Vec::new, |last| last.older);
+            match is_continued(&live.dir, &older, &lost) {
+                true => Ok(newest),
+                false => Err(may_be_the_log(&live.dir, &it.dir)),
+            }
         }
         _ => Ok(newest),
     }
 }
 
-/// Whether one of the logs in `lost` says that it took over from the one in `live`, which
-/// has no record since: a log that is opened again takes another id with its next record.
-fn is_continued(live: &Path, lost: &[PathBuf]) -> bool {
+/// Whether the log in `live` was over before those in `lost`, and has no record since: a log
+/// that is opened again takes another id with its next record. The shard has written down
+/// which were `older`, or one of the lost logs says that it took over from this one.
+fn is_continued(live: &Path, older: &[String], lost: &[PathBuf]) -> bool {
     let id = read_manifest(live).map_or_else(|_| String::new(), |it| it.log_id);
     let names_it = |lost: &PathBuf| {
         let Ok(lost) = read_manifest(lost) else {
@@ -131,7 +151,7 @@ fn is_continued(live: &Path, lost: &[PathBuf]) -> bool {
         let began_after = lost.after_loss.as_ref().is_some_and(|it| it.log_id == id);
         began_after || lost.passed_through().iter().any(|log| log.log_id == id)
     };
-    !id.is_empty() && lost.iter().any(names_it)
+    !id.is_empty() && (older.contains(&id) || lost.iter().any(names_it))
 }
 
 fn may_be_the_log(live: &Path, lost: &Path) -> io::Error {
@@ -141,7 +161,8 @@ fn may_be_the_log(live: &Path, lost: &Path) -> io::Error {
             "{} is a log, and {} is a newer one that the shard gave up after a failure. An \
              older version can have gone on in the first one after that, so nothing is opened \
              or changed. The shard's log is the one whose files were written last: move the \
-             folder of the other one out of the WAL directory, keep it, and start again",
+             folder of the other one out of the WAL directory, keep it, and start again. If the \
+             first one is it, remove newest-log.toml there too",
             live.display(),
             lost.display()
         ),
