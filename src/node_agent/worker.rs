@@ -307,7 +307,7 @@ impl NodeAgent {
             let source = node_health(&primary.addr, self.keepalive()).await?;
             self.note_origin_of_log(shard_id, &source)?;
             let since = began.elapsed();
-            let is_soon = soon.is_some_and(|soon| since < soon || since >= last);
+            let is_soon = soon.is_some_and(|soon| is_close(since, last, soon));
             last = since;
             let clocks = source.wal_high_watermark.saturating_sub(cursor.clock);
             behind = Behind {
@@ -355,4 +355,28 @@ pub(super) fn not_admitted(action: &PlacementAction, plan: &ClusterPlan) -> Stri
          here (the health of the shard says why)",
         action.action_id, action.shard_id, plan.control_revision
     )
+}
+
+/// Whether the copy is as close as catch-ups bring it, after one that took `since` and
+/// followed one that took `last`: it took less than `soon`, or no less than the one before.
+fn is_close(since: Duration, last: Duration, soon: Duration) -> bool {
+    since < soon || since >= last
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_comes_closer_while_each_catch_up_is_shorter_than_the_last() {
+        let is_close = |since, last| {
+            let [since, last, soon] = [since, last, 2].map(Duration::from_secs);
+            is_close(since, last, soon)
+        };
+        assert!(!is_close(30, 60));
+        assert!(!is_close(2, 30));
+        assert!(is_close(1, 30));
+        assert!(is_close(30, 30));
+        assert!(is_close(60, 30));
+    }
 }

@@ -97,8 +97,7 @@ fn encoded_bytes<T: Message>(requests: &[T]) -> usize {
 #[derive(Default)]
 pub(super) struct Held {
     pub(super) documents: Option<Run<AddDocumentsRequest>>,
-    /// Beside held documents, vectors of rows that have theirs already, there or
-    /// among those.
+    /// They start with the first row that has no document, or end before it.
     pub(super) vectors: Option<Run<AddVectorsRequest>>,
 }
 
