@@ -806,7 +806,7 @@ async fn the_transplant_refuses_by_name() {
     )
     .unwrap_err();
     assert!(err.contains("not an integer column"), "{err}");
-    // A leaf with several shards needs routing keys the segments do not carry.
+    // A leaf with several shards needs routing keys, and these rows have none.
     let mut two = band_tree();
     two.nodes[0].shards = 2;
     let err = reshard::split_placement_tree_logs(
@@ -823,7 +823,7 @@ async fn the_transplant_refuses_by_name() {
     )
     .unwrap_err();
     assert!(
-        err.contains("sealed segments carry no routing keys"),
+        err.contains("has 2 shards, and carries no stable key"),
         "{err}"
     );
 

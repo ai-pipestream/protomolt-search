@@ -346,4 +346,10 @@ impl SpillBuilder {
         self.columns.set_vector_span(vi, doc_id, start, end);
         Ok(())
     }
+
+    /// Record the key that `row` is routed by; see
+    /// [`Bm25Store::set_routing_key`](crate::postings::Bm25Store::set_routing_key).
+    pub fn set_routing_key(&mut self, row: u32, key: &[u8]) -> Result<(), String> {
+        self.columns.routing_keys.set(row, key)
+    }
 }

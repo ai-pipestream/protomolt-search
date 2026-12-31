@@ -10,9 +10,9 @@ use super::super::format::{
     write_source_entry, write_u16, write_u32, write_u64, COLUMN_KIND_F64, COLUMN_KIND_FACET,
     COLUMN_KIND_GEO, COLUMN_KIND_I64_PRESENT, COLUMN_KIND_MAP_F64, COLUMN_KIND_MAP_FACET,
     COLUMN_KIND_MAP_I64, COLUMN_KIND_MAP_U64, COLUMN_KIND_POSITIONS, COLUMN_KIND_POS_LENGTHS,
-    COLUMN_KIND_SENTENCES, COLUMN_KIND_SPLADE, COLUMN_KIND_U64, COLUMN_KIND_VECTOR_SPAN, MAGIC_V6,
-    MAGIC_V7, POSITIONS_ENTRY_PREFIX, POS_LENGTHS_ENTRY_PREFIX, SENTENCES_ENTRY_PREFIX,
-    SPLADE_ENTRY_PREFIX,
+    COLUMN_KIND_ROUTING_KEYS, COLUMN_KIND_SENTENCES, COLUMN_KIND_SPLADE, COLUMN_KIND_U64,
+    COLUMN_KIND_VECTOR_SPAN, MAGIC_V6, MAGIC_V7, POSITIONS_ENTRY_PREFIX, POS_LENGTHS_ENTRY_PREFIX,
+    ROUTING_KEYS_ENTRY_NAME, SENTENCES_ENTRY_PREFIX, SPLADE_ENTRY_PREFIX,
 };
 use super::{
     compute_layout, write_lineages, FieldSectionDesc, V6Layout, V6PayloadParams, V6SectionSource,
@@ -208,6 +208,13 @@ fn write_column_table<W: Write>(
         w.write_all(&[COLUMN_KIND_VECTOR_SPAN])?;
         write_u64(w, off)?;
     }
+    if let Some((off, len)) = layout.routing_keys {
+        write_u16(w, ROUTING_KEYS_ENTRY_NAME.len() as u16)?;
+        w.write_all(ROUTING_KEYS_ENTRY_NAME.as_bytes())?;
+        w.write_all(&[COLUMN_KIND_ROUTING_KEYS])?;
+        write_u64(w, off)?;
+        write_u64(w, len)?;
+    }
     Ok(())
 }
 
@@ -320,6 +327,9 @@ pub(in crate::postings) fn write_v6v7_payload<W: Write>(
     }
     for column in &params.columns.vector_spans {
         column.write_section(w, params.n_slots as usize)?;
+    }
+    if layout.routing_keys.is_some() {
+        params.columns.routing_keys.write(w, params.n_slots)?;
     }
     Ok(())
 }

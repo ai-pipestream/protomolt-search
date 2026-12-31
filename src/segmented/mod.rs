@@ -75,6 +75,7 @@ mod columns;
 mod dict;
 mod map_columns;
 mod publication;
+mod routing_keys;
 mod shard;
 mod tables;
 #[cfg(test)]

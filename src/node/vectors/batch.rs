@@ -362,6 +362,9 @@ impl NodeServiceImpl {
         self.config
             .check_slot_room(first_row as u64, count as u64)?;
         super::spans::check_batch_spans(guard, &spans, first_row, count)?;
+        if stable_routing_key.is_some() {
+            self.ensure_bm25_builder(guard)?;
+        }
         // Invalidate before the first mutation, including failures after a
         // provider commit. Neither snapshot copy nor admitted physical reads
         // may keep using the pre-append generation claim.
@@ -370,6 +373,7 @@ impl NodeServiceImpl {
         let first_id = self.ensure_vector_stores(guard, dim)?;
         let effective_vectors = commit_vectors(guard, prepared)?;
         super::spans::record_batch_spans(guard, &spans, first_row)?;
+        super::keys::record_batch_key(guard, stable_routing_key.as_deref(), first_row)?;
         log_vectors(
             guard,
             &effective_vectors,
