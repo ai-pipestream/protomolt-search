@@ -345,10 +345,14 @@ async fn a_search_without_an_answer_goes_on_while_a_shard_has_another_copy() {
     ];
     for ([one, two], order) in orders {
         let (answer, runs) = serve(&fleet(), strict(), &[one, two, whole]).await;
-        assert_eq!((answer.is_ok(), runs.len()), (true, 3));
+        assert_eq!(runs.len(), 3);
         let copies = ["http://a2", "http://b2"];
         assert_eq!(runs[1].node_addrs[order[0]], copies[order[0]]);
         assert_eq!(runs[2].node_addrs[..2], copies);
+        let mut told = reasons(&answer.unwrap());
+        told.retain(|(_, reason)| *reason == StartedOver);
+        told.sort_by_key(|(shard, _)| *shard);
+        assert_eq!(told, [(Some(0), StartedOver), (Some(1), StartedOver)]);
         // Both copies of one failed.
         let (answer, runs) = serve(&fleet(), strict(), &[one, one, whole]).await;
         assert_eq!((answer.is_err(), runs.len()), (true, 2));

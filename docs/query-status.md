@@ -285,11 +285,14 @@ The calls of one search read one copy of each shard throughout, since each copy
 numbers its versions on its own. When that copy fails in the middle, the rest
 of the search can't go on with the other one. `Search`, `Bm25Search`,
 `PhraseSearch`, `HybridSearch` and `Query` then run a second time as a whole, with the other copy of each shard
-that failed. Nothing of the first run is kept, so no answer mixes two copies.
+that failed. Nothing of an earlier run is kept, so no answer mixes two copies.
 
-- It happens once, except for two relays that both lack a shard (below). A second run that fails too ends the search: with the first
-  run's partial answer if it had one, and otherwise with its error, which names
-  both failures. When the second run hears every shard and refuses the request
+- It happens once when the search has a partial answer, except for two relays that both
+  lack a shard (below). A search without an answer goes on: a run ends with the first
+  shard that fails it, and the next one may find another shard's copy dead too. Each
+  further run reads the other copy of at least one more shard. When a run fails and
+  there is none, the search ends: with the partial answer if it had one, and otherwise
+  with its error, which names the failures. When the second run hears every shard and refuses the request
   as invalid, that is the error.
 - It happens only when a copy failed: the errors a replica may answer for,
   listed above. That includes one that refuses because it is overloaded: the
@@ -326,7 +329,7 @@ that failed. Nothing of the first run is kept, so no answer mixes two copies.
   primary's part. The other way round the primary's refusal ends the search, as
   everywhere. A search that wants every shard is refused, and so is one
   whose request a copy calls invalid or forbidden.
-- The query timeout covers both runs. The second one gets what the first left,
+- The query timeout covers all runs. Each gets what the ones before left,
   and ends early enough for a partial answer of the first to be returned.
 - The answer is WARN with one `STARTED_OVER` for each shard whose copy failed,
   beside `REPLICA_FAILOVER` when that copy was the primary: the replica can lack its

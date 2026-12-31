@@ -15,15 +15,16 @@ impl CoordinatorServiceImpl {
     /// As [`Self::serve_request`], for a search whose calls read one copy of
     /// each shard throughout. When a copy fails and the shard has another, the
     /// whole search runs a second time with that one, in what is left of the
-    /// request's time. The first run's rows are dropped, never mixed in.
+    /// request's time. The first run's rows are dropped, never mixed in. As long as it has
+    /// no answer, it goes on with each run that finds another shard's copy dead.
     ///
     /// A relay that lost a node below it says how many shards it has left. When its
     /// other copy, asked for all of them, lost one too, the search runs once more and
     /// takes the part of the one that has more. A run that a relay refused has ended
     /// before its scan.
     ///
-    /// The answer tells of it. When the second run fails too, the caller gets
-    /// what the first one had: its partial answer, or its error.
+    /// The answer tells of it. When the last run fails too, the caller gets what
+    /// the ones before had: their partial answer, or the first one's error.
     pub(super) async fn serve_search<T, Fut>(
         &self,
         asks: RequestAsks,
@@ -107,10 +108,9 @@ impl CoordinatorServiceImpl {
         if !may_help || shown || Instant::now() >= scope.query_deadline() {
             return Ok(None);
         }
-        let others = scope.other_copies(replicas);
-        if !scope.gains_from(&others, !went_on) {
+        let Some(others) = scope.to_read_instead(replicas, !went_on) else {
             return Ok(None);
-        }
+        };
         let mut second = self.clone();
         // The primary's counts would be refused by its replica, and all counts be
         // read anew then, also those of a shard that is away and not needed.
