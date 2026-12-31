@@ -40,7 +40,8 @@ use pipestream_search::harness::serve_node;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::node_agent::{NodeAgent, ServedShard};
 use pipestream_search::pb::{
-    AddDocumentsRequest, ClusterNodeState, CompactShardRequest, ReadWalRequest,
+    AddDocumentsRequest, ClusterNodeState, CompactShardRequest, PlacementAction,
+    PlacementActionKind, ReadWalRequest,
 };
 use support::*;
 use tokio::task::JoinHandle;
@@ -132,19 +133,24 @@ async fn a_copy_in_the_old_primary_log_is_not_promoted_after_a_second_failover()
     let plan = reconcile(&c.control).await;
     assert_eq!(role(&plan, "s0", "b"), "primary");
     b.report_all().await.unwrap();
-    // c's copy came from a, so c does not follow b's log: it needs an image.
-    let follow = cc.run_once().await;
-    assert!(
-        format!("{follow:?}").contains("needs its image"),
-        "{follow:?}"
-    );
     // b's agent takes the lead before its copy takes the deletes.
     let _ = b.run_once().await;
     let addr_b = b.shard_addr("s0").unwrap();
     delete(&addr_b, 0..10).await;
     flush(&addr_b).await;
     b.report_all().await.unwrap();
-    let _ = cc.run_once().await;
+    // c's copy came from a, so c does not follow b's log: the plane plans an image of b
+    // for it, and b is lost before c has taken it.
+    let plan = reconcile(&c.control).await;
+    let is_image_for_c = |action: &PlacementAction| {
+        action.kind() == PlacementActionKind::CopyReplica
+            && (&*action.source_node_id, &*action.target_node_id) == ("b", "c")
+    };
+    assert!(
+        plan.actions.iter().any(is_image_for_c),
+        "{:?}",
+        plan.actions
+    );
     cc.report_all().await.unwrap();
     // b is lost, and its lease ends.
     beat_b.stop().await;
