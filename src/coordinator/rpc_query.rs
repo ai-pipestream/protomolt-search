@@ -342,6 +342,7 @@ fn stream_search_response(
         beam_doublings: beam_doublings(summaries),
         entry_restarts: entry_restarts(summaries),
         widenings_skipped: widenings_skipped(summaries),
+        widenings_at_once: widenings_at_once(summaries),
         request_id,
         hits,
         ..Default::default()

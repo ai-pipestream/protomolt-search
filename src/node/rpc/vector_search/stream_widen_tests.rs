@@ -67,15 +67,32 @@ async fn compact(node: &NodeServiceImpl) {
 struct Stream {
     leg: mpsc::Sender<Result<StreamSearchRequest, Status>>,
     answers: BacklogRx<StreamSearchResponse>,
+    /// The id and the bits of the score of every row sent so far.
+    rows: Vec<(u64, u32)>,
+}
+
+/// What a caller that takes rows before it has told a bar offers, and one
+/// that does not.
+fn offer(rows_before_bar: bool) -> Option<StreamWidenOffer> {
+    Some(StreamWidenOffer {
+        max_wait_ms: 600_000,
+        best_scores: DEPTH,
+        rows_before_bar,
+    })
 }
 
 impl Stream {
     /// A stream that has paused its walks and waits for a bar.
     async fn waiting(node: &NodeServiceImpl) -> Self {
+        Self::waiting_as(node, true).await
+    }
+
+    /// [`Self::waiting`], of a caller that takes rows before its bar or not.
+    async fn waiting_as(node: &NodeServiceImpl, rows_before_bar: bool) -> Self {
         let mut last = None;
         for seed in 0..40 {
             let vector = on_side(1, -1.0, 0xFA2_0000 + seed);
-            let mut stream = Self::open(node, vector).await;
+            let mut stream = Self::open(node, vector, offer(rows_before_bar)).await;
             match stream.next().await {
                 Outbound::Unsettled(_) => return stream,
                 Outbound::Summary(summary) => last = Some(summary),
@@ -85,7 +102,11 @@ impl Stream {
         panic!("no walk pauses: {last:?}");
     }
 
-    async fn open(node: &NodeServiceImpl, vector: Vec<f32>) -> Self {
+    async fn open(
+        node: &NodeServiceImpl,
+        vector: Vec<f32>,
+        widen_together: Option<StreamWidenOffer>,
+    ) -> Self {
         let (leg, inbound) = mpsc::channel(2);
         let (tx, answers) = backlog(&StreamBacklog::default());
         let start = StartStreamSearch {
@@ -93,17 +114,18 @@ impl Stream {
             embedding_model: crate::harness::TEST_MODEL.into(),
             vector,
             candidate_depth: Some(DEPTH),
-            widen_together: Some(StreamWidenOffer {
-                max_wait_ms: 600_000,
-                best_scores: DEPTH,
-            }),
+            widen_together,
             ..Default::default()
         };
         let payload = Some(Inbound::Start(start));
         leg.send(Ok(StreamSearchRequest { payload })).await.unwrap();
         let inbound = ReceiverStream::new(inbound);
         tokio::spawn(drive_stream_search(inbound, tx, node.stream_driver()));
-        Self { leg, answers }
+        Self {
+            leg,
+            answers,
+            rows: Vec::new(),
+        }
     }
 
     /// What the shard says next, beside rows.
@@ -112,7 +134,13 @@ impl Stream {
             let answer = tokio::time::timeout(LIMIT, self.answers.recv()).await;
             let answer = answer.expect("the shard answers").expect("more to say");
             match answer.unwrap().payload.unwrap() {
-                Outbound::Batch(_) => {}
+                Outbound::Batch(batch) => {
+                    let rows = batch.hits.as_chunks::<12>().0.iter().map(|row| {
+                        let id = u64::from_le_bytes(row[..8].try_into().unwrap());
+                        (id, u32::from_le_bytes(row[8..].try_into().unwrap()))
+                    });
+                    self.rows.extend(rows);
+                }
                 said => return said,
             }
         }
@@ -201,15 +229,23 @@ async fn a_walk_whose_caller_does_not_read_ends_without_waiting_for_it() {
 
 /// Every compaction replaces the shard's one image, and streams that never
 /// hear a bar keep coming. They hold on to the last two images that walks
-/// paused on, and to none when their callers are gone.
+/// paused on, and to none when their callers are gone. A stream that can be
+/// kept no longer goes on alone when its caller takes the rows, and leaves
+/// its first answer when not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn waiting_streams_hold_the_images_of_two_sets_of_segments_at_most() {
-    let (dir, node) = sealed_shard("held");
+    for takes_rows in [false, true] {
+        hold_two_sets_at_most(takes_rows).await;
+    }
+}
+
+async fn hold_two_sets_at_most(takes_rows: bool) {
+    let (dir, node) = sealed_shard(&format!("held-{takes_rows}"));
     let (mut past, mut waiting) = (Vec::new(), Vec::new());
     for round in 0..5 {
         let mut now = Vec::new();
         for _ in 0..3 {
-            now.push(Stream::waiting(&node).await);
+            now.push(Stream::waiting_as(&node, takes_rows).await);
         }
         let images = images(&node);
         assert_eq!(images.len(), 1);
@@ -221,13 +257,21 @@ async fn waiting_streams_hold_the_images_of_two_sets_of_segments_at_most() {
         held(&past, &last).await;
     }
     for mut stream in waiting.remove(0) {
+        let before = stream.rows.len();
         let Outbound::Summary(summary) = stream.next().await else {
             panic!("a wait that ends leaves the answer");
         };
         assert!(summary.certified());
-        assert_eq!(summary.widening.unwrap().skipped_wait_ended, 1);
+        let widening = summary.widening.unwrap();
+        let ended = (widening.skipped_wait_ended, widening.at_once);
+        assert_eq!(ended, (u32::from(!takes_rows), u32::from(takes_rows)));
+        assert_eq!(widening.skipped(), u32::from(!takes_rows));
+        assert_eq!(stream.rows.len() > before, takes_rows, "its late rows");
     }
     drop(waiting);
     held(&past, &[]).await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[path = "stream_widen_outdated_tests.rs"]
+mod outdated;

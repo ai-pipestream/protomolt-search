@@ -89,6 +89,13 @@ pub(super) fn widenings_skipped(summaries: &[StreamSearchSummary]) -> u32 {
     widenings.map(|it| it.skipped()).sum()
 }
 
+/// The shards that went on with a wider walk at once, on what they knew
+/// alone.
+pub(super) fn widenings_at_once(summaries: &[StreamSearchSummary]) -> u32 {
+    let widenings = summaries.iter().filter_map(|it| it.widening.as_ref());
+    widenings.map(|it| it.at_once).fold(0, u32::saturating_add)
+}
+
 pub(super) fn count_shards_floor_pruned(summaries: &[StreamSearchSummary]) -> u32 {
     summaries
         .iter()
