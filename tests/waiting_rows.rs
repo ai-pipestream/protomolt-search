@@ -451,6 +451,29 @@ async fn a_stream_of_vectors_keeps_its_place_when_its_documents_are_deleted() {
     shard.assert_paired(&[0, 1, 2, 5]).await;
 }
 
+/// The delete finds another stream on the shard, so the rows wait on, and nobody writes
+/// after it. The next flush has to end their wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flush_ends_the_wait_of_rows_that_were_deleted_beside_a_stream() {
+    let dir = tempdir("flush-ends-it");
+    let mut shard = Shard::new(&dir, true).await;
+    shard.save(0..3).await.unwrap();
+    shard.documents(3..5, None).await.unwrap();
+    let (vectors, stream) = tokio::sync::mpsc::channel::<AddVectorsRequest>(1);
+    let mut link = shard.link.clone();
+    let stream = tokio_stream::wrappers::ReceiverStream::new(stream);
+    let call = tokio::spawn(async move { link.add_vectors(stream).await });
+    while !shard.health().await.ingest_active {
+        tokio::task::yield_now().await;
+    }
+    shard.delete(&[OFFSET + 3, OFFSET + 4]).await;
+    drop(vectors);
+    call.await.unwrap().unwrap();
+    assert_eq!(shard.slots().await, (5, 3));
+    shard.flush().await.unwrap();
+    assert_eq!(shard.slots().await, (5, 5));
+}
+
 /// What earlier versions could leave: documents with the vectors that were made for the
 /// next ones, and as many at the end without any. No confirmed row is lost by repairing it.
 #[tokio::test(flavor = "multi_thread")]

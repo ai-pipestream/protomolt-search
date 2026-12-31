@@ -4,10 +4,17 @@
 //! which one it was made for. Else the vectors of one client would land on the
 //! documents that another one left without theirs.
 
+use std::time::SystemTime;
+
 use crate::node::vectors::check_sealed_rows_have_vectors;
 use crate::node::*;
 use crate::pb::RowRef;
 use crate::wal::WalManifest;
+
+/// What ends the wait of rows whose client does not come back.
+const IF_GONE: &str = "If their client is gone, send those vectors with AddVectors: Health names \
+                       the first of them (waits_for_vector) and GetDocuments has their texts. Or \
+                       give them up with DeleteDocuments";
 
 /// The rows that waited for their vectors when a compaction ended. Their client
 /// knows them by their old numbers.
@@ -150,7 +157,7 @@ impl NodeServiceImpl {
         if comes_early {
             return Err(Status::unavailable(format!(
                 "{why}, and {there}. Nothing of this call was stored, so send it again once the \
-                 rows before it are complete"
+                 rows before it are complete. {IF_GONE}"
             )));
         }
         Err(Status::failed_precondition(format!(
@@ -184,14 +191,19 @@ impl NodeServiceImpl {
         if own.and_then(|row| guard.id_now(row, offset)) == Some(offset + first) {
             return Ok(());
         }
+        let rows = waiting_rows(&guard, offset);
+        if let Some(long) = guard.first_after_a_long_wait(SystemTime::now()) {
+            eprintln!(
+                "shard at {offset}: {rows} have waited for their vectors for {} s, and the \
+                 shard refuses other rows meanwhile. {IF_GONE}",
+                long.as_secs()
+            );
+        }
         Err(Status::unavailable(format!(
-            "{} of this shard have documents and wait for their vectors, so it takes no other \
+            "{rows} of this shard have documents and wait for their vectors, so it takes no other \
              rows, and nothing of this call was stored. If their client is between its two calls, \
-             send this one again. If it is gone, send those vectors with AddVectors: Health names \
-             the first of them (waits_for_vector) and GetDocuments has their texts. Or give them \
-             up with DeleteDocuments. Clients that send documents \
-             and vectors in one IngestMapped call never leave such rows",
-            waiting_rows(&guard, offset)
+             send this one again. {IF_GONE}. Clients that send documents \
+             and vectors in one IngestMapped call never leave such rows"
         )))
     }
 }

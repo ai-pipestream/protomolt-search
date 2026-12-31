@@ -76,8 +76,10 @@ calls, the others wait for it.
 
 If a client is gone for good between its two calls, its documents go on waiting.
 Nothing removes them by itself. `Health` names the first of them
-(`waits_for_vector`) and says since when it waits (`waits_since_unix_ms`). There
-are two ways on:
+(`waits_for_vector`) and says since when it waits (`waits_since_unix_ms`). On a
+shard that holds vectors, where they keep the others out, the metric
+`turbovec_shard_held_up_seconds` shows for how long, and the first write refused
+after five minutes puts a line in the node's log. There are two ways on:
 
 - **Complete them.** Read the texts with `GetDocuments`, embed them, and send the
   vectors with `AddVectors` and `first_row` set to `waits_for_vector`. Any client
