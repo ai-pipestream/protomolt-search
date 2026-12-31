@@ -287,3 +287,22 @@ pub(super) fn child_order(replay: &Replay) -> Vec<u64> {
     );
     order
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A log can hold an empty key for a row without one, which no segment stores.
+    #[test]
+    fn an_empty_key_in_the_log_is_no_key() {
+        let mut replay = Replay::default();
+        for (id, key) in [(1, ""), (2, "case")] {
+            replay.vectors.insert(id, vec![0.5]);
+            replay.stable_keys.insert(id, key.as_bytes().to_vec());
+        }
+        let rows = take_in_order(&mut replay, &[1, 2], 0).unwrap();
+        assert_eq!(rows.vectors.len(), 2);
+        let keyed = BTreeMap::from([(2, b"case".to_vec())]);
+        assert_eq!(rows.routing_keys, keyed);
+    }
+}
