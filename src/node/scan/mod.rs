@@ -220,7 +220,7 @@ pub(in crate::node) struct ScanJob {
 /// under heavy load freed slots pick up to [`MAX_COALESCE`] waiting
 /// queries and score them in one pass over the packed codes.
 async fn scan_scheduler(
-    state: Arc<std::sync::RwLock<ShardState>>,
+    state: Arc<SharedShard>,
     chunk_blocks: usize,
     knobs: Arc<crate::diagnostics::Knobs>,
     parallel: usize,

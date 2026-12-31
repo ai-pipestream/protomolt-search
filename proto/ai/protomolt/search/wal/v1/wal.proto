@@ -152,6 +152,8 @@ message LoggedWriteCall {
   uint64 vectors = 4;
   // In a rewritten log: the first call of this writer in the log before it. 0 elsewhere.
   uint64 since = 5;
+  // Documents of others are between those of the call, or behind them.
+  bool documents_are_apart = 6;
 }
 
 // The mapped-plan binding as logged (see WalRecord.bind).

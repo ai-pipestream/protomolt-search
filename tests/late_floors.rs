@@ -74,8 +74,7 @@ async fn node_and_relay() -> [String; 2] {
         .await
         .unwrap();
     let vectors = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
-    client
-        .add_vectors(tokio_stream::iter([vectors]))
+    pipestream_search::harness::add_vectors(&client, tokio_stream::iter([vectors]))
         .await
         .unwrap();
     let relay = RelayService::new(Arc::new(CoordinatorServiceImpl::new(vec![node.clone()])));

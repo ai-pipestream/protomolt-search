@@ -24,6 +24,8 @@ const MOST_WRITERS: usize = 1_024;
 pub(crate) struct CallRows {
     pub(crate) documents: u64,
     pub(crate) vectors: u64,
+    /// Documents of others are between these or behind them.
+    pub(crate) are_apart: bool,
 }
 
 /// What a log knows of a call that comes to be written.
@@ -64,6 +66,8 @@ pub(crate) struct WriteCalls {
     turn: u64,
     /// The writer and the first try of the call that the next rows are of.
     current: Option<(Vec<u8>, u64)>,
+    /// The one that the last document is of.
+    last_document: Option<(Vec<u8>, u64)>,
 }
 
 impl WriteCall {
@@ -82,7 +86,7 @@ impl WriteCalls {
         let call = writer.and_then(|it| it.calls.iter().find(|it| it.first_try == name.first()));
         match (writer, call) {
             (_, Some(call)) if call.number >= name.number => Known::Over,
-            (_, Some(call)) => Known::Stored(call.rows),
+            (_, Some(call)) => Known::Stored(self.rows_of(&name.writer, call)),
             (_, None) if name.first_try == 0 => Known::Stored(CallRows::default()),
             // The writer knew the end of a call that is in this log before it made the first
             // try, so the log would have that one if it had stored a row.
@@ -93,6 +97,15 @@ impl WriteCalls {
                 Known::Stored(CallRows::default())
             }
             _ => Known::Unknown,
+        }
+    }
+
+    fn rows_of(&self, writer: &[u8], call: &Call) -> CallRows {
+        let last = self.last_document.as_ref();
+        let is_last = last.is_some_and(|(id, first)| id == writer && *first == call.first_try);
+        CallRows {
+            are_apart: call.rows.documents > 0 && (call.rows.are_apart || !is_last),
+            ..call.rows
         }
     }
 
@@ -124,9 +137,13 @@ impl WriteCalls {
             rows: CallRows {
                 documents: note.documents,
                 vectors: note.vectors,
+                are_apart: note.documents_are_apart,
             },
         });
         self.current = Some((name.writer.clone(), name.first()));
+        if note.documents > 0 && !note.documents_are_apart {
+            self.last_document.clone_from(&self.current);
+        }
         if self.writers.len() > MOST_WRITERS {
             let oldest = self.writers.iter().min_by_key(|(_, writer)| writer.last);
             let oldest = oldest.map(|(id, _)| id.clone());
@@ -142,6 +159,9 @@ impl WriteCalls {
             wal_record::Op::AddVectors(add) => (0, rows_of(add)),
             _ => return,
         };
+        if documents > 0 {
+            self.last_document.clone_from(&self.current);
+        }
         let Some((writer, first_try)) = &self.current else {
             return;
         };
@@ -180,6 +200,7 @@ impl WriteCalls {
             documents: call.rows.documents,
             vectors: call.rows.vectors,
             since: writer.since,
+            documents_are_apart: self.rows_of(id, call).are_apart,
         };
         let mut notes = Vec::new();
         for (id, writer) in writers {
@@ -221,10 +242,22 @@ impl WalWriter {
                 }),
                 documents: rows.documents,
                 vectors: rows.vectors,
+                documents_are_apart: rows.are_apart,
                 ..LoggedWriteCall::default()
             }),
             None => self.calls.current.is_some().then(LoggedWriteCall::default),
         };
+    }
+
+    /// The next rows are of a call that nobody can repeat. Returns the one that they were to be
+    /// of, for [`Self::next_rows_are_of_the_call`].
+    pub(crate) fn next_rows_are_of_nobody(&mut self) -> Option<LoggedWriteCall> {
+        let nobody = self.calls.current.is_some().then(LoggedWriteCall::default);
+        std::mem::replace(&mut self.next_call, nobody)
+    }
+
+    pub(crate) fn next_rows_are_of_the_call(&mut self, call: Option<LoggedWriteCall>) {
+        self.next_call = call;
     }
 
     /// The next rows come from the log of another copy, which knows whose they are. From then

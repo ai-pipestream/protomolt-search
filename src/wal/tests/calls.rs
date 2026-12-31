@@ -24,7 +24,11 @@ fn again(number: u64, first: &WriteCall) -> WriteCall {
 }
 
 fn rows(documents: u64, vectors: u64) -> Known {
-    Known::Stored(CallRows { documents, vectors })
+    Known::Stored(CallRows {
+        documents,
+        vectors,
+        are_apart: false,
+    })
 }
 
 struct Log {

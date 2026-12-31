@@ -78,11 +78,13 @@ pub(crate) use self::publication::{
 #[cfg(feature = "net")]
 pub(crate) use self::rpc::StagedImage;
 pub(crate) use self::rpc::{check_kept, collapse_conflict};
+#[cfg(feature = "net")]
+pub(crate) use self::shard::Released;
 pub(crate) use self::shard::{
     f64_from_order_bits, f64_order_bits, i64_from_order_bits, i64_order_bits, parse_score_stages,
     physical_rows, read_shard, timestamp_to_epoch_micros, validate_geo_filter,
     validate_geo_filters, validate_range_facet_fields, write_shard, ParentMap, ScoreStageSpec,
-    ShardState,
+    ShardState, SharedShard,
 };
 pub(crate) use self::snapshot::Becomes;
 #[cfg(feature = "net")]
@@ -90,6 +92,7 @@ pub(crate) use self::storage::open_rows_told;
 pub(crate) use self::storage::{
     generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest, RowPart,
 };
+pub(crate) use self::storage::{Renumbered, WaitingRows};
 
 pub(in crate::node) use self::aggregate::{rankable_bits, resolve_rankable};
 #[cfg(test)]
@@ -138,7 +141,7 @@ pub(in crate::node) use self::snapshot::{end_interrupted_install, stream_file};
 pub(in crate::node) use self::storage::{
     check_wal_tables, durable_live_docs, export_staging_dir, internal_backend_config, open_wal,
     persist_live_docs, refuse_rows_without_manifest, sealed_rows, segments_old_dir, unsealed_rows,
-    wire_backend_config, wire_backend_descriptor, SealedRows,
+    wire_backend_config, wire_backend_descriptor, SealedRows, TailSeal,
 };
 pub(crate) use self::storage::{probe_path_exists, sealed_row_tip};
 

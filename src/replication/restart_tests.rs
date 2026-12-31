@@ -224,7 +224,9 @@ async fn a_chunk_that_comes_back_still_has_its_routing_key() {
             true => keyed_request(chunk, &key(0)).unwrap(),
             false => tonic::Request::new(tokio_stream::iter([chunk])),
         };
-        shard.client.add_documents(chunk).await.unwrap();
+        let added = shard.client.add_documents(chunk).await.unwrap();
+        let named = added.into_inner().first_row.unwrap();
+        shard.waiting.insert(0, named);
         assert_eq!(shard.restart().await, 1);
         shard.add_vector(0).await;
         for sealed in [false, true] {

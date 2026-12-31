@@ -68,8 +68,8 @@ fn segment_sources(
     if !is_file_to_export(&manifest)? {
         return Err(Status::failed_precondition(format!(
             "a snapshot holds the sealed rows, and this shard has none yet: {} rows are not \
-             sealed. Send the vector that a document waits for, or call Flush to seal the \
-             documents as they are",
+             sealed. Send the vector that a document waits for, or, on a \
+             shard that has held no vector, call Flush to seal the documents as they are",
             unsealed_rows(guard)
         )));
     }

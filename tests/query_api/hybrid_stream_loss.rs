@@ -287,7 +287,7 @@ async fn a_row_added_between_the_two_calls_is_in_both_legs_or_neither() {
                 node.add_documents(row).await.unwrap();
                 let model = pipestream_search::harness::TEST_MODEL;
                 let vector = AddVectorsRequest::vectors_only(vector, DIM as u32, model);
-                node.add_vectors(tokio_stream::iter([vector]))
+                pipestream_search::harness::add_vectors(&node, tokio_stream::iter([vector]))
                     .await
                     .unwrap();
             });

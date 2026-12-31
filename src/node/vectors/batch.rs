@@ -85,6 +85,7 @@ fn log_vectors(
                     dim: dim as u32,
                     source_spans: spans.get(i).cloned().into_iter().collect(),
                     embedding_model: String::new(),
+                    first_row: None,
                 }),
                 stable_routing_keys: stable_routing_key.clone().into_iter().collect(),
             }),
@@ -308,6 +309,7 @@ impl NodeServiceImpl {
         stable_routing_key: Option<Vec<u8>>,
     ) -> Result<(u64, u64), Status> {
         let outcome = self.commit_batch(guard, batch, stable_routing_key);
+        guard.note_waiting_rows();
         guard.count_unsealed(&self.config.write_memory);
         outcome
     }

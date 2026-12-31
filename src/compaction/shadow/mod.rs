@@ -94,6 +94,7 @@ fn append_compacted_row(
                     dim,
                     source_spans: row.span.into_iter().collect(),
                     embedding_model: String::new(),
+                    first_row: None,
                 }),
                 stable_routing_keys: keys,
             }))

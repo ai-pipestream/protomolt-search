@@ -36,14 +36,16 @@ async fn start_unsealed_shard(
     }
     drop(tx);
     client.add_documents(ReceiverStream::new(rx)).await.unwrap();
-    client
-        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+    pipestream_search::harness::add_vectors(
+        &client,
+        tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             corpus[start * DIM..(start + per_shard) * DIM].to_vec(),
             DIM as u32,
             TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     (addr, handle)
 }
 

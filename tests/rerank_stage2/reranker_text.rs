@@ -90,11 +90,14 @@ impl Fixture {
             link.add_documents(tokio_stream::iter(documents.collect::<Vec<_>>()))
                 .await
                 .unwrap_or_else(|e| panic!("shard {shard} documents: {e}"));
-            link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-                vectors[span.start * DIM..span.end * DIM].to_vec(),
-                DIM as u32,
-                TEST_MODEL,
-            )]))
+            pipestream_search::harness::add_vectors(
+                &link,
+                tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+                    vectors[span.start * DIM..span.end * DIM].to_vec(),
+                    DIM as u32,
+                    TEST_MODEL,
+                )]),
+            )
             .await
             .unwrap_or_else(|e| panic!("shard {shard} vectors: {e}"));
             nodes.push(node);

@@ -160,6 +160,7 @@ fn assert_gave_up(answer: Result<(), Status>) {
     assert_eq!(why.code(), Code::Unavailable, "{why}");
     // Each caller learns the cause, not only the one whose request came back.
     assert!(why.to_string().contains("said nothing"), "{why}");
+    assert!(crate::http2::was_never_taken(&why), "{why:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -378,8 +379,9 @@ async fn a_call_that_has_gone_out_is_not_sent_again() {
     assert_eq!(peer.arrived(), 1);
     peer.cut.notify_waiters();
     peer.answers.send_replace(true);
-    call.await.unwrap().unwrap_err();
+    let why = call.await.unwrap().unwrap_err();
     assert_eq!((peer.dials(), peer.arrived()), (1, 1));
+    assert!(!crate::http2::was_never_taken(&why), "{why:?}");
 }
 
 /// Whether the stream of a dial to `address` fails when its last call leaves, after the peer

@@ -100,8 +100,10 @@ async fn line_to(
     let mut far = TcpStream::connect(addr).await?;
     tokio::spawn(async move {
         tokio::select! {
-            _ = tokio::io::copy_bidirectional(&mut middle, &mut far) => return,
+            // The cut first: what the writer sends after it must not get through.
+            biased;
             _ = cut.wait_for(|cut| *cut) => {}
+            _ = tokio::io::copy_bidirectional(&mut middle, &mut far) => return,
         }
         std::future::pending::<()>().await;
     });
@@ -208,7 +210,15 @@ async fn a_writer_ends_no_call_that_it_waits_for() {
         let (cut, is_cut) = tokio::sync::watch::channel(false);
         let line = tower::service_fn(move |_: Uri| line_to(addr, is_cut.clone()));
         let held = NodeServiceClient::new(Channel::over(endpoint(), line));
-        let call = tokio::spawn(stream(held, method, true));
+        // The stranger's own call may have the shard when this one comes.
+        let call = tokio::spawn(async move {
+            loop {
+                let code = stream(held.clone(), method, true).await;
+                if code != Code::Aborted {
+                    return code;
+                }
+            }
+        });
         let mut stranger = NodeServiceClient::new(endpoint().connect_lazy());
         let is_held = async {
             let empty = || tokio_stream::iter([]);

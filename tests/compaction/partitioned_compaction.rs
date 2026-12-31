@@ -240,8 +240,8 @@ async fn append_without_num(client: &mut NodeServiceClient<Channel>, i: usize) -
         pipestream_search::replication::STABLE_KEYS_METADATA,
         stable_metadata(bare.key.as_bytes()),
     );
-    client.add_documents(request).await.unwrap();
-    add_vector(client, &bare).await;
+    let added = client.add_documents(request).await.unwrap().into_inner();
+    add_vector(client, &bare, added.first_row).await;
     bare
 }
 

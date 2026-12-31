@@ -132,10 +132,15 @@ pub async fn ingest_documents(addr: &str, rows: std::ops::Range<usize>) {
     assert_eq!(ingest(addr, docs).await.unwrap().added, expected);
 }
 
-/// Documents `0..DOCS`, then their vectors, flushed.
+/// The documents `rows`, then their vectors.
+pub async fn ingest_rows(addr: &str, rows: std::ops::Range<usize>) {
+    let added = rows.len();
+    ingest_documents(addr, rows).await;
+    add_vectors(addr, added).await;
+}
+
 async fn fill(addr: &str) {
-    ingest_documents(addr, 0..DOCS).await;
-    add_vectors(addr, DOCS).await;
+    ingest_rows(addr, 0..DOCS).await;
     flush(addr).await;
 }
 
@@ -147,8 +152,10 @@ pub async fn add_vectors(addr: &str, rows: usize) {
         DIM as u32,
         pipestream_search::harness::TEST_MODEL,
     );
-    let mut c = client(addr).await;
-    let added = c.add_vectors(tokio_stream::iter([batch])).await.unwrap();
+    let c = client(addr).await;
+    let added = pipestream_search::harness::add_vectors(&c, tokio_stream::iter([batch]))
+        .await
+        .unwrap();
     assert_eq!(added.into_inner().added as usize, rows);
 }
 

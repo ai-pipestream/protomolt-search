@@ -8,6 +8,7 @@ use super::hand_over::HandsOver;
 use crate::node::*;
 use crate::replication_wire::{FOLLOW_TURN_METADATA, REPLICA_WRITE_METADATA};
 use crate::wal::CallRows;
+use crate::write_outcome::nothing_stored;
 
 #[path = "fence_of_closed.rs"]
 mod of_closed;
@@ -509,7 +510,8 @@ impl NodeServiceImpl {
         &self,
         served: impl std::future::Future<Output = Result<T, Status>>,
     ) -> Result<T, Status> {
-        self.check_fence_for(self.stream_brings)?;
+        self.check_fence_for(self.stream_brings)
+            .map_err(nothing_stored)?;
         let answer = tokio::select! {
             biased;
             refused = self.end_of_stream() => Err(refused),

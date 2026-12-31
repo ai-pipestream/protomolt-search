@@ -14,6 +14,7 @@ use tonic::{Request, Status};
 use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::harness::{
     embedded_backend_request, fit_calibration, serve_node, test_embedding, unit_vectors,
+    StatesHealth,
 };
 use crate::node::{NodeConfig, NodeServiceImpl};
 use crate::pb::install_snapshot_from_request::Source;
@@ -25,6 +26,7 @@ use crate::pb::{
 use crate::replication::{encode_stable_keys, STABLE_KEYS_METADATA};
 
 use super::super::host::node_health;
+use super::super::leaving::Goes;
 use super::super::ports::listener_port;
 use super::super::{NodeAgent, NodeAgentConfig, PlacedShard, ServedShard, SplitState};
 use super::Split;
@@ -182,13 +184,17 @@ pub(in crate::node_agent) async fn add_documents_of(
     addr: &str,
     keys: &[String],
 ) -> Result<(), Status> {
+    let mut client = client_of(addr).await?;
+    // Every document that waits is one of the same writer.
+    let mut own = client.health_now().await.waits_for_vector;
     let documents = keys.iter().map(|key| AddDocumentsRequest {
         text: format!("document {key}"),
         analysis: Some(body_spec()),
+        open_from: own.take(),
         ..Default::default()
     });
     let request = keyed(documents.collect(), &bytes_of(keys));
-    client_of(addr).await?.add_documents(request).await?;
+    client.add_documents(request).await?;
     Ok(())
 }
 
@@ -203,7 +209,9 @@ pub(in crate::node_agent) async fn add_vectors_of(
         ..Default::default()
     });
     let request = keyed(vectors.collect(), &bytes_of(keys));
-    client_of(addr).await?.add_vectors(request).await?;
+    let mut client = client_of(addr).await?;
+    let request = crate::harness::beside(&client, request).await;
+    client.add_vectors(request).await?;
     Ok(())
 }
 
@@ -451,6 +459,26 @@ async fn a_replaced_child_closes_the_connections_it_accepted() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Something still works on a child of an earlier attempt. The next child gets the place
+/// after that has ended, or both would write there.
+#[tokio::test]
+async fn a_replaced_child_has_ended_its_work_before_the_new_one_takes_its_place() {
+    let dir = directory("replaced-work");
+    let agent = agent_with_a_lagging_record(&dir).await;
+    let held = agent.served(CHILDREN[0]).unwrap().node;
+    let place = agent.shard_dir(CHILDREN[0]).unwrap();
+    for _ in 0..2 {
+        let waits = tick(&agent).await.unwrap_err();
+        assert!(waits.contains("the split goes on after it"), "{waits}");
+        assert!(agent.is_leaving(CHILDREN[0]) && place.exists());
+    }
+    drop(held);
+    agent.end_leaving().unwrap();
+    assert_goes_on(&agent, "before the record").await;
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The agent stops for good at each point and another one takes over.
 #[tokio::test]
 async fn a_split_goes_on_after_a_restart_between_its_steps() {
@@ -459,7 +487,7 @@ async fn a_split_goes_on_after_a_restart_between_its_steps() {
         let agent = agent_with_a_lagging_record(&dir).await;
         for id in &CHILDREN[placed..] {
             let child = agent.shards().remove(*id).unwrap();
-            agent.remove_placed(child, id).await.unwrap();
+            assert!(agent.let_go(child, Goes::Dropped).await.unwrap());
         }
         let source = agent.served("s0").unwrap();
         end(agent).await;

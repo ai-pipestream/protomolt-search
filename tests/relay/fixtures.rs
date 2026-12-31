@@ -136,7 +136,7 @@ pub(crate) async fn add_faceted_documents(addr: &str, texts: &[String]) {
 }
 
 pub(crate) async fn add_vectors(addr: &str, vectors: Vec<f32>) {
-    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let (tx, rx) = mpsc::channel(1);
     tx.send(AddVectorsRequest::vectors_only(
         vectors, DIM as u32, TEST_MODEL,
@@ -144,7 +144,9 @@ pub(crate) async fn add_vectors(addr: &str, vectors: Vec<f32>) {
     .await
     .unwrap();
     drop(tx);
-    client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+        .await
+        .unwrap();
 }
 
 /// `year` and `pages` of global row `i`: an integer column and a double

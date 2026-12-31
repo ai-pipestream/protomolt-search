@@ -41,10 +41,8 @@ async fn add_vectors(addr: &str, texts: [&str; 2]) {
         embedding_model: crate::harness::TEST_MODEL.into(),
         ..Default::default()
     });
-    client
-        .add_vectors(keyed(vectors.into(), &keys))
-        .await
-        .unwrap();
+    let vectors = crate::harness::beside(&client, keyed(vectors.into(), &keys)).await;
+    client.add_vectors(vectors).await.unwrap();
 }
 
 /// The documents of `node`, up to the ids that the tests here give: those of

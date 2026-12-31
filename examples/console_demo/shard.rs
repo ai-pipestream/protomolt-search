@@ -80,6 +80,6 @@ pub(super) async fn start_shard(
     ))
     .await?;
     drop(vtx);
-    client.add_vectors(ReceiverStream::new(vrx)).await?;
+    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(vrx)).await?;
     Ok(addr)
 }

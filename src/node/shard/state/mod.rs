@@ -6,10 +6,14 @@ mod as_of;
 mod parents;
 mod reads;
 mod rows_history;
+mod shared;
 pub(in crate::node) use self::as_of::{AsOf, RowsRead};
 pub(crate) use self::parents::{KeptParents, ParentMap};
 pub(in crate::node) use self::reads::VectorRead;
 pub(crate) use self::rows_history::RowsHistory;
+#[cfg(feature = "net")]
+pub(crate) use self::shared::Released;
+pub(crate) use self::shared::SharedShard;
 
 pub(in crate::node) fn active_artifact_rows(guard: &ShardState) -> Vec<u64> {
     [
@@ -77,6 +81,9 @@ pub(crate) struct ShardState {
     /// What the rows outside every segment count for under the node's
     /// write memory.
     pub(crate) unsealed: UnsealedRows,
+    pub(crate) waiting: crate::node::WaitingRows,
+    /// How the last compaction numbered the rows that waited for their vectors.
+    pub(crate) renumbered: Option<crate::node::Renumbered>,
 }
 
 impl ShardState {

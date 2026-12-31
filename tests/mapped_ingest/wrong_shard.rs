@@ -7,7 +7,9 @@ use common::faulty_node::{serve_faulty, Faults};
 use common::older_node::serve_older;
 use pipestream_search::coordinator::{stable_routing_hash, TopologyRoute};
 use pipestream_search::node::NodeServiceImpl;
+use pipestream_search::pb::shard_write_outcome::Outcome;
 use pipestream_search::pb::{GetVectorBackendRequest, RoutedIngestMappedResponse};
+use pipestream_search::write_outcome::routed_write_failure;
 use tonic::{Code, Status};
 
 const SPLIT: u64 = u64::MAX / 2;
@@ -170,9 +172,13 @@ async fn a_node_that_takes_the_address_in_the_middle_of_a_write_stores_none_of_i
     faults.change_after("IngestMapped", 0, async move { swap.restart_as(impostor) });
     let refused = write(&coordinator, GENERATION).await.unwrap_err();
     assert!(faults.changed(), "the other node took the address");
-    assert_eq!(refused.code(), Code::Unavailable);
+    // The first shard has its part, so the same write must not come again.
+    assert_eq!(refused.code(), Code::FailedPrecondition);
     assert_names(&refused, 1, &second, "but this node is the shard");
-    assert_eq!(rows(&second).await, 0);
+    let told = routed_write_failure(&refused).unwrap().shards;
+    let told: Vec<_> = told.iter().map(|it| (it.outcome(), it.added)).collect();
+    assert_eq!(told, [(Outcome::Stored, 3), (Outcome::NothingStored, 0)]);
+    assert_eq!((rows(&first).await, rows(&second).await), (3, 0));
 }
 
 #[tokio::test]

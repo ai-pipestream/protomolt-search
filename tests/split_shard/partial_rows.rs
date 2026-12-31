@@ -19,7 +19,8 @@ async fn a_shard_with_both_kinds_of_partial_rows_splits() {
     ingest_keyed(&addr, second[0]).await.unwrap();
     client(&addr).await.flush(FlushRequest {}).await.unwrap();
     add_document_keyed(&addr, first[2]).await.unwrap();
-    client(&addr).await.flush(FlushRequest {}).await.unwrap();
+    // Earlier versions sealed documents alone for a client.
+    node.flush_index().unwrap();
 
     let fleet = fleet_of(&dir, vec![(node, addr)], &[(0, u64::MAX)], 3).await;
     fleet.agent.register().await.unwrap();
