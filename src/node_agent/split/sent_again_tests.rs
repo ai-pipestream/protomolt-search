@@ -11,6 +11,9 @@ use crate::pb::ingest_mapped_request::Payload;
 use crate::pb::wal::wal_record;
 use crate::pb::{CompactShardRequest, IngestMappedRequest, WriteCall};
 
+/// The two calls of a client that brings documents and vectors by themselves.
+mod in_two_calls;
+
 /// How many rows the stream has, and how many of them have come when it breaks.
 const ALL: u64 = 5;
 const BEFORE: u64 = 3;
