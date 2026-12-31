@@ -1,7 +1,6 @@
 //! A copy is taken only where the node states the embedding of the
 //! source's vectors.
 
-use super::closed::ClosedShard;
 use super::host::node_health;
 use super::NodeAgent;
 use crate::pb::{PlacementAction, ShardReplicaState};
@@ -9,9 +8,9 @@ use crate::pb::{PlacementAction, ShardReplicaState};
 impl NodeAgent {
     /// Refuse, before any image is fetched, a copy of a source whose vectors
     /// came from another embedding than this node states: the install would
-    /// refuse the image, and the next round would fetch it again. The copy
-    /// is closed here with the reason, so the plan names it and places the
-    /// copy elsewhere; it opens once the node starts with the source's
+    /// refuse the image, and the next round would fetch it again. The empty
+    /// copy stays placed and not ready, so the plan makes the copy elsewhere,
+    /// and the node takes its image once it starts with the source's
     /// embedding. A source without vectors, or one or a node that states
     /// none, is left to the check of the image itself, which is the one that
     /// counts.
@@ -43,9 +42,6 @@ impl NodeAgent {
             self.inner.config.node_id,
             crate::mapped_vector::describe(stated)
         );
-        if self.served(&action.shard_id).is_none() {
-            self.close_shard(&action.shard_id, ClosedShard::from(reason.clone()));
-        }
         Err(reason)
     }
 }

@@ -4,9 +4,8 @@ use crate::node_agent::split::retry_tests::{agent_config, directory, filled, DIM
 use crate::node_agent::NodeAgent;
 use crate::pb::{PlacementAction, ShardReplicaState};
 
-/// A node of another model than the source's vectors fetches no image: it
-/// closes the copy with both named, so the plan names why, and the next
-/// round fetches nothing either.
+/// A node of another model than the source's vectors fetches no image, in
+/// no round: its copy stays placed, empty and not ready.
 #[tokio::test]
 async fn a_node_of_another_model_fetches_no_image() {
     let dir = directory("copy-of-another-model");
@@ -37,9 +36,11 @@ async fn a_node_of_another_model_fetches_no_image() {
             "{refused}"
         );
         assert_eq!(agent.inner.stats.installs.load(Ordering::Relaxed), 0);
-        assert!(agent.served("s0").is_none());
-        let closed = agent.closed_shards();
-        assert_eq!(closed.get("s0").map(|it| &it.reason), Some(&refused));
+        let copy = agent.served("s0").expect("the empty copy is placed");
+        let request = tonic::Request::new(crate::pb::HealthRequest {});
+        let health = crate::pb::node_service_server::NodeService::health(&copy.node, request);
+        assert_eq!(health.await.unwrap().into_inner().num_vectors, 0);
+        assert!(agent.closed_shards().is_empty());
     }
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();

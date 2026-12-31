@@ -36,6 +36,13 @@ fn bound_vectors() -> (StoredBinding, usize) {
     (binding, plan.dim as usize)
 }
 
+/// The vector field the binding names.
+fn bound_field() -> String {
+    let stored = binding();
+    let bound = crate::mapped_vector::decode(&stored.vector_binding, &stored.plan_fingerprint);
+    bound.unwrap().expect("a vector binding").field
+}
+
 /// A binding without a vector field, for a shard that takes documents.
 fn body_binding() -> StoredBinding {
     StoredBinding {
@@ -364,6 +371,7 @@ fn a_snapshot_without_rows_starts_its_log_with_the_binding() {
     let export = open(&source).export_snapshot_blocking(&copy).unwrap();
     let manifest = RepositoryManifest::from_pb(&export.manifest.unwrap()).unwrap();
     let receiver = NodeConfig {
+        vector_field: bound_field(),
         vector_embedding: source.vector_embedding.clone(),
         ..shard_config("bind-snapshot-receiver", 0)
     };
