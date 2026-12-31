@@ -220,6 +220,7 @@ impl CoordinatorServiceImpl {
                 .entry_restarts
                 .saturating_add(s.entry_restarts);
             exec.evidence.widenings_skipped += s.widening.map_or(0, |it| it.skipped());
+            exec.evidence.widenings_at_once += s.widening.map_or(0, |it| it.at_once);
             exec.evidence.patience_stopped = exec
                 .evidence
                 .patience_stopped

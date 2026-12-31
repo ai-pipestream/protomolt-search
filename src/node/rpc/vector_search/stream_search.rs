@@ -8,10 +8,11 @@ use tokio_stream::StreamExt;
 
 use super::exact_scan::exact_row_span;
 use super::exact_stream::run_exact_fp32_stream_scan;
+use super::paused_walks::PausedWalks;
 use super::stream_scan::{
     run_stream_scan_blocking, stream_stride, StreamScanCtx, StreamScanResult, StreamScanned,
 };
-use super::stream_widen::{check_widen_offer, widen_together, BarSlot, PausedWalks};
+use super::stream_widen::{check_widen_offer, widen_together, BarSlot};
 use super::validate_scan_filters;
 
 #[cfg(test)]

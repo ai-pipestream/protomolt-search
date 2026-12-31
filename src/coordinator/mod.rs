@@ -230,7 +230,8 @@ pub use results::StreamFanoutResult;
 #[cfg(feature = "net")]
 use results::StreamHeapEntry;
 use results::{
-    beam_doublings, entry_restarts, summed_patience_stopped, widenings_skipped, widest_beam,
+    beam_doublings, entry_restarts, summed_patience_stopped, widenings_at_once, widenings_skipped,
+    widest_beam,
 };
 use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;

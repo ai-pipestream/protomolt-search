@@ -181,8 +181,20 @@ async fn a_race_winner_lost_after_its_wait_leaves_its_rows_and_no_copy_is_asked_
         fleet.heal();
         assert_eq!(fleet.calls(), before.map(|calls| calls + 1), "q{q}");
         assert_eq!(rows_of(&got), rows_of(&want), "q{q}");
-        assert_answered_by(&got, true, &format!("q{q}"));
         assert_eq!(got.widenings_skipped, 1, "q{q}");
+        // The search takes no partial answer and has none: the replica
+        // answered for shard 0, and its wider walk was not finished.
+        assert_eq!(got.status, QueryStatus::Warn as i32, "q{q}");
+        let named: Vec<_> = (got.issues.iter())
+            .map(|it| (it.reason(), it.shard))
+            .collect();
+        let want = [
+            (QueryIssueReason::ReplicaAnswered, Some(0)),
+            (QueryIssueReason::WideningSkipped, Some(0)),
+        ];
+        assert_eq!(named, want, "q{q}");
+        let coverage = got.coverage.unwrap();
+        assert_eq!((coverage.shards_complete, coverage.shards_missing), (2, 0));
     }
 }
 

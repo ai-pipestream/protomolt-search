@@ -2415,6 +2415,13 @@ message StreamWidenOffer {
   // the floor kept it from sending. At most `candidate_depth`. Zero when the
   // caller can tell the bar from the rows it was sent.
   uint32 best_scores = 2;
+  // The caller takes rows, and the summary after them, from a scan that has
+  // paused and was not told a bar yet. A shard whose paused walks have to
+  // end before the bar comes, because walks have paused on two newer sets
+  // of its segments since, then goes on with every one of them at once, on
+  // what it knows alone, and counts as `StreamWidening.at_once`. Without
+  // this its answer up to the pause stands (`skipped_wait_ended`).
+  bool rows_before_bar = 3;
 }
 
 // A shard's first beam is done and some of its walks have not settled. They
@@ -2447,7 +2454,9 @@ message StreamWidening {
   // answer up to the pause stands.
   uint32 skipped_failed = 4;
   // Shards that widened at once, on what they knew alone, because the node
-  // held as many paused walks as it may, or cannot keep this one.
+  // held as many paused walks as it may, or cannot keep this one, or could
+  // keep it no longer (`StreamWidenOffer.rows_before_bar`). Such a shard
+  // skipped nothing: it finds what a shard that decides alone finds.
   uint32 at_once = 5;
 }
 
@@ -3282,6 +3291,8 @@ message SearchResponse {
   uint32 beam_doublings = 21;
   // Shards that would have searched further for this query but could not be
   // told to: their first answer stands (docs/hnsw.md, "Widening together").
+  // The answer names each with a `QUERY_ISSUE_REASON_WIDENING_SKIPPED` issue
+  // and has status WARN.
   uint32 widenings_skipped = 22;
   // How often a graph walk set out again from the graph's entry, summed
   // over the shards (`ShardScanStats.entry_restarts`).
@@ -3289,6 +3300,14 @@ message SearchResponse {
   // Why `floor_prune_mode` is the mode it is; UNSPECIFIED when the request
   // did not prune.
   FloorPruneModeChoice floor_prune_mode_choice = 24;
+  // Shards that searched further for this query on what each knew alone,
+  // without waiting for the others: the node had no room to keep the walk,
+  // or could keep it no longer (`StreamWidening.at_once`). Such a shard
+  // skipped nothing and the answer carries no issue for it. Its rows can
+  // differ from those the same search has on an idle node, where the shards
+  // wait for each other: it went on with every walk, also with those the
+  // others' rows would have ended (docs/hnsw.md, "Widening together").
+  uint32 widenings_at_once = 25;
 }
 
 // Why a pruning search ran under its mode.
@@ -7676,6 +7695,8 @@ message DenseExecutionOutcome {
   uint32 widenings_skipped = 33;
   // As `SearchResponse.entry_restarts`. Withheld with `widest_beam`.
   uint32 entry_restarts = 34;
+  // As `SearchResponse.widenings_at_once`. Withheld with `widest_beam`.
+  uint32 widenings_at_once = 35;
   // The transport the dense selection ran over: STREAMING (shards emit
   // rows above a floor the coordinator shares) or UNARY (each shard
   // answers once).
