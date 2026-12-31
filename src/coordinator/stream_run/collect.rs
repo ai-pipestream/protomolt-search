@@ -72,7 +72,7 @@ impl StreamRun<'_> {
             // A shard that paused has given an answer, and it stands when
             // the shard cannot go on from there.
             Inbound::Failed(shard, error) if self.together.is_paused(shard) => {
-                self.fanout.mark_failed(shard, &error);
+                self.fanout.did_without(shard, &error);
                 self.stand(coordinator, shard)
             }
             Inbound::Closed(shard) if self.together.is_paused(shard) => {

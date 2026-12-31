@@ -45,7 +45,7 @@ pub(super) fn on_side(count: usize, side: f32, seed: u64) -> Vec<f32> {
     rows
 }
 
-fn far_query(q: u64) -> Vec<f32> {
+pub(super) fn far_query(q: u64) -> Vec<f32> {
     on_side(1, -1.0, 0x71DE_F000 + q)
 }
 
