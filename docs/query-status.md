@@ -308,6 +308,8 @@ that failed. Nothing of an earlier run is kept, so no answer mixes two copies.
   answer. When both copies failed or there is only one, a search that accepts a partial
   answer runs once more without the shard, and the answer names it as lost. A relay that
   says it has shards left is asked once more instead. It then goes on without the node it lost.
+  When that node answers the relay's first calls and fails only late ones, the relay loses
+  it again, and is then left out as a whole, with the shards it has left.
   Counts, facets and whatever else needs every shard end with the error, and so does a
   search whose last shard failed. Shards that die one after the other cost a run each. A search
   that shards end because they are overloaded does this for the last time in its third run.
