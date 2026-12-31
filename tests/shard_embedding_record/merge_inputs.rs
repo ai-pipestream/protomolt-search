@@ -30,6 +30,8 @@ async fn logs_of_two_models_are_not_merged() {
         None,
         analyze,
     );
-    let refused = refused.err().expect("logs of two models merged");
+    let Err(refused) = refused else {
+        panic!("logs of two models merged")
+    };
     assert!(refused.contains("configuration differs"), "{refused}");
 }
