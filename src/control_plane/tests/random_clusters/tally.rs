@@ -31,6 +31,9 @@ pub(super) struct Tally {
     pub(super) overtaken: u64,
     /// Rows that only one copy had when an image went over it: none may be.
     pub(super) replaced_only_here: u64,
+    /// Images that a node turned down: its copy led, or followed another node, and
+    /// has rows that the image lacks.
+    pub(super) kept_by_the_node: u64,
 }
 
 impl Tally {
@@ -50,6 +53,7 @@ impl Tally {
         self.led += one.led;
         self.overtaken += one.overtaken;
         self.replaced_only_here += one.replaced_only_here;
+        self.kept_by_the_node += one.kept_by_the_node;
     }
 
     /// Whether each way that a copy goes, or stays after all, came up.

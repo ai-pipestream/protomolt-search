@@ -312,7 +312,18 @@ impl Cluster {
         // A copy made again from an image follows another log.
         self.named += 1;
         let fresh = self.named;
-        if !self.writes_of(at, shard_id).goes_on_from(from, source.log) {
+        let here = self.writes_of(at, shard_id);
+        if !here.goes_on_from(from, source.log) {
+            // The node's last check (`node_agent::overwrite`): a copy that led, or
+            // followed another node, takes the image only if it lacks nothing of
+            // it. The plane here cannot see that, since every copy of a shard
+            // numbers one log, so the rows stand in for the logs.
+            let follows_the_source =
+                !here.leads && here.from.as_ref().is_some_and(|it| it.0 == *from);
+            if !follows_the_source && here.all.iter().any(|row| !source.all.contains(row)) {
+                self.tally.kept_by_the_node += 1;
+                return None;
+            }
             self.assert_no_image_replaces_the_only_copy(at, shard_id, &source);
         }
         let node = &mut self.nodes[at];

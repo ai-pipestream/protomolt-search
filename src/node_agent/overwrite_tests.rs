@@ -153,6 +153,10 @@ async fn a_copy_past_where_its_source_went_on_keeps_its_rows() {
         a.register().await.unwrap();
         a.lead_once().await.unwrap();
         let addr = a.shard_addr("s0").unwrap();
+        // The first record after the restart goes under a new identity.
+        add_rows(&addr, &["after the restart".into()])
+            .await
+            .unwrap();
         let before_the_restart = super::host::node_health(&addr, Default::default())
             .await
             .unwrap()
