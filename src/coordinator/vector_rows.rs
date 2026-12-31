@@ -185,20 +185,27 @@ impl CoordinatorServiceImpl {
                 "shard {shard} ({addr}) reports no leaf shards with its vector backend"
             )));
         }
-        self.keep_leaf_shards(addr, backend.leaf_shards, backend.issues.is_empty());
+        self.keep_leaf_shards(shard, backend.leaf_shards, backend.issues.is_empty());
         Ok(())
     }
 
-    /// Keep that the target at `addr` answers for `leaves` leaf shards. A relay
+    /// Keep that shard `shard` answers for `leaves` leaf shards, whichever of its
+    /// copies said so: the answer counts them by its primary. A relay
     /// whose answer is not `whole` counts as many below a node it lost as it last
     /// heard of, which may be too few, so that never lowers what is known: a later
     /// answer without the node would else look whole.
-    pub(crate) fn keep_leaf_shards(&self, addr: &str, leaves: u32, whole: bool) {
-        let known = match whole {
-            true => 0,
-            false => self.health.leaves(&[addr.to_string()])[0],
-        };
-        self.health.leaves_reported(addr, leaves.max(known));
+    pub(crate) fn keep_leaf_shards(&self, shard: usize, leaves: u32, whole: bool) {
+        let read = &self.node_addrs[shard];
+        let scope = self.request_scope.as_ref();
+        let primary = scope.map_or(read, |scope| scope.primary(shard));
+        let other = (primary != read).then_some(primary);
+        for addr in std::iter::once(read).chain(other) {
+            let known = match whole {
+                true => 0,
+                false => self.health.leaves(std::slice::from_ref(addr))[0],
+            };
+            self.health.leaves_reported(addr, leaves.max(known));
+        }
     }
 
     /// The request for shard `shard`'s vector backend: a relay reports it
@@ -266,7 +273,7 @@ impl CoordinatorServiceImpl {
             if backend.issues.iter().any(silent) {
                 self.first_read_told(shard, backend.coverage, backend.issues.clone())?;
             } else {
-                self.keep_leaf_shards(addr, backend.leaf_shards, false);
+                self.keep_leaf_shards(shard, backend.leaf_shards, false);
             }
         }
         Ok(())

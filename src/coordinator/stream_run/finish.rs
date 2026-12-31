@@ -30,7 +30,7 @@ impl StreamRun<'_> {
     ) -> Result<StreamRunResult, Status> {
         match self.resolve(coordinator).await {
             Ok(resolved) => Ok(self.answer(coordinator, resolved)),
-            Err(status) => Err(self.end(coordinator, status)),
+            Err(status) => Err(self.end(status)),
         }
     }
 
@@ -204,6 +204,7 @@ impl StreamCompletion {
                         rows: held.len() as u64,
                         held,
                         elapsed: *given,
+                        by_replica: self.by_replica[shard],
                     };
                     let lost =
                         coordinator.lose_shard_keeping(shard, QueryStage::Dense, error, keeping);

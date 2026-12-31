@@ -69,6 +69,7 @@ async fn read_version_hedged(
         Ok(Err(error)) => return replica_read(pair, read_version(replica, request), error).await,
         Err(_) => {}
     }
+    failed.both_awaited();
     let mut replica = Box::pin(read_version(replica, request));
     tokio::select! {
         result = &mut primary => match result {
@@ -399,9 +400,6 @@ impl CoordinatorServiceImpl {
         pinned.prefix_lookups = Arc::new(self.prefix_lookups.answered(read.prefixes));
         pinned.node_addrs = reads.iter().map(|(address, _)| address.clone()).collect();
         pinned.replica_addrs.clear();
-        if let Some(scope) = &self.request_scope {
-            scope.reads_copies(&pinned.node_addrs);
-        }
         pinned.query_read_versions =
             Some(Arc::new(reads.iter().map(|(_, claim)| *claim).collect()));
         (pinned, reads)

@@ -10,6 +10,11 @@ use crate::pb::{QueryCoverage, QueryIssue, QueryIssueReason, QueryStage, QuerySt
 use crate::query_status::is_shard_loss;
 
 impl ScopeState {
+    /// The first node the relay `shard` said it answered without.
+    pub(super) fn loss_below(&self, shard: usize) -> Option<&QueryIssue> {
+        self.relayed[shard].iter().find(|it| is_shard_loss(it))
+    }
+
     /// The addresses of the nodes the relay `shard` said it answered
     /// without. One whose rows the answer kept is not among them: those rows
     /// still need it.
@@ -186,8 +191,7 @@ impl CoordinatorServiceImpl {
         issues: Vec<QueryIssue>,
     ) -> Result<(), Status> {
         if let (Some(_), Some(coverage)) = (&self.request_scope, &coverage) {
-            let addr = &self.node_addrs[shard];
-            self.keep_leaf_shards(addr, coverage.shards_planned, issues.is_empty());
+            self.keep_leaf_shards(shard, coverage.shards_planned, issues.is_empty());
         }
         self.round_told(shard, coverage, issues)
     }
@@ -327,6 +331,18 @@ mod tests {
             request.first_read_told(0, Some(whole), Vec::new()).unwrap();
             assert_eq!(above.leaf_shards_below(), 2);
         }
+    }
+
+    /// Some of its rows may be of the node it loses now.
+    #[test]
+    fn a_relay_whose_rows_are_in_the_answer_reads_for_all_of_its_nodes() {
+        let request = above_a_relay(2).relaying(true, None);
+        assert!(request.may_read_partly(0));
+        request.children_answered(None);
+        assert!(!request.may_read_partly(0));
+        assert!(request.may_list_partly(0), "a listing begins again");
+        request.forget_dropped_run();
+        assert!(request.may_read_partly(0));
     }
 
     /// Without a pinned version the node is named to the calls that take a name

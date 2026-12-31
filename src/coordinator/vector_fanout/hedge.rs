@@ -53,6 +53,22 @@ pub(in crate::coordinator) enum Copies {
     Alone(Leg, crate::link::NodeLink, Option<Status>),
 }
 
+impl Copies {
+    /// The one that is asked first.
+    fn first(&self) -> Leg {
+        match self {
+            Self::Both(leg, ..) | Self::Alone(leg, ..) => *leg,
+        }
+    }
+}
+
+/// Why no copy of a shard answered.
+pub(in crate::coordinator) struct ShardFailed {
+    pub(in crate::coordinator) error: Status,
+    /// Whether the replica is the copy that failed. When both did, `error` is of both.
+    pub(in crate::coordinator) by_replica: bool,
+}
+
 /// How one copy's attempt ended.
 type LegDone = Result<SearchShardDone, Status>;
 
@@ -66,7 +82,8 @@ pub(in crate::coordinator) async fn run_shard_with_hedge(
     copies: Copies,
     ctx: ShardQueryCtx,
     hedge_delay: Option<Duration>,
-) -> Result<ShardAnswered, Status> {
+) -> Result<ShardAnswered, ShardFailed> {
+    let by_replica = copies.first() == Leg::Replica;
     let deadline = ctx.terms.deadline();
     let admitted = ctx.admission.is_some();
     let failed = FailedCopy::default();
@@ -95,11 +112,12 @@ pub(in crate::coordinator) async fn run_shard_with_hedge(
             }
         }
     };
-    if admitted {
+    let ended = match admitted {
         // An admitted stream bounds its own two waits.
-        return attempt.await;
-    }
-    until(deadline, shard, &failed, attempt).await
+        true => attempt.await,
+        false => until(deadline, shard, &failed, attempt).await,
+    };
+    ended.map_err(|error| ShardFailed { error, by_replica })
 }
 
 /// `attempt` at a shard's copies until the shard timeout, the one clock the
@@ -133,6 +151,7 @@ async fn hedged(
         _ = tokio::time::sleep(delay) => {}
     }
     ctx.hedges.fetch_add(1, AtomicOrdering::Relaxed);
+    failed.both_awaited();
     tokio::select! {
         ended = &mut first_run => {
             settle(shard, failed, (asked_first, ended), second_run).await

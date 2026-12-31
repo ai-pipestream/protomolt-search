@@ -92,7 +92,7 @@ async fn the_second_run_reads_the_other_copy_alone_in_what_is_left_of_the_time()
     for asks in [partial(), strict()] {
         let (answer, runs) = serve(&fleet(), asks, &[lose_first, whole]).await;
         let answer = answer.unwrap();
-        assert_eq!(answer.shards_short(), 0);
+        assert_eq!(answer.shards_complete(), 3);
         let told = [(Some(0), ReplicaFailover), (Some(0), StartedOver)];
         let mut found = reasons(&answer);
         found.sort_by_key(|(_, reason)| *reason as i32);
@@ -186,15 +186,13 @@ async fn of_two_partial_answers_the_caller_gets_the_one_that_lacks_less() {
     };
     let (answer, runs) = serve(&fleet(), partial(), &[lose_first, worse]).await;
     let answer = answer.unwrap();
-    assert_eq!((runs.len(), answer.shards_short()), (2, 1));
+    assert_eq!((runs.len(), answer.shards_complete()), (2, 2));
     let told = [(Some(0), ShardUnavailable), (Some(0), StartedOver)];
     assert_eq!(reasons(&answer), told, "the first run's, and the word");
 
-    // Lacking as much, the second's is as good, and the copy is known to answer.
-    let (answer, _) = serve(&fleet(), partial(), &[lose_first, lose_last]).await;
-    let answer = answer.unwrap();
-    assert_eq!(answer.shards_short(), 1);
-    assert!(reasons(&answer).contains(&(Some(2), ShardUnavailable)));
+    // An answer in hand is not given up for one that has no more shards.
+    let (answer, runs) = serve(&fleet(), partial(), &[lose_first, lose_last]).await;
+    assert_eq!((runs.len(), reasons(&answer.unwrap())), (2, told.to_vec()));
 }
 
 /// Whoever sees a part of the data learns that the search started over, and
@@ -226,7 +224,7 @@ async fn a_second_run_that_does_not_end_leaves_time_for_the_first_answer() {
     let asked = Instant::now();
     let (answer, runs) = serve(&fleet(), asks, &[lose_first]).await;
     assert!(asked.elapsed() < limit, "{:?}", asked.elapsed());
-    assert_eq!((runs.len(), answer.unwrap().shards_short()), (2, 1));
+    assert_eq!((runs.len(), answer.unwrap().shards_complete()), (2, 2));
 }
 
 #[tokio::test]
@@ -243,7 +241,7 @@ async fn a_shard_lost_without_another_copy_stays_out_of_the_second_run() {
     };
     let (answer, runs) = serve(&fleet(), partial(), &[both, second]).await;
     let answer = answer.unwrap();
-    assert_eq!((runs.len(), answer.shards_short()), (2, 1));
+    assert_eq!((runs.len(), answer.shards_complete()), (2, 2));
     let told = reasons(&answer);
     assert!(told.contains(&(Some(2), ShardTimeout)), "{told:?}");
     assert!(told.contains(&(Some(0), StartedOver)), "{told:?}");
@@ -254,9 +252,9 @@ async fn a_shard_lost_without_another_copy_stays_out_of_the_second_run() {
 #[tokio::test]
 async fn the_other_copy_is_the_one_the_run_did_not_read() {
     let on_replica: Run = |run| {
-        let copies = ["http://a2", "http://b", "http://c"].map(String::from);
-        run.entered()?.reads_copies(&copies);
-        lose_first(run)
+        let mut on_replica = run.clone();
+        on_replica.node_addrs[0] = "http://a2".into();
+        lose_first(&on_replica)
     };
     let (answer, runs) = serve(&fleet(), strict(), &[on_replica, whole]).await;
     assert_eq!(reasons(&answer.unwrap()), [(Some(0), StartedOver)]);
@@ -323,8 +321,8 @@ async fn one_shard_with_another_copy_is_enough_for_a_partial_answer() {
         let (answer, runs) = serve(&fleet(), asks, &[both, lose_last]).await;
         assert_eq!(runs.len(), count);
         assert_eq!(
-            answer.ok().map(|it| it.shards_short()),
-            (count == 2).then_some(1)
+            answer.ok().map(|it| it.shards_complete()),
+            (count == 2).then_some(2)
         );
     }
 }
@@ -372,4 +370,34 @@ async fn the_second_run_remembers_no_counts_of_the_copy_that_failed() {
     assert_eq!(known(&runs[1]), [None, four, four]);
     runs[1].stats_cache.note_version(0, version(9));
     assert_eq!(known(&service), [four; 3]);
+}
+
+/// The run asked the replica first, as one does that a pass before it had read there. Its
+/// failure is the replica's, so the primary is the copy that is left.
+#[tokio::test]
+async fn a_failure_of_the_replica_leaves_the_primary() {
+    let by_replica: Run = |run| {
+        let gone = Status::unavailable("gone");
+        let keeping = crate::coordinator::request_entry::KeptRows {
+            held: Vec::new(),
+            rows: 0,
+            elapsed: Duration::ZERO,
+            by_replica: true,
+        };
+        let goes_on = run.lose_shard_keeping(0, QueryStage::Dense, &gone, keeping);
+        goes_on.then_some(()).ok_or(gone)
+    };
+    let both: Run = |run| {
+        let gone = Status::unavailable("gone");
+        run.entered()?.copy_failed(0, "http://a", &gone);
+        run.entered()?.copy_failed(0, "http://a2", &gone);
+        lose(run, 0, gone)
+    };
+    for asks in [strict(), partial()] {
+        let (answer, runs) = serve(&fleet(), asks, &[by_replica, whole]).await;
+        assert!(answer.is_ok());
+        assert_eq!(runs[1].node_addrs[0], "http://a");
+        let (_, runs) = serve(&fleet(), asks, &[both, whole]).await;
+        assert_eq!(runs.len(), 1, "no copy is left");
+    }
 }

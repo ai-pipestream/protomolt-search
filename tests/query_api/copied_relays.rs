@@ -1,29 +1,88 @@
 //! A relay loses a child while another relay stands ready with copies of all its
 //! shards: the answer is whole.
 
-use super::behind_relays::{limited, Search, SEARCHES};
+use super::behind_relays::{each_by_its_own_clock, limited, Search, SEARCHES, TIMEOUT};
 use super::*;
 use common::in_process_node::serve_in_process;
 use pipestream_search::relay::RelayService;
 use tonic::Code;
 
-/// A relay with a second copy, over other copies of the same shards. A child that
-/// is lost before anything is scanned costs no row then: the copy has them all. A
-/// relay's scan is taken without the child, whether there is a copy or not.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_copy_of_a_relay_answers_for_a_child_that_a_first_read_lost() {
-    let mut cells = tokio::task::JoinSet::new();
-    for search in SEARCHES {
-        for stream in [false, true] {
-            cells.spawn(lost_after_each_call(search, stream));
-        }
-    }
-    cells.join_all().await;
+/// A relay with a second copy, over other copies of the same shards. A child that is
+/// lost costs no row then, whichever call it is lost to: the copy has them all.
+#[test]
+fn the_copy_of_a_relay_answers_for_a_child_that_the_first_one_lost() {
+    let searches = || SEARCHES.into_iter().chain([Search::Decomposed]);
+    let cells = [false, true].map(|stream| searches().map(move |search| (search, stream)));
+    let cells: Vec<_> = cells.into_iter().flatten().collect();
+    each_by_its_own_clock(&cells, |(search, stream)| {
+        lost_after_each_call(search, stream)
+    });
 }
 
-/// A coordinator over one relay whose replica is a relay over the other copy.
-fn over_copied_relays(fleet: &FaultyFleet, stream: bool) -> CoordinatorServiceImpl {
-    let links = [("one", &fleet.primary), ("other", &fleet.steady)].map(|(name, second)| {
+/// Both copies of a relay lack the child. The answer then lacks that child alone, and
+/// not all that is behind the relay.
+#[test]
+fn a_child_that_both_copies_of_a_relay_lack_costs_no_other_shard() {
+    each_by_its_own_clock(&SEARCHES, lost_by_both_copies);
+}
+
+async fn lost_by_both_copies(search: Search) {
+    let fleet = FaultyFleet::start().await;
+    for (stream, warm) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("{search:?}, stream {stream}, warm {warm}");
+        let over = over_copied_relays(&fleet, [&fleet.primary; 2], stream);
+        if warm {
+            search.ask(&over, &fleet.qvec, true).await.expect(&case);
+        }
+        fleet.faults.take_down(Code::Unavailable);
+        let answer = search.ask(&over, &fleet.qvec, true).await;
+        let refused = search.ask(&over, &fleet.qvec, false).await;
+        fleet.faults.heal();
+        let answer = answer.expect(&case);
+        let without_it = ((1, 1), search.rows_of(1));
+        assert_eq!((answer.shards, answer.rows.len()), without_it, "{case}");
+        let refused = refused.expect_err(&case);
+        assert_eq!(refused.code(), Code::Unavailable, "{case}");
+    }
+}
+
+/// A child is silent in both copies of a relay. The answer lacks that child alone, and
+/// comes without a third run that waits for it again.
+#[test]
+fn a_child_silent_in_both_copies_costs_less_than_three_timeouts() {
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    let cells = SEARCHES.map(|search| ways.map(|way| (search, way)));
+    each_by_its_own_clock(cells.as_flattened(), |(search, way)| {
+        silent_in_both_copies(search, way)
+    });
+}
+
+async fn silent_in_both_copies(search: Search, (stream, warm): (bool, bool)) {
+    let case = format!("{search:?}, stream {stream}, warm {warm}");
+    let fleet = FaultyFleet::start().await;
+    let over = over_copied_relays(&fleet, [&fleet.primary; 2], stream);
+    if warm {
+        search.ask(&over, &fleet.qvec, true).await.expect(&case);
+    }
+    fleet.faults.freeze();
+    let began = tokio::time::Instant::now();
+    let answer = search.ask(&over, &fleet.qvec, true).await;
+    let waited = began.elapsed();
+    fleet.faults.heal();
+    let answer = answer.expect(&case);
+    let without_it = ((1, 1), search.rows_of(1));
+    assert_eq!((answer.shards, answer.rows.len()), without_it, "{case}");
+    assert!(waited < TIMEOUT * 3, "{case}: {waited:?}");
+}
+
+/// A coordinator over one relay whose replica is a relay too. Below both is the first
+/// shard, and below each one of `second`.
+pub(super) fn over_copied_relays(
+    fleet: &FaultyFleet,
+    [one, other]: [&String; 2],
+    stream: bool,
+) -> CoordinatorServiceImpl {
+    let links = [("one", one), ("other", other)].map(|(name, second)| {
         let below = limited(fleet.coordinator_of(&[&fleet.shard_0, second]))
             .with_stream_search(stream)
             .with_bm25_stream(stream);
@@ -42,16 +101,13 @@ fn over_copied_relays(fleet: &FaultyFleet, stream: bool) -> CoordinatorServiceIm
 
 async fn lost_after_each_call(search: Search, stream: bool) {
     let fleet = FaultyFleet::start().await;
-    let scans = || ["StreamSearch", "SearchShard"].map(|rpc| fleet.faults.calls(rpc));
-    let mut told = 0;
     for warm in [false, true] {
         for calls in 0.. {
             let case = format!("{search:?}, stream {stream}, warm {warm}, after {calls} calls");
-            let over = over_copied_relays(&fleet, stream);
+            let over = over_copied_relays(&fleet, [&fleet.primary, &fleet.steady], stream);
             if warm {
                 search.ask(&over, &fleet.qvec, true).await.expect(&case);
             }
-            let before = scans();
             let faults = fleet.faults.clone();
             fleet
                 .faults
@@ -59,20 +115,12 @@ async fn lost_after_each_call(search: Search, stream: bool) {
             let answer = search.ask(&over, &fleet.qvec, true).await.expect(&case);
             let lost = fleet.faults.changed();
             fleet.faults.heal();
-            if scans() == before {
-                let whole = ((2, 0), search.rows_of(2));
-                assert_eq!((answer.shards, answer.rows.len()), whole, "{case}");
-                told += usize::from(lost);
-            }
+            let whole = ((2, 0), search.rows_of(2));
+            assert_eq!((answer.shards, answer.rows.len()), whole, "{case}");
             if !lost {
+                assert!(warm || calls > 0, "{case}: nothing was asked");
                 break;
             }
         }
     }
-    // `Search` reads at no version it pinned: its scan asks the first relay again.
-    let scanned_without = matches!(search, Search::Vector);
-    assert!(
-        told > 0 || scanned_without,
-        "{search:?}: nothing was lost before the scan"
-    );
 }

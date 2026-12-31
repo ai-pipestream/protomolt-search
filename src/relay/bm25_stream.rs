@@ -87,7 +87,7 @@ impl RelayService {
             }
             Err(status) => {
                 legs.stop().await;
-                return Err(status);
+                return Err(super::shards_left::after_a_scan(&args.relaying, status).await);
             }
         };
         drop(legs);

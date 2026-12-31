@@ -1,6 +1,9 @@
 //! One unary call to every shard a request still asks.
 
 use std::future::Future;
+use std::time::Duration;
+
+use tokio::task::JoinHandle;
 
 use super::*;
 use crate::pb::QueryStage;
@@ -10,6 +13,8 @@ use crate::query_status::{both_failed, may_degrade, shard_reason};
 /// call to it fails.
 pub(in crate::coordinator) struct ShardMark {
     shard: usize,
+    /// The copy that is asked.
+    address: String,
     /// The request goes on without the answer when the shard is away.
     dispensable: bool,
     scope: Option<Arc<super::request_scope::RequestScope>>,
@@ -24,8 +29,8 @@ impl ShardMark {
     pub(in crate::coordinator) fn noted<T>(&self, answer: Result<T, Status>) -> Result<T, Status> {
         if let (Err(error), Some(scope)) = (&answer, &self.scope) {
             match self.dispensable && may_degrade(shard_reason(error)) {
-                true => scope.did_without(self.shard, error),
-                false => scope.failed(self.shard, error),
+                true => scope.did_without(self.shard, &self.address, error),
+                false => scope.failed(self.shard, &self.address, error),
             }
         }
         if let (Err(error), Some((cache, claim))) = (&answer, &self.held) {
@@ -34,6 +39,24 @@ impl ShardMark {
             }
         }
         answer
+    }
+}
+
+/// The error of a shard that ends a fan-out, and what came of the others.
+pub(crate) struct Refused<T> {
+    pub(crate) error: Status,
+    pub(crate) answers: Vec<(usize, T)>,
+    /// The calls not looked at yet. Each ends by the deadline of the fan-out.
+    pub(crate) waiting: Vec<JoinHandle<(Duration, Result<T, Status>)>>,
+}
+
+impl<T> From<Status> for Refused<T> {
+    fn from(error: Status) -> Self {
+        Self {
+            error,
+            answers: Vec::new(),
+            waiting: Vec::new(),
+        }
     }
 }
 
@@ -56,8 +79,9 @@ pub(in crate::coordinator) async fn by_deadline<T>(
 #[derive(Default)]
 pub(in crate::coordinator) struct FailedCopy(std::sync::Mutex<Option<Failed>>);
 
-/// The copy that failed, with its error.
+/// The copy that failed, with its error, of the two that are asked.
 enum Failed {
+    Neither,
     Primary(Status),
     Replica(Status),
 }
@@ -73,6 +97,12 @@ impl FailedCopy {
         self.note(Failed::Replica(error.clone()));
     }
 
+    /// Both copies are asked and neither has said anything: when the clock runs out,
+    /// both have timed out.
+    pub(in crate::coordinator) fn both_awaited(&self) {
+        self.note(Failed::Neither);
+    }
+
     fn note(&self, failed: Failed) {
         *self.0.lock().expect("failed copy poisoned") = Some(failed);
     }
@@ -83,6 +113,7 @@ impl FailedCopy {
         let failed = self.0.lock().expect("failed copy poisoned").take();
         match failed {
             None => late,
+            Some(Failed::Neither) => both_failed(shard, &late, &late),
             Some(Failed::Primary(primary)) => both_failed(shard, &primary, &late),
             Some(Failed::Replica(replica)) => both_failed(shard, &late, &replica),
         }
@@ -178,6 +209,7 @@ impl CoordinatorServiceImpl {
         let held = claims.and_then(|claims| claims.get(shard));
         ShardMark {
             shard,
+            address: self.node_addrs[shard].clone(),
             dispensable: false,
             scope: self.request_scope.clone(),
             held: held.map(|claim| (Arc::clone(&self.stats_cache), *claim)),
@@ -209,6 +241,13 @@ impl CoordinatorServiceImpl {
         scope.map_or_else(Vec::new, |scope| scope.outcome().issues)
     }
 
+    /// The children whose failure ended a call that a relay's parent wanted a whole
+    /// answer to.
+    pub(crate) fn children_that_failed_a_whole_answer(&self) -> Vec<usize> {
+        let scope = self.request_scope.as_ref();
+        scope.map_or_else(Vec::new, |scope| scope.failed_a_whole_answer())
+    }
+
     /// Hold this request to the shards it still asks, from here on. A stage
     /// that reads from the shards once the answer's rows are merged calls
     /// this first: a shard that then fails cannot be left out of an answer
@@ -223,7 +262,7 @@ impl CoordinatorServiceImpl {
     /// the request was not asked whether it may go on without the shard.
     pub(in crate::coordinator) fn shard_failed(&self, shard: usize, error: &Status) {
         if let Some(scope) = &self.request_scope {
-            scope.failed(shard, error);
+            scope.failed(shard, &self.node_addrs[shard], error);
         }
     }
 
@@ -233,6 +272,11 @@ impl CoordinatorServiceImpl {
         if let Some(scope) = &self.request_scope {
             scope.forget_dropped_run();
         }
+    }
+
+    /// Until when an answer is awaited that only tells how a shard is.
+    pub(crate) fn version_check_deadline(&self) -> tokio::time::Instant {
+        tokio::time::Instant::now() + self.limits.version_check_timeout
     }
 
     /// Make one call to each of `shards` the request still asks and return
@@ -251,12 +295,12 @@ impl CoordinatorServiceImpl {
         T: Send + 'static,
         Fut: Future<Output = Result<Response<T>, Status>> + Send + 'static,
     {
-        self.ask_shards_naming(stage, what, shards, call, |_, error| error)
-            .await
+        let answers = self.ask_shards_naming(stage, what, shards, call, |_, error| error);
+        answers.await.map_err(|refused| refused.error)
     }
 
     /// As [`Self::ask_shards`], with each shard's error as `named` gives it: a
-    /// relay's parent has to be told which child failed.
+    /// relay's parent has to be told which child failed, and what the relay has left.
     pub(crate) async fn ask_shards_naming<T, Fut>(
         &self,
         stage: QueryStage,
@@ -264,7 +308,7 @@ impl CoordinatorServiceImpl {
         shards: impl IntoIterator<Item = usize>,
         call: impl Fn(usize, crate::link::NodeLink) -> Fut,
         named: impl Fn(usize, Status) -> Status,
-    ) -> Result<Vec<(usize, T)>, Status>
+    ) -> Result<Vec<(usize, T)>, Refused<T>>
     where
         T: Send + 'static,
         Fut: Future<Output = Result<Response<T>, Status>> + Send + 'static,
@@ -285,14 +329,21 @@ impl CoordinatorServiceImpl {
             tasks.push((shard, task));
         }
         let mut answers = Vec::with_capacity(tasks.len());
-        for (shard, task) in tasks {
+        let mut tasks = tasks.into_iter();
+        while let Some((shard, task)) = tasks.next() {
             let (elapsed, answer) = task
                 .await
                 .map_err(|error| Status::internal(format!("{what} task failed: {error}")))?;
             match answer.map_err(|error| named(shard, error)) {
                 Ok(answer) => answers.push((shard, answer)),
                 Err(error) if self.lose_shard(shard, stage, &error, elapsed) => {}
-                Err(error) => return Err(error),
+                Err(error) => {
+                    return Err(Refused {
+                        error,
+                        answers,
+                        waiting: tasks.map(|(_, task)| task).collect(),
+                    })
+                }
             }
         }
         Ok(answers)

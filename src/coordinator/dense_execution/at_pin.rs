@@ -46,8 +46,7 @@ impl CoordinatorServiceImpl {
         for read in &backends {
             if let Ok((at, _)) = &read.backend {
                 // True of the target whichever version it answered at.
-                let addr = &self.node_addrs[read.shard];
-                self.keep_leaf_shards(addr, at.leaf_shards, at.issues.is_empty());
+                self.keep_leaf_shards(read.shard, at.leaf_shards, at.issues.is_empty());
             }
         }
         let backends = BackendsAtPin(backends);
