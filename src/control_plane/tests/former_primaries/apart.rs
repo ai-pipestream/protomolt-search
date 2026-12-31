@@ -187,3 +187,44 @@ fn a_copy_at_the_start_of_a_log_is_empty_only_without_rows() {
         assert_eq!(names_c, rows > 0, "{rows} rows: {:?}", plan.refused_actions);
     }
 }
+
+/// `b` took over from `a` at record 100, and `a` had written one more that no copy had.
+/// `c` follows `b` and has every row of it. Then `b` is lost and `a` is back. The plane
+/// waits: it cannot tell a takeover from an image among the logs that `b` took in, so
+/// record 101 of `a` can be one that `b` had. Without `a`, `c` takes over.
+#[test]
+fn a_copy_past_where_the_lost_primary_took_its_log_in_holds_the_takeover_back() {
+    for is_back in [true, false] {
+        let plane = DurableControlPlane::in_memory(policy());
+        let [a, b, c] = ["a", "b", "c"].map(|id| join(&plane, id, 0));
+        report_replica(&plane, &a, copy_of(Primary, 100, Some("log-a")), 1);
+        report_replica(&plane, &b, copy_of(Replica, 100, Some("log-a")), 1);
+        report_replica(&plane, &c, copy_of(Replica, 90, Some("log-a")), 1);
+        for node in [&b, &c] {
+            renew(&plane, node, 9_000);
+        }
+        let plan = plane.reconcile(false, BACK).unwrap().0;
+        assert_eq!(primary(&plan).0, "b");
+        let led_by_b = |role| took_in_log_a(copy_of(role, 120, Some("log-b")));
+        report_replica(&plane, &b, led_by_b(Primary), BACK);
+        let copy = action(&plane.reconcile(false, BACK).unwrap().0, CopyReplica);
+        assert_eq!(copy.target_node_id, "c");
+        complete(&plane, &c, copy.action_id, vec![led_by_b(Replica)], BACK).unwrap();
+        if is_back {
+            let a = join(&plane, "a", LATER - 5_000);
+            report_replica(
+                &plane,
+                &a,
+                copy_of(Replica, 101, Some("log-a")),
+                LATER - 5_000,
+            );
+        }
+        renew(&plane, &c, LATER - 5_000);
+        let plan = plane.reconcile(false, LATER).unwrap().0;
+        let leads = if is_back { "b" } else { "c" };
+        assert_eq!(primary(&plan).0, leads, "{:?}", plan.refused_actions);
+        let mut refused = plan.refused_actions.iter();
+        let waits_for_a = refused.any(|it| it.reason.contains("node \"a\""));
+        assert_eq!(waits_for_a, is_back, "{:?}", plan.refused_actions);
+    }
+}

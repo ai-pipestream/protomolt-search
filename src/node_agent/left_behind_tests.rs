@@ -56,7 +56,8 @@ async fn a_copy_gets_the_rows_written_after_a_backup_was_put_back() {
     drop(backup);
     rounds(&[&it.a, &it.c], 2).await;
     let generation = it.record_of("a").await.generation;
-    it.a.shards().remove("s0").unwrap().stop().await;
+    let shard = it.a.shards().remove("s0").unwrap();
+    shard.stop().await;
     let restored = it.starts_again("backup").await;
     std::mem::replace(&mut it.a, restored).stop();
     rounds(&[&it.a], 1).await;

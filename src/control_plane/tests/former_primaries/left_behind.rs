@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// What another log says of the one before.
+type Change = fn(&mut LogPosition);
+
 /// `a` leads and `b` follows it in `log-a`, at clock 100 of generation 1.
 fn a_and_b(plane: &DurableControlPlane) -> [NodeLease; 2] {
     let [a, b] = ["a", "b"].map(|id| join(plane, id, 0));
@@ -42,10 +45,10 @@ fn a_copy_in_another_log_than_its_primary_gets_an_image() {
             end_clock: 100,
         }];
     };
-    let ways: [(&str, &dyn Fn(&mut LogPosition)); 3] = [
-        ("took it in", &took_in),
-        ("compacted", &compacted),
-        ("names nothing of it", &|_| ()),
+    let ways: [(&str, Change); 3] = [
+        ("took it in", took_in),
+        ("compacted", compacted),
+        ("names nothing of it", |_| ()),
     ];
     for (way, change) in ways {
         let plane = DurableControlPlane::in_memory(policy());
