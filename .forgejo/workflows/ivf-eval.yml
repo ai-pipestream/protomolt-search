@@ -2,7 +2,7 @@ name: ivf-eval
 
 # The experimental IVF provider is its own workspace with its own lockfile,
 # so testing it is a second full build of the engine. It runs on request,
-# not on every push.
+# not on every push. rust-ci only checks that it compiles.
 on:
   workflow_dispatch:
 
