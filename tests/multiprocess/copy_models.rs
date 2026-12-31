@@ -10,8 +10,18 @@ use prost::Message;
 const MODEL: &str = "multiprocess-unit-vectors";
 const ROWS: usize = 8;
 
-/// The plane and node a, which leads s0 with `ROWS` rows and their vectors,
-/// mapped under field "vector" if `bind`.
+/// What node a's rows of s0 hold.
+#[derive(Clone, Copy, PartialEq)]
+enum Rows {
+    /// Documents and their vectors.
+    WithVectors,
+    /// Documents and their vectors, mapped under field "vector".
+    Bound,
+    /// Documents only, in a shard with vector settings.
+    WordsOnly,
+}
+
+/// The plane and node a, which leads s0 with `ROWS` rows of `rows`.
 struct Led {
     dir: PathBuf,
     ports: [u16; 4],
@@ -20,7 +30,7 @@ struct Led {
     _procs: [Proc; 2],
 }
 
-async fn a_leads_with_vectors(tag: &str, bind: bool) -> Led {
+async fn a_leads(tag: &str, rows: Rows) -> Led {
     let dir = test_dir(tag);
     let held = [(); 4].map(|_| held_port::hold());
     let ports = held.each_ref().map(|held| held.addr.port());
@@ -53,13 +63,16 @@ async fn a_leads_with_vectors(tag: &str, bind: bool) -> Led {
         assert!(Instant::now() < deadline, "a never took writes: {status:?}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    if bind {
+    if rows == Rows::Bound {
         client.apply_wal_binding(binding()).await.unwrap();
     }
     let first_row = documents_when_open(&mut client).await;
-    let vectors = AddVectorsRequest::vectors_only(unit_vectors(ROWS, DIM, 7), DIM as u32, MODEL);
-    let request = tokio_stream::iter([vectors.beside(first_row)]);
-    client.add_vectors(request).await.unwrap();
+    if rows != Rows::WordsOnly {
+        let vectors =
+            AddVectorsRequest::vectors_only(unit_vectors(ROWS, DIM, 7), DIM as u32, MODEL);
+        let request = tokio_stream::iter([vectors.beside(first_row)]);
+        client.add_vectors(request).await.unwrap();
+    }
     client.flush(FlushRequest {}).await.unwrap();
     Led {
         dir,
@@ -153,7 +166,7 @@ async fn takes_its_copy(led: &mut Led) {
 /// shard; started again with the binding's field, it takes the copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_of_another_vector_field_serves_no_copy_of_a_mapped_shard() {
-    let mut led = a_leads_with_vectors("copy-of-another-field", true).await;
+    let mut led = a_leads("copy-of-another-field", Rows::Bound).await;
     let wrong = Proc::spawn(&b_with(&led, "--vector-field", "other"));
     never_ready(&mut led, 6, "b serves a copy under another field").await;
     wrong.terminate();
@@ -166,13 +179,23 @@ async fn a_node_of_another_vector_field_serves_no_copy_of_a_mapped_shard() {
 /// and takes it once it is started again with the shard's model.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_started_again_with_the_right_model_takes_its_copy() {
-    let mut led = a_leads_with_vectors("copy-after-right-model", false).await;
+    let mut led = a_leads("copy-after-right-model", Rows::WithVectors).await;
     let wrong = Proc::spawn(&b_with(&led, "--vector-embedding-model", "model-b"));
     never_ready(&mut led, 4, "b serves a copy under another model").await;
     let closed = b_copy(&mut led).await.map(|it| it.1).unwrap_or_default();
     assert!(closed.is_empty(), "b's copy is closed: {closed}");
     wrong.terminate();
     let _b = Proc::spawn(&member_b(&led.dir, led.ports));
+    takes_its_copy(&mut led).await;
+    let _ = std::fs::remove_dir_all(&led.dir);
+}
+
+/// A node of another model takes a copy of a shard with vector settings and
+/// words only: no vector of it came from any model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_of_another_model_takes_a_copy_of_words_only() {
+    let mut led = a_leads("copy-of-words-only", Rows::WordsOnly).await;
+    let _b = Proc::spawn(&b_with(&led, "--vector-embedding-model", "model-b"));
     takes_its_copy(&mut led).await;
     let _ = std::fs::remove_dir_all(&led.dir);
 }

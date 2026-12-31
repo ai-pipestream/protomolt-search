@@ -108,7 +108,7 @@ impl ShardState {
 
     /// Whether no row of the shard has a vector. `vector_rows` counts the
     /// rows of a sealed segment that holds documents only.
-    pub(in crate::node) fn holds_no_vectors(&self) -> bool {
+    pub(crate) fn holds_no_vectors(&self) -> bool {
         match &self.index {
             Some(index) => !index.holds_a_vector(),
             None => self

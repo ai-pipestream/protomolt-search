@@ -164,6 +164,7 @@ impl NodeServiceImpl {
             live_revision: guard.live_docs.revision(),
             log_trouble: wal.and_then(WalWriter::cannot_log).map(Into::into),
             bound_vector_field,
+            holds_vectors: !guard.holds_no_vectors(),
             wal_generation: wal.map_or(0, |wal| wal.generation()),
             wal_high_watermark: wal.map_or(0, |wal| wal.high_watermark()),
             wal_clocked: wal.is_some(),

@@ -12,9 +12,9 @@ impl NodeAgent {
     /// than it states. The install would refuse the image, and the next round
     /// would fetch it again. The empty copy stays placed and not ready, so the
     /// plan makes the copy elsewhere, and the node takes its image once it
-    /// starts with the source's settings. A source that states none of these,
-    /// or a node that states no embedding, is left to the check of the image
-    /// itself, which is the one that counts.
+    /// starts with the source's settings. A source without a binding or a
+    /// vector, or a node that states no embedding, is left to the check of the
+    /// image itself, which is the one that counts.
     pub(super) async fn refuse_unservable_source(
         &self,
         action: &PlacementAction,
@@ -53,7 +53,7 @@ impl NodeAgent {
         let held = live
             .vector_embedding
             .as_ref()
-            .filter(|_| live.num_vectors > 0)?;
+            .filter(|_| live.holds_vectors)?;
         (held != stated).then(|| {
             format!(
                 "holds vectors of {}, but this node states {} (--vector-embedding-*)",

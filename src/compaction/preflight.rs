@@ -174,11 +174,8 @@ fn compacted_embedding(
     if let Some(held) = &shard.snapshot().manifest().embedding {
         return Ok(Some(held.clone()));
     }
-    let vectors = guard
-        .index
-        .as_ref()
-        .map_or(0, crate::vector::VectorIndex::len);
-    if vectors == 0 {
+    // A sealed segment of documents only counts rows without a vector.
+    if guard.holds_no_vectors() {
         return Ok(None);
     }
     let stated = guard.stated_embedding()?.ok_or_else(|| {

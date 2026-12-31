@@ -310,6 +310,46 @@ async fn a_shard_with_vector_settings_and_words_only_opens_under_any_model() {
     }
 }
 
+/// A compaction of a shard with vector settings and words only records no
+/// model, under a stated model or none, and the shard opens under any.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_compacted_shard_with_words_only_records_no_model() {
+    let dir = tempdir("compacted-words-only");
+    for (name, stated) in [("stated", Some("model-a")), ("none", None)] {
+        let path = shard(&dir, name);
+        let (addr, server) = harness::start_empty_node(config(&path, stated)).await;
+        let mut c = client(&addr).await;
+        configure(&mut c).await;
+        for rows in [0..3, 3..5] {
+            add_documents(&mut c, rows).await;
+            c.flush(FlushRequest {}).await.unwrap();
+        }
+        let work = dir.join(format!("work-{name}"));
+        std::fs::create_dir_all(&work).unwrap();
+        let compact = CompactShardRequest {
+            work_dir: work.display().to_string(),
+            ..Default::default()
+        };
+        c.compact_shard(compact).await.unwrap();
+        stop(server).await;
+        let catalog = SegmentCatalog::open(segments_root(&path)).unwrap();
+        assert!(
+            catalog.snapshot().manifest().embedding.is_none(),
+            "{stated:?}"
+        );
+        drop(catalog);
+        for model in [Some("model-b"), None] {
+            let (addr, server) = harness::start_opened_node(config(&path, model)).await;
+            assert_eq!(
+                counts(&mut client(&addr).await).await.0,
+                5,
+                "{stated:?} {model:?}"
+            );
+            stop(server).await;
+        }
+    }
+}
+
 /// Take the record out of a shard's catalog, as a shard sealed before
 /// shards recorded the model has none.
 fn without_record(path: &Path) {
