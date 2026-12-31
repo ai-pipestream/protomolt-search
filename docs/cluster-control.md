@@ -754,7 +754,11 @@ lack nothing, and so does a follower whose log the source's log no longer names:
 source keeps its latest 32 identities before restarts and 128 other logs, and one
 restored from an image older than the copy's log never named it. Such a copy keeps
 its files and is reported as no ready copy until an image goes in, so nothing counts
-on it. This holds for a drain
+on it. A known limit: a takeover takes in the log that the new primary read, not the
+logs that the old primary took in, so a third copy that fell behind before two
+takeovers in a row stands in a log that the second new primary does not name, and is
+turned down though it lacks nothing; `give-up-copy` is the way out until the takeover
+carries those names too. This holds for a drain
 too: with no other node free, the node stays undrained, and `refused_actions` and
 the plane's log name the copy with the command that lets it go,
 `pipestream-search give-up-copy --data-dir=DIR --collection=NAME --shard=ID`, to run
