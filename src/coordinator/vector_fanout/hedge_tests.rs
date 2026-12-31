@@ -1,6 +1,7 @@
 //! How a shard is decided from its two copies.
 
 use super::*;
+use crate::query_status::is_of_both_copies;
 
 #[test]
 fn a_pair_of_failures_degrades_only_when_both_may() {
@@ -148,6 +149,15 @@ async fn a_copy_still_silent_at_the_shard_timeout_does_not_replace_the_other_cop
     let error = until(by_the_shard_timeout(), 4, &failed, nothing).await;
     let error = error.err().expect("the shard timeout ends the wait");
     assert_eq!(error.message(), shard_timed_out(4).message());
+
+    // When both were asked, both have.
+    let failed = FailedCopy::default();
+    failed.both_awaited();
+    let nothing = std::future::pending::<Result<ShardAnswered, Status>>();
+    let error = until(by_the_shard_timeout(), 4, &failed, nothing).await;
+    let error = error.err().expect("the shard timeout ends the wait");
+    assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+    assert!(is_of_both_copies(&error), "{error}");
 }
 
 #[test]

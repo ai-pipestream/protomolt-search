@@ -120,9 +120,10 @@ impl CoordinatorServiceImpl {
         Ok(Some((others, second)))
     }
 
-    /// The answer of a search that ran twice: the second run's, unless it
-    /// failed or has fewer shards than the first. What each lacks says less: a
-    /// relay that was never heard from counts as one shard there.
+    /// The answer of a search that ran twice: the first run's, unless the second
+    /// has more shards. An answer in hand is not given up for one as short. What
+    /// each lacks says less: a relay that was never heard from counts as one shard
+    /// there.
     fn better_of<T: StatesOutcome>(
         &self,
         first: Result<T, Status>,
@@ -132,7 +133,7 @@ impl CoordinatorServiceImpl {
         match (first, second) {
             (Err(first), Err(second)) => Err(both_runs_failed(first, &second)),
             (Ok(mut first), second) => match second {
-                Ok(second) if second.shards_complete() >= first.shards_complete() => Ok(second),
+                Ok(second) if second.shards_complete() > first.shards_complete() => Ok(second),
                 _ => {
                     let mut told: Vec<_> = others.iter().map(OtherCopy::issue).collect();
                     if self.document_visibility.is_some() || self.field_permissions.is_some() {

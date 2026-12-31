@@ -367,6 +367,7 @@ impl CoordinatorServiceImpl {
             held: Vec::new(),
             rows: 0,
             elapsed,
+            by_replica: false,
         };
         self.lose_shard_keeping(shard, stage, error, keeping)
     }
@@ -383,10 +384,12 @@ impl CoordinatorServiceImpl {
         let Some(scope) = &self.request_scope else {
             return false;
         };
+        let asked = self.copy_address(shard, keeping.by_replica);
         if !scope.may_lose(error) {
-            scope.failed(shard, &self.node_addrs[shard], error);
+            scope.failed(shard, asked, error);
             return false;
         }
+        scope.copy_failed(shard, asked, error);
         scope.lose(ShardLoss {
             shard,
             stage,
@@ -420,20 +423,22 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// Where `shard` is asked, or its replica when the request reads both.
+    fn copy_address(&self, shard: usize, by_replica: bool) -> &str {
+        let replica = self.replica_addrs.get(shard).and_then(Option::as_deref);
+        let replica = replica.filter(|_| by_replica);
+        replica.unwrap_or(&self.node_addrs[shard])
+    }
+
     /// Report a shard that answered a stage, as `ShardAnswer` takes it.
     pub(crate) fn shard_answered(&self, report: ShardReport) {
         let Some(scope) = &self.request_scope else {
             return;
         };
-        let replica = self
-            .replica_addrs
-            .get(report.shard)
-            .and_then(Option::as_deref)
-            .filter(|_| report.by_replica);
         scope.answered(ShardAnswer {
             shard: report.shard,
             stage: report.stage,
-            target: replica.unwrap_or(&self.node_addrs[report.shard]),
+            target: self.copy_address(report.shard, report.by_replica),
             rows: report.rows,
             elapsed: report.elapsed,
         });
@@ -504,6 +509,8 @@ pub(crate) struct KeptRows {
     pub(crate) rows: u64,
     /// How long the shard had been given.
     pub(crate) elapsed: Duration,
+    /// Whether the copy that failed last is the shard's replica.
+    pub(crate) by_replica: bool,
 }
 
 /// One shard's answer to one stage, as a fan-out reports it.

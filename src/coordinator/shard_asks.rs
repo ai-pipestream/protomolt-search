@@ -83,8 +83,9 @@ pub(in crate::coordinator) struct FailedCopy {
     until: Option<tokio::time::Instant>,
 }
 
-/// The copy that failed, with its error.
+/// The copy that failed, with its error, of the two that are asked.
 enum Failed {
+    Neither,
     Primary(Status),
     Replica(Status),
 }
@@ -117,6 +118,12 @@ impl FailedCopy {
         self.note(Failed::Replica(error.clone()));
     }
 
+    /// Both copies are asked and neither has said anything: when the clock runs out,
+    /// both have timed out.
+    pub(in crate::coordinator) fn both_awaited(&self) {
+        self.note(Failed::Neither);
+    }
+
     fn note(&self, failed: Failed) {
         *self.failed.lock().expect("failed copy poisoned") = Some(failed);
     }
@@ -124,9 +131,10 @@ impl FailedCopy {
     /// What one copy failed with while the other is awaited.
     pub(in crate::coordinator) fn error(&self) -> Option<Status> {
         let failed = self.failed.lock().expect("failed copy poisoned");
-        failed.as_ref().map(|failed| match failed {
-            Failed::Primary(error) | Failed::Replica(error) => error.clone(),
-        })
+        match failed.as_ref()? {
+            Failed::Neither => None,
+            Failed::Primary(error) | Failed::Replica(error) => Some(error.clone()),
+        }
     }
 
     /// The shard's error once its clock has run out: `late`, the timeout of
@@ -135,6 +143,7 @@ impl FailedCopy {
         let failed = self.failed.lock().expect("failed copy poisoned").take();
         match failed {
             None => late,
+            Some(Failed::Neither) => both_failed(shard, &late, &late),
             Some(Failed::Primary(primary)) => both_failed(shard, &primary, &late),
             Some(Failed::Replica(replica)) => both_failed(shard, &late, &replica),
         }

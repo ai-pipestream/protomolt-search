@@ -6,7 +6,7 @@ use super::behind_relays::{Search, SEARCHES, TIMEOUT};
 use super::copied_relays::over_copied_relays;
 use super::replica_failover::{ask_of, dense_page, health, ROUTES};
 use super::*;
-use common::in_process_node::after;
+use common::in_process_node::{after, each_by_its_own_clock};
 use pipestream_search::coordinator::FanoutLimits;
 use pipestream_search::pb::{
     AggregateResponse, BooleanQuery, HealthStatus, QueryIssue, QueryIssueReason, QueryRequest,
@@ -207,5 +207,31 @@ async fn down_after_a_hedge(search: Search, (relays, stream): (bool, bool)) {
             assert!(calls > 0 || scans_alone, "{case}: the replica was not read");
             break;
         }
+    }
+}
+
+/// Neither copy says a word, and both were asked: the search goes on without the shard
+/// and has no copy left to start over with.
+#[tokio::test(start_paused = true)]
+async fn two_silent_copies_of_a_race_are_asked_once_each() {
+    let fleet = FaultyFleet::start().await;
+    for (stream, rpc) in [(false, "SearchShard"), (true, "StreamSearch")] {
+        let limits = FanoutLimits {
+            shard_timeout: TIMEOUT,
+            hedge_delay: Some(Duration::from_millis(HEDGE_MS.into())),
+            ..Default::default()
+        };
+        let over = fleet.replicated().with_stream_search(stream);
+        let over = over.with_limits(limits);
+        for copy in [&fleet.faults, &fleet.steady_calls] {
+            copy.heal();
+            copy.hang(rpc);
+        }
+        let before = [&fleet.faults, &fleet.steady_calls].map(|copy| copy.calls(rpc));
+        let answer = Search::Vector.ask(&over, &fleet.qvec, true).await.unwrap();
+        assert_eq!(answer.shards, (1, 1), "stream {stream}");
+        let after = [&fleet.faults, &fleet.steady_calls].map(|copy| copy.calls(rpc));
+        let asked = [after[0] - before[0], after[1] - before[1]];
+        assert_eq!(asked, [1, 1], "stream {stream}");
     }
 }
