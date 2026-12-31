@@ -156,11 +156,12 @@ impl DurableControlPlane {
                 removed: replica.removed,
                 given_up: replica.given_up,
                 configured: replica.configured,
+                keeps_its_rows: replica.keeps_its_rows,
             })
             .collect()
     }
 
-    fn plan_actions(state: &StoredState) -> Vec<PlacementAction> {
+    pub(super) fn plan_actions(state: &StoredState) -> Vec<PlacementAction> {
         state
             .actions
             .iter()

@@ -102,8 +102,6 @@ impl DocumentCatalog {
             managed_activation,
             _file_lock: Some(file),
             #[cfg(any(test, feature = "fault-injection"))]
-            precommit_pause: std::sync::Mutex::new(None),
-            #[cfg(any(test, feature = "fault-injection"))]
             precommit_gate: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "fault-injection"))]
             postcommit_pause: std::sync::Mutex::new(None),
@@ -127,8 +125,6 @@ impl DocumentCatalog {
             managed_binding: None,
             managed_activation: None,
             _file_lock: None,
-            #[cfg(any(test, feature = "fault-injection"))]
-            precommit_pause: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "fault-injection"))]
             precommit_gate: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "fault-injection"))]

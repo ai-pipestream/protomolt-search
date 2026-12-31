@@ -20,10 +20,14 @@ use tonic::Streaming;
 
 #[path = "widen_bar_rule.rs"]
 mod bar_rule;
+#[path = "widen_outdated.rs"]
+mod outdated;
 #[path = "widen_relay.rs"]
 mod relay_children;
 #[path = "widen_segments.rs"]
 mod segments;
+#[path = "widen_skipped.rs"]
+mod skipped;
 
 pub(super) const ROWS: usize = 3_000;
 const K: u32 = 50;
@@ -115,6 +119,7 @@ fn offer(max_wait_ms: u32) -> Option<StreamWidenOffer> {
     Some(StreamWidenOffer {
         max_wait_ms,
         best_scores: K,
+        rows_before_bar: true,
     })
 }
 

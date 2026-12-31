@@ -1120,8 +1120,9 @@ message BrowseShardResponse {
   reserved 16;
   reserved "sort_contract_version";
   // From a relay: the shards below it that this answer stands for, and with
-  // `allow_partial_results` why it lacks any. Absent from a node, from a relay that
-  // does not know the field, and from one that left out only what it was told to.
+  // `allow_partial_results` why it lacks any. One that it was told to leave out is
+  // counted as missing either way: a relay in between learns of it by this alone.
+  // Absent from a node and from a relay that does not know the field.
   QueryCoverage coverage = 17;
   repeated QueryIssue issues = 18;
 }
@@ -1601,6 +1602,28 @@ message HealthResponse {
   // one began anew and has none of those rows. Empty when the shard had rows
   // before its first log, as one that was built from files has.
   string wal_first_log_id = 35;
+  // Set while the shard's log takes no record. The shard refuses every write
+  // then, and goes on with its searches. Of a relay: that of the first child
+  // with one.
+  LogTrouble log_trouble = 40;
+}
+
+// What keeps a shard from logging, and so from taking writes.
+message LogTrouble {
+  LogState state = 1;
+  uint64 since_unix_ms = 2;
+  // The step that failed, with the error of the operating system.
+  string cause = 3;
+}
+
+enum LogState {
+  LOG_STATE_UNSPECIFIED = 0;
+  // The disk is full, no file can be opened, or a write or a sync failed. The
+  // shard tries by itself, and takes writes again once the cause is gone.
+  LOG_STATE_CANNOT_WRITE = 1;
+  // Records did not reach the disk and can't be read back. The shard has to
+  // be started again, and goes on from its last flush then.
+  LOG_STATE_LOST = 2;
 }
 
 // Where a compaction took a log over. It gives the rows that it keeps new
@@ -2393,6 +2416,13 @@ message StreamWidenOffer {
   // the floor kept it from sending. At most `candidate_depth`. Zero when the
   // caller can tell the bar from the rows it was sent.
   uint32 best_scores = 2;
+  // The caller takes rows, and the summary after them, from a scan that has
+  // paused and was not told a bar yet. A shard whose paused walks have to
+  // end before the bar comes, because walks have paused on two newer sets
+  // of its segments since, then goes on with every one of them at once, on
+  // what it knows alone, and counts as `StreamWidening.at_once`. Without
+  // this its answer up to the pause stands (`skipped_wait_ended`).
+  bool rows_before_bar = 3;
 }
 
 // A shard's first beam is done and some of its walks have not settled. They
@@ -2425,7 +2455,9 @@ message StreamWidening {
   // answer up to the pause stands.
   uint32 skipped_failed = 4;
   // Shards that widened at once, on what they knew alone, because the node
-  // held as many paused walks as it may, or cannot keep this one.
+  // held as many paused walks as it may, or cannot keep this one, or could
+  // keep it no longer (`StreamWidenOffer.rows_before_bar`). Such a shard
+  // skipped nothing: it finds what a shard that decides alone finds.
   uint32 at_once = 5;
 }
 
@@ -2713,8 +2745,9 @@ message GetVectorBackendResponse {
   uint64 read_epoch = 13;
   bytes read_incarnation = 14;
   // From a relay: the shards below it that this answer stands for, and with
-  // `allow_partial_results` why it lacks any. Absent from a node, from a relay that
-  // does not know the field, and from one that left out only what it was told to.
+  // `allow_partial_results` why it lacks any. One that it was told to leave out is
+  // counted as missing either way: a relay in between learns of it by this alone.
+  // Absent from a node and from a relay that does not know the field.
   QueryCoverage coverage = 16;
   repeated QueryIssue issues = 17;
 }
@@ -3260,6 +3293,8 @@ message SearchResponse {
   uint32 beam_doublings = 21;
   // Shards that would have searched further for this query but could not be
   // told to: their first answer stands (docs/hnsw.md, "Widening together").
+  // The answer names each with a `QUERY_ISSUE_REASON_WIDENING_SKIPPED` issue
+  // and has status WARN.
   uint32 widenings_skipped = 22;
   // How often a graph walk set out again from the graph's entry, summed
   // over the shards (`ShardScanStats.entry_restarts`).
@@ -3267,6 +3302,14 @@ message SearchResponse {
   // Why `floor_prune_mode` is the mode it is; UNSPECIFIED when the request
   // did not prune.
   FloorPruneModeChoice floor_prune_mode_choice = 24;
+  // Shards that searched further for this query on what each knew alone,
+  // without waiting for the others: the node had no room to keep the walk,
+  // or could keep it no longer (`StreamWidening.at_once`). Such a shard
+  // skipped nothing and the answer carries no issue for it. Its rows can
+  // differ from those the same search has on an idle node, where the shards
+  // wait for each other: it went on with every walk, also with those the
+  // others' rows would have ended (docs/hnsw.md, "Widening together").
+  uint32 widenings_at_once = 25;
 }
 
 // Why a pruning search ran under its mode.
@@ -3971,8 +4014,9 @@ message TermStatsResponse {
   // One for each of the request's `prefixes`, in its order.
   repeated TermPrefixMatches prefix_matches = 11;
   // From a relay: the shards below it that this answer stands for, and with
-  // `allow_partial_results` why it lacks any. Absent from a node, from a relay that
-  // does not know the field, and from one that left out only what it was told to.
+  // `allow_partial_results` why it lacks any. One that it was told to leave out is
+  // counted as missing either way: a relay in between learns of it by this alone.
+  // Absent from a node and from a relay that does not know the field.
   QueryCoverage coverage = 12;
   repeated QueryIssue issues = 13;
 }
@@ -7654,6 +7698,8 @@ message DenseExecutionOutcome {
   uint32 widenings_skipped = 33;
   // As `SearchResponse.entry_restarts`. Withheld with `widest_beam`.
   uint32 entry_restarts = 34;
+  // As `SearchResponse.widenings_at_once`. Withheld with `widest_beam`.
+  uint32 widenings_at_once = 35;
   // The transport the dense selection ran over: STREAMING (shards emit
   // rows above a floor the coordinator shares) or UNARY (each shard
   // answers once).
@@ -8751,6 +8797,10 @@ message ShardReplicaState {
   uint64 rows = 8;
   uint64 bytes = 9;
   ShardReplicaRole role = 10;
+  // The copy has its data and may be chosen to take over or be forced; it does
+  // not say that searches go to it (the published routes say that). A copy made
+  // before another one took over stays ready while it lacks the new primary's
+  // rows, because it can hold the only copy of a row.
   bool ready = 11;
   string scoring_fingerprint = 12;
   string analysis_fingerprint = 13;
@@ -8834,6 +8884,13 @@ message ShardReplicaState {
   // promotes the one with the most of them, also when it is about to be removed
   // or its node is being emptied.
   uint64 rows_past_position = 26;
+  // The node turned the primary's image down and keeps this copy's rows, because they
+  // can hold records that the image lacks (its log is apart from the primary's, or one
+  // the primary's log no longer names). The copy is not ready until an image goes in or
+  // an operator gives it up: the plane plans no image for it, gives the copy the shard
+  // lacks to another node, and names this one with give-up-copy. A copy that is not
+  // ready for another reason, such as one that is still catching up, leaves it false.
+  bool keeps_its_rows = 27;
 }
 
 // A position in a shard's write-ahead log. Two positions compare only

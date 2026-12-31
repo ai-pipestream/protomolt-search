@@ -98,6 +98,34 @@ guarantees. Versions describe the product shards' physical rows. Independently
 hosted vector-provider images still depend on that provider's existing protocol;
 these probes do not establish a new cross-provider snapshot guarantee.
 
+## Searching before the versions are told
+
+The admission probe costs a round trip to the farthest shard before the search can
+begin. When every shard told the same version at the last two probes, a query begins
+at once at that version, with every call naming its rows, and sends the probe beside
+it.
+
+- **The answer counts only when every shard, asked after the query arrived, is still
+  there:** the same address, the same lifetime, the same epoch, and for a vector
+  clause the same description of its vector backend. A document that was written
+  before the query is therefore always found.
+- **Otherwise that run is dropped.** Its calls end on the shards, nothing it noted
+  about them counts, and the query runs at the versions the probe told, in what is
+  left of its time. That happens once at most.
+- **A shard that is down or silent, or a replica that answers for its primary,** counts
+  as moved, and so does a shard that is still bringing back rows.
+- **Under writes the coordinator holds back,** because a dropped run is work the shards
+  could have done for other queries. Each run is paid for and paid back when it counts.
+  64 queries earn one, and 16 can be saved up. So one write drops 16 runs at the most,
+  and over time no more than one query in 64 searches for nothing.
+- **A `QueryStream` shows no row** before the versions are confirmed.
+- **Not for every query:** a page asked for with a cursor, a query with the beginning
+  of a word, one beside a relay (which names no rows) and one over a clustered vector
+  backend wait for the probe as before.
+
+`turbovec_queries_ahead_total` counts these runs, and
+`turbovec_queries_ahead_dropped_total` the dropped ones.
+
 ## Metadata-only probes
 
 `TermStatsRequest.version_only = true` requires empty terms and fields. Nodes

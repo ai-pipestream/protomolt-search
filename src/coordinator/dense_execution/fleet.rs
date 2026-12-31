@@ -2,7 +2,8 @@
 
 use super::provider::is_configured_ann;
 use super::*;
-use crate::coordinator::shard_asks::{by_deadline, FailedCopy};
+use crate::coordinator::request_scope::awaited_until;
+use crate::coordinator::shard_asks::FailedCopy;
 use crate::coordinator::written_shards::write_failed;
 use crate::pb::{QueryStage, ShardIdentity};
 use crate::shard_name;
@@ -374,9 +375,10 @@ impl CoordinatorServiceImpl {
             request.allow_partial_results = written.is_none() && self.may_read_partly(shard);
             let meant = written.map(|shards| (addr.clone(), shards[shard].clone()));
             let deadline = deadline.map(|deadline| self.deadline_of(shard, deadline));
+            let (scope, address) = (self.request_scope.clone(), addr.clone());
             let task = tokio::spawn(async move {
                 let started = std::time::Instant::now();
-                let failed = FailedCopy::until(deadline);
+                let failed = Arc::new(FailedCopy::until(deadline));
                 let read = async {
                     match &meant {
                         Some((addr, meant)) => {
@@ -385,9 +387,13 @@ impl CoordinatorServiceImpl {
                         None => read_backend((shard, &failed), primary, replica, request).await,
                     }
                 };
-                let late = || failed.timed_out(shard as u32, backend_read_timed_out());
+                let clock = Arc::clone(&failed);
+                let late = move || clock.timed_out(shard as u32, backend_read_timed_out());
+                let awaited = deadline
+                    .zip(scope)
+                    .map(|(until, scope)| scope.awaits((shard, &address), until, late.clone()));
                 let read = match deadline {
-                    Some(deadline) => by_deadline(deadline, read, late).await,
+                    Some(deadline) => awaited_until((deadline, awaited), read, late).await,
                     None => read.await,
                 };
                 (started.elapsed(), read)

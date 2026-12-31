@@ -85,15 +85,20 @@ async fn a_paused_child_whose_stream_fails_keeps_its_first_answer() {
     shards[0].faults.heal();
 }
 
-/// A paused child that sends rows before it is told to go on breaks the
-/// rule the relay's answer rests on: the stream fails and says why.
+/// A paused child that sends rows before it is told to go on, to a caller
+/// whose offer did not say it takes them, breaks the rule the relay's answer
+/// rests on: the stream fails and says why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_paused_child_that_sends_rows_untold_fails_the_stream() {
     let (shards, addrs) = two_shards("relay_untold").await;
     let q = widening_query(&addrs[0], 0).await;
     shards[0].faults.rows_after_pause();
     let relay = relay(addrs).await;
-    let mut talk = Talk::open(&relay, start(q, offer(60_000))).await;
+    let waits = StreamWidenOffer {
+        rows_before_bar: false,
+        ..offer(60_000).unwrap()
+    };
+    let mut talk = Talk::open(&relay, start(q, Some(waits))).await;
     let failed = async {
         loop {
             match talk.next().await {

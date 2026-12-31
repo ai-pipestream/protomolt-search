@@ -230,7 +230,8 @@ pub use results::StreamFanoutResult;
 #[cfg(feature = "net")]
 use results::StreamHeapEntry;
 use results::{
-    beam_doublings, entry_restarts, summed_patience_stopped, widenings_skipped, widest_beam,
+    beam_doublings, entry_restarts, summed_patience_stopped, widenings_at_once, widenings_skipped,
+    widest_beam,
 };
 use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;
@@ -420,6 +421,8 @@ pub struct CoordinatorServiceImpl {
     /// What the shards said of their vector backends at those versions, for
     /// a query that asked beside the version reads.
     backends_at_pin: Option<Arc<dense_execution::BackendsAtPin>>,
+    /// What the last queries heard of the shards' versions.
+    last_looks: Arc<query_progress::LastLooks>,
     vector_read_field: Option<String>,
     /// The embedding model the query vector of that read came from.
     vector_read_model: Option<String>,

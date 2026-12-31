@@ -730,23 +730,45 @@ it changes nothing for the rows already sent: a shard's whole answer is of
 the moment the scan read it.
 
 A paused walk ends without going on in these cases. The shard's first answer
-then stands, certified as it was, and `SearchResponse.widenings_skipped`
-counts the shard:
+then stands, certified as it was:
 
-- the wait ended: `max_wait_ms` (the request's shard timeout) passed, the
-  coordinator closed its side, or walks have paused on two newer sets of the
-  shard's segments since. A waiting walk keeps the images it goes on over when
-  a flush or a compaction replaces them; the last rule limits what all of them
-  keep to the images of two sets, however many wait;
+- the wait ended: `max_wait_ms` (the request's shard timeout) passed, or the
+  coordinator closed its side;
 - the shard failed or timed out after it paused.
+
+Such an answer can hold fewer of the best rows than the same search has when
+every shard goes on, and it says so. `SearchResponse.widenings_skipped`
+counts the shards, and the answer has status WARN with one
+`QUERY_ISSUE_REASON_WIDENING_SKIPPED` issue for each shard the coordinator
+asked that skipped, or that is a relay with such a shard below it. The first
+walk of the shard is whole and in the answer, so the issue names no lost
+shard: coverage stays complete, a search that refuses a partial answer is
+served, and a cursor goes on (`docs/query-status.md`).
+
+A waiting walk keeps the images it goes on over when a flush or a compaction
+replaces them. A node keeps those of two sets of a shard's segments at most,
+however many walks wait: once walks have paused on two newer sets, an older
+one waits no longer. It goes on at once with every walk it paused, as a shard
+that decides alone does, and sends its rows before any bar. The coordinator
+offers that with `StreamWidenOffer.rows_before_bar`, and a relay passes the
+offer on. For a caller that does not take rows before its bar, the wait ends
+there and the first answer stands as above.
 
 When the caller goes away or sends `Stop`, the walk is dropped. A walk that
 goes on never waits for its reader: what the reader has not taken waits in
 the process's stream backlog, as for every streamed scan.
 A node process keeps at most 64 MiB of paused walks, over all the shards it
-serves. One that does not fit widens at once, on what its shard knows alone,
+serves. A walk is counted from its pause until it has ended, also while it
+goes on. One that does not fit widens at once, on what its shard knows alone,
 as does the walk of an unsealed tail, which writes may change.
-`StreamSearchSummary.widening` counts each of these.
+`StreamSearchSummary.widening` counts each of these, and
+`SearchResponse.widenings_at_once` counts the shards that widened at once or
+went on alone. Such a shard skipped nothing, so the answer carries no issue
+for it. Its rows depend on the node's load all the same: it went on with every
+walk, also with those the other shards' rows would have ended, so it can find
+rows the same search does not find on an idle node. In 76 answers that
+differed for this reason on random fleets, each held more of the true best
+rows than the idle answer, and none fewer.
 
 `SearchRequest.widen_alone` has each shard decide alone in a streamed search
 too. That finds slightly more: on 8 shards of 250,000 court rows split by topic

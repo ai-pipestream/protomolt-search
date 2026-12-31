@@ -49,6 +49,8 @@ mod log_position_tests;
 #[cfg(test)]
 mod merged_name_tests;
 #[cfg(test)]
+mod old_copy_tests;
+#[cfg(test)]
 mod old_log_tests;
 #[cfg(test)]
 mod other_rows_tests;
@@ -80,6 +82,8 @@ fn named_plan() -> crate::pb::ClusterPlan {
     }
 }
 #[cfg(test)]
+mod failover_return_tests;
+#[cfg(test)]
 mod lead_tests;
 mod lease;
 mod lifecycle;
@@ -100,6 +104,11 @@ mod moves_plan_tests;
 mod moves_round_tests;
 #[cfg(test)]
 mod moves_tests;
+#[cfg(test)]
+mod named_log_tests;
+mod overwrite;
+#[cfg(test)]
+mod overwrite_tests;
 mod placed;
 #[cfg(test)]
 mod placed_tests;
@@ -111,6 +120,8 @@ mod replaced;
 #[cfg(test)]
 mod report_tests;
 mod reports;
+#[cfg(test)]
+mod restore_tests;
 mod roles;
 mod split;
 mod state;

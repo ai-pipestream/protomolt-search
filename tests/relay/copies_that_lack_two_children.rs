@@ -23,6 +23,10 @@ enum By {
     Both,
     Cascade,
     Listing,
+    /// Not in `SEARCHES`: it needs every shard.
+    Boolean,
+    /// Not in `SEARCHES`: the vector clause of a `Query`.
+    Dense,
 }
 
 const SEARCHES: [By; 5] = [By::Vector, By::Words, By::Both, By::Cascade, By::Listing];
@@ -77,10 +81,19 @@ impl By {
                 let scored = it.cascade_hits.iter().map(|hit| hit.doc_id);
                 (rows.chain(scored).collect(), shards(it.coverage))
             }
-            Self::Listing => {
+            Self::Listing | Self::Boolean | Self::Dense => {
+                let years = common::cel_selection("years", "year >= 2000");
+                let selection = match self {
+                    Self::Boolean => boolean(vec![years], vec![], vec![]),
+                    Self::Dense => {
+                        let exhaustive = DenseExecutionMode::Exhaustive as i32;
+                        common::dense_selection("d", vectors[..DIM].to_vec(), exhaustive, 0)
+                    }
+                    _ => years,
+                };
                 let request = QueryRequest {
                     k,
-                    selection: Some(common::cel_selection("years", "year >= 2000")),
+                    selection: Some(selection),
                     ..Default::default()
                 };
                 let it = over.query(Request::new(request)).await?.into_inner();
@@ -118,6 +131,8 @@ struct Fleet {
     vectors: Vec<f32>,
     copies: [[Faults; SHARDS]; 2],
     relays: [NodeLink; 4],
+    /// The shards themselves, by copy.
+    shards: [Vec<NodeLink>; 2],
     limits: FanoutLimits,
 }
 
@@ -134,12 +149,14 @@ fn fleet(limits: FanoutLimits) -> Fleet {
             shard_with_lanes(lanes, 4 * at, &years, &["year"], &vectors)
         })
         .collect();
+    let links: std::cell::RefCell<[Vec<NodeLink>; 2]> = Default::default();
     let relay = |copy: usize, shards: std::ops::Range<usize>| {
         let name = |at: usize| format!("in-process://{copy}-{at}");
         let below = CoordinatorServiceImpl::new(shards.clone().map(name).collect());
         let below = shards.fold(below, |below, at| {
             let faults = copies[copy][at].clone();
             let (link, _) = serve_faulty_in_process(nodes[at].clone(), faults);
+            links.borrow_mut()[copy].push(link.clone());
             below.with_link(&name(at), link)
         });
         let below = below.with_limits(limits).with_allow_partial_results(true);
@@ -157,11 +174,26 @@ fn fleet(limits: FanoutLimits) -> Fleet {
         vectors,
         copies,
         relays,
+        shards: links.into_inner(),
         limits,
     }
 }
 
 impl Fleet {
+    /// A coordinator over the shards themselves, each with its copy, for complete answers.
+    fn over_shards(&self, stream: bool) -> CoordinatorServiceImpl {
+        let name = |copy: usize| move |at: usize| format!("in-process://{copy}-{at}");
+        let over = over((0..SHARDS).map(name(0)).collect(), stream)
+            .with_limits(self.limits)
+            .with_allow_partial_results(false)
+            .with_bm25_stream(stream)
+            .with_replicas((0..SHARDS).map(name(1)).map(Some).collect());
+        let links = (0..2).flat_map(|copy| (0..SHARDS).map(move |at| (copy, at)));
+        links.fold(over, |over, (copy, at)| {
+            over.with_link(&name(copy)(at), self.shards[copy][at].clone())
+        })
+    }
+
     /// A coordinator that knows the copy of the last relay and, if `both`, of the first.
     fn over(&self, stream: bool, both: bool) -> CoordinatorServiceImpl {
         let [first, last, first_copy, last_copy] = RELAYS.map(String::from);
@@ -293,6 +325,41 @@ fn a_shard_silent_in_both_copies_is_waited_for_once_at_each_beside_another_relay
     });
 }
 
+/// A Boolean query takes no part of the shards. It asks each copy of a relay once, and
+/// is refused when both lack one. The child of the first copy is lost to each of its
+/// calls in turn, and the one of the other says nothing.
+#[test]
+fn a_boolean_query_waits_once_for_each_copy_of_a_relay() {
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    let cells = ways.map(|way| [0, 1, 2, 3].map(|answered| (way, answered)));
+    each_by_its_own_clock(
+        cells.as_flattened(),
+        |((stream, heard), answered)| async move {
+            let case = format!("stream {stream}, heard {heard}, after {answered} calls");
+            let shard_timeout = std::time::Duration::from_secs(2);
+            let fleet = fleet(FanoutLimits {
+                shard_timeout,
+                ..Default::default()
+            });
+            let over = fleet.over(stream, false);
+            if heard {
+                let whole = By::Boolean.ask(&over, &fleet.vectors).await;
+                assert_eq!(whole.expect(&case), ((0..20).collect(), (5, 0)), "{case}");
+            }
+            let late = Code::DeadlineExceeded;
+            fleet.copies[0][2].refuse_after("TermStats", answered, late);
+            fleet.copies[1][3].freeze();
+            let began = tokio::time::Instant::now();
+            let answer = By::Boolean.ask(&over, &fleet.vectors).await;
+            let waited = began.elapsed();
+            assert!(
+                answer.is_ok() || waited < shard_timeout,
+                "{case}: {waited:?}"
+            );
+        },
+    );
+}
+
 /// Each of two relays has a silent child, and neither has a copy. Both say so at the same
 /// time, and a search that takes what one says and not the other waits for that again.
 #[test]
@@ -315,5 +382,135 @@ fn two_relays_that_wait_for_a_silent_child_are_waited_for_together() {
         let without_them = (0..4).chain(12..20).collect::<Vec<u64>>();
         assert_eq!(answer, (without_them, (3, 2)), "{case}");
         assert!(waited < shard_timeout, "{case}: {waited:?}");
+    });
+}
+
+/// Three primaries of five say nothing, their replicas answer, and the answer has to be
+/// complete.
+#[test]
+fn several_silent_primaries_are_waited_for_once_by_a_complete_search() {
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    let cells = SEARCHES.into_iter().chain([By::Boolean, By::Dense]);
+    let cells: Vec<_> = cells.flat_map(|by| ways.map(|way| (by, way))).collect();
+    each_by_its_own_clock(&cells, |(by, way)| async move {
+        let fleet = fleet(FanoutLimits {
+            shard_timeout: WAIT,
+            ..Default::default()
+        });
+        fleet.waits_once(by, way, None).await;
+        fleet.waits_once(by, way, Some(STALLS)).await;
+        for rpc in CALLS {
+            if fleet.copies[1][0].calls(rpc) > 0 {
+                fleet.waits_once(by, way, Some(rpc)).await;
+            }
+        }
+    });
+}
+
+/// The limit of a shard's part of a search.
+const WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// In place of a call that a shard doesn't answer: it stops in the middle of its scan.
+const STALLS: &str = "stalls";
+
+/// The calls that a search makes to each shard.
+const CALLS: [&str; 12] = [
+    "GetVectorBackend",
+    "TermStats",
+    "SearchShard",
+    "StreamSearch",
+    "Bm25Query",
+    "Bm25QueryStream",
+    "Bm25Rescore",
+    "ShardLegs",
+    "BrowseShard",
+    "EvaluateBoolean",
+    "ExactVectorRescore",
+    "FetchValues",
+];
+
+impl Fleet {
+    /// Three primaries are silent, to all calls or only to `rpc`, or stop as [`STALLS`] says.
+    /// The replicas of the other two are silent as well.
+    async fn waits_once(&self, by: By, (stream, heard): (bool, bool), rpc: Option<&'static str>) {
+        let case = format!("{by:?}, stream {stream}, heard {heard}, {rpc:?}");
+        let over = self.over_shards(stream);
+        let whole = ((0..20).collect(), (5, 0));
+        if heard {
+            let answer = by.ask(&over, &self.vectors).await;
+            assert_eq!(answer.expect(&case), whole, "{case}");
+        }
+        for silent in [0, 1, 3].map(|shard| &self.copies[0][shard]) {
+            match rpc {
+                Some(STALLS) => silent.stall_after_rows(),
+                Some(rpc) => silent.hang(rpc),
+                None => silent.freeze(),
+            }
+        }
+        // The primaries that answer have silent replicas: they are to be read, not given up
+        // with the silent ones.
+        for shard in [2, 4] {
+            self.copies[1][shard].freeze();
+        }
+        let began = tokio::time::Instant::now();
+        let answer = by.ask(&over, &self.vectors).await;
+        let waited = began.elapsed();
+        self.copies.iter().flatten().for_each(Faults::heal);
+        assert_eq!(answer.expect(&case), whole, "{case}");
+        assert!(waited < WAIT * 3 / 2, "{case}: {waited:?}");
+    }
+}
+
+/// Both copies of a relay lack a shard, and the second only for the call that brings both
+/// lists of a hybrid. Each copy is asked once, not again and again until time is over.
+#[test]
+fn a_copy_that_lacks_a_shard_for_a_hybrids_lists_alone_is_asked_once() {
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    each_by_its_own_clock(&ways, |(stream, heard)| async move {
+        let case = format!("stream {stream}, heard {heard}");
+        let fleet = fleet(FanoutLimits {
+            shard_timeout: WAIT,
+            ..Default::default()
+        });
+        let over = fleet.over(stream, false);
+        if heard {
+            By::Both.ask(&over, &fleet.vectors).await.expect(&case);
+        }
+        fleet.copies[0][4].freeze();
+        fleet.copies[1][4].hang("ShardLegs");
+        let began = tokio::time::Instant::now();
+        let answer = By::Both.ask(&over, &fleet.vectors).await.expect(&case);
+        let waited = began.elapsed();
+        assert_eq!(answer, ((0..16).collect(), (4, 1)), "{case}");
+        assert!(waited < WAIT * 9 / 4, "{case}: {waited:?}");
+    });
+}
+
+/// A child is silent in the relay asked first, and two are in its copy. The first one has
+/// more, and scores what it found: there is one wait at each copy, not another at the first.
+#[test]
+fn a_cascade_keeps_the_part_of_a_relay_that_lacks_a_silent_child() {
+    each_by_its_own_clock(&[false, true], |stream| async move {
+        let case = format!("stream {stream}");
+        let shard_timeout = std::time::Duration::from_secs(2);
+        let fleet = fleet(FanoutLimits {
+            shard_timeout,
+            ..Default::default()
+        });
+        let over = fleet.over(stream, false);
+        By::Cascade.ask(&over, &fleet.vectors).await.expect(&case);
+        for silent in [
+            &fleet.copies[0][2],
+            &fleet.copies[1][3],
+            &fleet.copies[1][4],
+        ] {
+            silent.freeze();
+        }
+        let began = tokio::time::Instant::now();
+        let answer = By::Cascade.ask(&over, &fleet.vectors).await.expect(&case);
+        let waited = began.elapsed();
+        let without_it = (0..8).chain(12..20).collect::<Vec<u64>>();
+        assert_eq!(answer, (without_it, (4, 1)), "{case}");
+        assert!(waited < shard_timeout * 9 / 4, "{case}: {waited:?}");
     });
 }

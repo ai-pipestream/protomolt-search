@@ -371,8 +371,8 @@ async fn a_stream_starts_over_only_before_it_has_shown_rows() {
         fleet.faults[0].change_after_any(passed, down);
         let answer = ask(&service(), query.clone(), true).await;
         fleet.faults[0].heal();
-        if let Ok(rows) = &answer {
-            assert_eq!(*rows, whole, "after call {passed}");
+        if let Ok((rows, _)) = &answer {
+            assert_eq!(*rows, whole.0, "after call {passed}");
         }
         outcomes.push(answer.map(|_| ()).map_err(|error| error.code()));
     }

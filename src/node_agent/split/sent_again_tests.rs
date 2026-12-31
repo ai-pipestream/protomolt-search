@@ -11,6 +11,8 @@ use crate::pb::ingest_mapped_request::Payload;
 use crate::pb::wal::wal_record;
 use crate::pb::{CompactShardRequest, IngestMappedRequest, WriteCall};
 
+#[path = "sent_again_tests/failing_log.rs"]
+mod failing_log;
 /// The two calls of a client that brings documents and vectors by themselves.
 #[path = "sent_again_tests/in_two_calls.rs"]
 mod in_two_calls;

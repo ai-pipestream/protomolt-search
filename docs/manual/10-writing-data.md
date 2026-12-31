@@ -236,9 +236,15 @@ so a split into at most `--wal-buckets` children hands each child a contiguous
 set of bucket files with no re-hashing. `--wal-buckets` defaults to 64, must be
 a power of two, and is fixed when the log is created.
 
-A record is applied first and logged immediately after, under one lock. `Flush`
+A write is logged first and applied immediately after, under one lock. `Flush`
 is the durability point and fsyncs the log before writing the index images. A
 crash can leave a torn tail frame; replay ignores it and the file continues.
+
+When the log can't take a write (a full disk, no free file, a failed write or
+sync), the shard refuses it with `UNAVAILABLE` and stores nothing of it. Send it
+again. Searches go on, and the shard takes writes again by itself once the cause
+is gone; `HealthResponse.log_trouble` says why it takes none. A row that was
+confirmed since the last `Flush` can still be lost in a crash, as ever.
 
 Two rules follow:
 

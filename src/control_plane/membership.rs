@@ -237,6 +237,7 @@ impl DurableControlPlane {
                 given_up: replica.removed && replica.given_up,
                 configured: replica.configured,
                 is_of_an_earlier_primary,
+                keeps_its_rows: replica.keeps_its_rows,
             },
         );
         state.revision = revision;

@@ -26,9 +26,9 @@
 //!
 //! Frames keep the `[u32 len LE][u32 crc32 IEEE of payload LE][prost
 //! bytes]` format; `seq` is 1-based and gapless PER FILE. Durability:
-//! appends are buffered (no fsync per batch — the WAL is on the
-//! add/flush/snapshot path, never the search path); [`WalWriter::flush`]
-//! fsyncs every open file. A flush marker names the rows the catalog
+//! a node's write reaches its files before it is applied (`WalWriter::stage`), without
+//! an fsync (the WAL is on the add/flush/snapshot path, never the search path);
+//! [`WalWriter::flush`] fsyncs every open file. A flush marker names the rows the catalog
 //! seals at each durable point, and a reopening node cuts every file
 //! back to the last one for its catalog, by the generation clock, except
 //! for the rows an orderly stop kept. A
@@ -39,9 +39,13 @@
 //! the byte offset — and is scoped to the one bucket file it happened
 //! in.
 
+mod anew;
 mod append;
+mod bucket;
 mod calls;
 mod crc;
+#[cfg(test)]
+pub(crate) mod faults;
 mod fence;
 mod frames;
 mod kept;
@@ -52,12 +56,15 @@ mod merge;
 mod origin;
 mod recover;
 mod sources;
+mod stage;
 mod tail;
+mod trouble;
 mod writer;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use anew::Anew;
 #[cfg(test)]
 pub(crate) use append::{MarkerFault, FAIL_MARKER_SYNC};
 pub(crate) use calls::{CallRows, Known, WriteCalls};
@@ -70,11 +77,14 @@ pub use layout::{
 };
 pub use manifest::{
     check_manifest_tables, new_log_id, read_manifest, write_manifest, ColumnTable, EarlierLog,
-    WalManifest,
+    WalManifest, EARLIER_LOGS,
 };
-pub use origin::{MadeFrom, TakenIn};
+pub use origin::{MadeFrom, TakenIn, REMEMBERED};
 pub use recover::durable_clock;
+pub(crate) use stage::Staged;
 #[cfg(test)]
 pub(crate) use tail::LARGEST_READ;
 pub use tail::{read_clocked_records, ClockedTail};
+pub(crate) use trouble::try_disk;
+pub use trouble::CannotLog;
 pub use writer::{open_or_create, WalWriter};

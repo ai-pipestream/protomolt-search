@@ -172,3 +172,27 @@ fn rows_are_counted_within_one_generation_of_a_follower() {
     assert_eq!(primary.rows_past_cursor(&held(1, 7, 7)), 0);
     assert_eq!(placed(false, None).rows_past_cursor(&held(1, 7, 7)), 0);
 }
+
+/// An image puts the copy at the place in the log where it was cut off, so rows are counted
+/// from what the copy held with it, not from what it held at the place before.
+#[test]
+fn an_image_notes_what_the_copy_holds_at_its_place() {
+    let held = |rows| HealthResponse {
+        wal_generation: 2,
+        num_vectors: rows,
+        document_slots: rows,
+        ..Default::default()
+    };
+    let mut placed = PlacedShard {
+        held_at_cursor: Some(HeldAtCursor::of(&held(5))),
+        ..Default::default()
+    };
+    let source = crate::pb::ShardReplicaState::default();
+    let action = PlacementAction::default();
+    let cutoff = (2, 40, "a".to_string());
+    let follows = Some((&cutoff, &[][..], HeldAtCursor::of(&held(3))));
+    super::image::note_the_image(&mut placed, &source, &action, true, follows);
+    assert_eq!(placed.cursor_clock, 40);
+    assert_eq!(placed.rows_past_cursor(&held(3)), 0);
+    assert_eq!(placed.rows_past_cursor(&held(4)), 1);
+}

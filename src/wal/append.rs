@@ -1,12 +1,12 @@
 //! Record admission and routing for [`WalWriter`].
 
-use std::fs::File;
 use std::io;
+use std::sync::Arc;
 
+#[cfg(test)]
+use super::bucket::BucketWriter;
 use super::layout::markers_path;
 use super::sources;
-#[cfg(test)]
-use super::writer::BucketWriter;
 use super::writer::WalWriter;
 use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, LoggedBinding};
 use crate::reshard::bucket_of;
@@ -32,7 +32,7 @@ fn injected_fault(markers: &mut BucketWriter) -> io::Result<()> {
     match FAIL_MARKER_SYNC.with(std::cell::Cell::take) {
         None => return Ok(()),
         Some(MarkerFault::Unwritten) => {}
-        Some(MarkerFault::Unsynced) => drop(markers.handle()?),
+        Some(MarkerFault::Unsynced) => markers.write_out()?,
     }
     Err(io::Error::other("injected marker sync failure"))
 }
@@ -109,14 +109,9 @@ impl WalWriter {
         self.append_routed(op, Some(bucket))
     }
 
-    /// Append one record. The node applies the mutation to the in-memory
-    /// index FIRST and logs after, under one lock: both sides are
-    /// volatile until Flush, and Flush fsyncs the log before it writes
-    /// the index images, so every durable index state has its records
-    /// durable too — while an apply that fails never reaches the log
-    /// (a logged-but-unapplied record would poison the id sequence).
-    /// Vector/document records route to their id's bucket file; markers
-    /// go to `markers.wal`. Buffered only — no fsync.
+    /// Append one record, for a log that nobody else writes or reads yet. A node logs the
+    /// writes of its clients with `stage`. Vector/document records route to their
+    /// id's bucket file; markers go to `markers.wal`. Buffered only — no fsync.
     ///
     /// NOTE a `LoggedAddVectors` batch must not straddle buckets: the
     /// caller (the node) splits batches into per-vector records, so
@@ -163,7 +158,11 @@ impl WalWriter {
         Ok(())
     }
 
-    fn append_routed(&mut self, mut op: wal_record::Op, forced: Option<u32>) -> io::Result<()> {
+    pub(super) fn append_routed(
+        &mut self,
+        mut op: wal_record::Op,
+        forced: Option<u32>,
+    ) -> io::Result<()> {
         if self.kept.is_some() {
             // The shard applies the rows that the log kept for it, and their
             // records are where they belong.
@@ -199,20 +198,28 @@ impl WalWriter {
             (_, hashed) => hashed,
         };
         let clock = self.next_clock;
-        let result = match bucket {
-            Some(b) => {
-                self.records_appended += 1;
-                self.holds_vectors |= matches!(op, wal_record::Op::AddVectors(_));
-                self.bucket(b)?.append(clock, &op)
-            }
-            None => self.markers.append(clock, &op),
-        };
-        self.last_crc = result?;
         self.fence.record(clock, &op);
-        self.calls.follow(&op);
+        match self.touched.as_mut() {
+            Some(touched) => touched.note_call(&op),
+            None => self.calls.follow(&op),
+        }
         if !matches!(op, wal_record::Op::Flush(_)) {
             self.last_change = clock;
         }
+        self.holds_vectors |= matches!(op, wal_record::Op::AddVectors(_));
+        let file = match bucket {
+            Some(bucket) => {
+                self.records_appended += 1;
+                self.bucket(bucket)?
+            }
+            None => &mut self.markers,
+        };
+        let place = file.place();
+        let crc = file.append(clock, op);
+        if let Some(touched) = self.touched.as_mut() {
+            touched.note(bucket, place);
+        }
+        self.last_crc = crc?;
         self.next_clock = self.next_clock.saturating_add(1);
         self.dirty = true;
         Ok(())
@@ -231,19 +238,21 @@ impl WalWriter {
                 super::kept::note_path(&self.dir).display()
             )));
         }
-        let len = self.markers.written_len()?;
+        self.markers.write_out()?;
+        let place = self.markers.place();
         let Err(error) = self.append(op).and_then(|()| self.flush()) else {
             return Ok(self);
         };
-        let Err(uncut) = self.markers.cut_back(len) else {
+        let Err(uncut) = self.markers.go_back(place) else {
             return Err(error);
         };
         Err(io::Error::new(
             error.kind(),
             format!(
-                "{error}; {} could not be cut back to {len} bytes either and may hold the \
+                "{error}; {} could not be cut back to {} bytes either and may hold the \
                  record unsynced: {uncut}",
-                markers_path(&self.dir).display()
+                markers_path(&self.dir).display(),
+                place.end()
             ),
         ))
     }
@@ -251,19 +260,19 @@ impl WalWriter {
     /// Flush all buffers and fsync every open file. Called on Flush and
     /// on generation rotation.
     pub fn flush(&mut self) -> io::Result<()> {
-        // Source bytes must be durable before any referencing row is fsynced.
-        if let Some(sources) = self.sources.as_mut() {
-            sources.flush()?;
+        let trouble = Arc::clone(&self.trouble);
+        let synced = self.flush_files();
+        match &synced {
+            Ok(()) => trouble.is_over(&self.dir),
+            Err(error) => trouble.began(&self.dir, "sync", error),
         }
-        for (bucket, writer) in &mut self.buckets {
-            writer
-                .sync()
-                .map_err(|e| io::Error::new(e.kind(), format!("bucket {bucket}: {e}")))?;
-        }
+        synced
+    }
+
+    fn flush_files(&mut self) -> io::Result<()> {
         #[cfg(test)]
         injected_fault(&mut self.markers)?;
-        self.markers.sync()?;
-        File::open(&self.dir)?.sync_all()?;
+        self.files_to_sync()?.sync()?;
         self.note_synced_through(self.high_watermark());
         Ok(())
     }

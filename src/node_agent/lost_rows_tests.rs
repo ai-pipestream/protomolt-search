@@ -263,8 +263,9 @@ async fn an_empty_shard_gives_way_to_a_copy_that_a_new_plane_hears_of_later() {
     }
 }
 
-/// `c` led for a while, so it states no position until it gets another image. The empty
-/// shard does not go on while `c` has rows.
+/// `c` led for a while, then a forced promotion of `a` gave up what `c` took. `c` states the
+/// tip of its own log, but it does not take over, and the empty shard does not go on while
+/// `c` has rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shard_that_is_given_up_stays_closed_beside_a_copy_that_led() {
     let it = Pair::new("lost-beside-one-that-led", 2).await;
@@ -279,7 +280,9 @@ async fn a_shard_that_is_given_up_stays_closed_beside_a_copy_that_led() {
     force(&it.plane, "a").await;
     it.c.register().await.unwrap();
     it.c.report_all().await.unwrap();
-    assert!(it.record_of("c").await.log_position.is_none());
+    let c = it.record_of("c").await;
+    assert_eq!(c.role(), ShardReplicaRole::Replica);
+    assert!(c.log_position.is_some(), "{c:?}");
     let again = it.starts_again("empty").await;
     rounds(&it, &again).await;
     assert_closed(&again).await;

@@ -155,20 +155,7 @@ impl NodeAgent {
             None if shard.placed.is_some() => ShardReplicaRole::Replica as i32,
             None => ShardReplicaRole::Primary as i32,
         };
-        // The plane has a record of a child once it took the split, whatever
-        // this node has written down since.
-        let is_taken = |placed: &PlacedShard| {
-            placed.split_action != 0
-                && record.is_some_and(|record| record.slot_offset == placed.slot_offset)
-        };
-        let (generation, ready) = match &shard.placed {
-            Some(placed) => {
-                let is_primary = role == ShardReplicaRole::Primary as i32;
-                let generation = placed.reported_generation(is_primary);
-                (generation, placed.ready || is_taken(placed))
-            }
-            None => (health.wal_generation, true),
-        };
+        let (generation, ready) = generation_and_ready(shard, role, record, &health);
         let placed = shard.placed.as_ref();
         let log_position = log_position_of(role, &health, placed);
         let index_path = shard.node.config().index_path.clone();
@@ -199,6 +186,7 @@ impl NodeAgent {
             given_up: false,
             configured: shard.placed.is_none(),
             rows_past_position: rows_past_position_of(shard, &health),
+            keeps_its_rows: placed.is_some_and(|it| !it.keeps_its_rows.is_empty()),
         }))
     }
 
@@ -236,15 +224,17 @@ fn first_log_id_of(shard: &ServedShard, health: &HealthResponse) -> Option<Strin
 /// How far the copy's log reaches. A primary states its own log tip; a
 /// placed replica the primary position its catch-up has applied through. A
 /// configured copy the plane made a replica follows no primary yet, so it
-/// states none, and neither does a copy that has led since its image: it can
-/// lack rows that came after its cursor, so that cursor says nothing of what
-/// it has, until another image replaces its rows (`PlacedShard::leads`).
+/// states none. A copy that has led since its image (`PlacedShard::leads`)
+/// states its own log tip as a primary does: its cursor says nothing of what
+/// it has, but its log has every record it took, and names the logs it read
+/// before, so the plane can see whether the new primary has all of them.
 pub(super) fn log_position_of(
     role: i32,
     health: &HealthResponse,
     placed: Option<&PlacedShard>,
 ) -> Option<LogPosition> {
-    if role == ShardReplicaRole::Primary as i32 {
+    let led = placed.is_some_and(|placed| placed.leads);
+    if role == ShardReplicaRole::Primary as i32 || led {
         return health.wal_clocked.then(|| LogPosition {
             wal_generation: health.wal_generation,
             clock: health.wal_high_watermark,
@@ -256,4 +246,23 @@ pub(super) fn log_position_of(
     }
     let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;
     placed.filter(known).map(PlacedShard::cursor)
+}
+
+/// The generation and readiness that a served shard reports. A placed copy that keeps
+/// rows the plane's image would replace is not ready. The plane has a record of a child
+/// once it took the split, whatever this node has written down since.
+fn generation_and_ready(
+    shard: &ServedShard,
+    role: i32,
+    record: Option<&ShardReplicaState>,
+    health: &crate::pb::HealthResponse,
+) -> (u64, bool) {
+    let Some(placed) = &shard.placed else {
+        return (health.wal_generation, true);
+    };
+    let is_taken = placed.split_action != 0
+        && record.is_some_and(|record| record.slot_offset == placed.slot_offset);
+    let generation = placed.reported_generation(role == ShardReplicaRole::Primary as i32);
+    let keeps = !placed.keeps_its_rows.is_empty();
+    (generation, placed.ready && !keeps || is_taken)
 }

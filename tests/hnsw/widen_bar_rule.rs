@@ -11,6 +11,7 @@ fn start_for(q: u64, k: u32) -> StartStreamSearch {
         widen_together: Some(StreamWidenOffer {
             max_wait_ms: 60_000,
             best_scores: reported,
+            rows_before_bar: true,
         }),
         ..start(q, None)
     }

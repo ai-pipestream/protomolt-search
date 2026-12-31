@@ -218,3 +218,35 @@ async fn a_shard_holds_what_the_identity_exchange_needs_to_the_query_deadline() 
     let outside = fleet().identity_window_ms();
     assert_eq!(outside, 360_000, "three shard timeouts outside a request");
 }
+
+/// A search ends with the first shard that is silent, and drops its calls to the others.
+/// Those whose time was over with it are silent too, except one it can do without.
+#[tokio::test(start_paused = true)]
+async fn a_silent_shard_tells_of_the_others_whose_calls_are_dropped() {
+    let shards = [A, B, "http://10.0.0.9:9000", "http://10.0.0.10:9000"];
+    let over = CoordinatorServiceImpl::new(shards.map(String::from).to_vec());
+    let request = over.enter_request(RequestAsks::default(), None);
+    let request = request.unwrap().expect("a new request");
+    let now = tokio::time::Instant::now();
+    let silence = || std::future::pending::<Result<Response<()>, Status>>();
+    let call = |shard, seconds| request.shard_call(shard, now + Duration::from_secs(seconds));
+    let (first, second, unneeded, later) = (call(0, 1), call(1, 1), call(2, 1), call(3, 2));
+    let unneeded = unneeded.dispensable();
+    let others = async {
+        tokio::join!(
+            second.answer("a read", silence()),
+            unneeded.answer("a read", silence()),
+            later.answer("a read", silence()),
+        )
+    };
+    let ended = tokio::select! {
+        biased;
+        ended = first.answer("a read", silence()) => ended,
+        _ = others => panic!("one of them has more time"),
+    };
+    assert_eq!(ended.unwrap_err().code(), tonic::Code::DeadlineExceeded);
+    let scope = request.entered().unwrap();
+    let shards = shards.into_iter().enumerate();
+    let silent = shards.map(|(shard, address)| scope.waited_for(shard, address));
+    assert_eq!(silent.collect::<Vec<_>>(), [true, true, false, false]);
+}
