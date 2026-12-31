@@ -32,13 +32,25 @@ fn reported(k: u32) -> u32 {
 }
 
 /// The offer of a query for `k` rows whose shards may wait `max_wait_ms`.
-pub(in crate::coordinator) fn widen_offer(k: u32, max_wait_ms: u32) -> StreamWidenOffer {
+/// With `first_depth` each shard's first beam is that deep, and the bar is
+/// the cap its rows prove (`StreamWidenOffer.first_depth`).
+pub(in crate::coordinator) fn widen_offer(
+    k: u32,
+    max_wait_ms: u32,
+    first_depth: Option<u32>,
+) -> StreamWidenOffer {
     StreamWidenOffer {
         max_wait_ms,
-        best_scores: reported(k),
+        // The cap lies at the answer's last place, which the rows tell.
+        best_scores: if first_depth.is_some() {
+            0
+        } else {
+            reported(k)
+        },
         // A shard that cannot keep its paused walks does the whole work
         // alone rather than skip it: `Together::check_rows` takes its rows.
         rows_before_bar: true,
+        first_depth,
     }
 }
 
@@ -54,7 +66,11 @@ pub(crate) struct Together {
     stood: Vec<bool>,
     /// Per shard, the best scores it reported.
     best: Vec<Vec<f32>>,
+    /// The first beams are shallow, and the bar is the cap their rows prove.
+    caps: bool,
     told: bool,
+    /// The bar the paused shards were told.
+    bar: Option<f32>,
 }
 
 impl Together {
@@ -66,7 +82,9 @@ impl Together {
             paused: vec![None; shards],
             stood: vec![false; shards],
             best: vec![Vec::new(); shards],
+            caps: offer.is_some_and(|offer| offer.first_depth.is_some()),
             told: false,
+            bar: None,
         }
     }
 
@@ -162,9 +180,13 @@ impl Together {
 
     /// The bar of an answer of `k` rows whose `k`-th scores `kth`: none when
     /// the shards have fewer rows between them than it takes.
+    /// Under a first depth it is the cap: just under that `k`-th, which
+    /// rows of the answer prove, whatever the shards find past it.
     pub(in crate::coordinator) fn bar(&self, k: u32, kth: Option<f32>) -> StreamWidenBar {
         let place = bar_place(k as usize);
-        let score = if reported(k) == 0 {
+        let score = if self.caps {
+            kth.map(f32::next_down)
+        } else if reported(k) == 0 {
             kth
         } else {
             self.best_scores(place).get(place - 1).copied()
@@ -172,9 +194,20 @@ impl Together {
         StreamWidenBar { score }
     }
 
-    /// The bar is going out.
-    pub(crate) fn told(&mut self) {
+    /// `bar` is going out.
+    pub(crate) fn told(&mut self, bar: StreamWidenBar) {
         self.told = true;
+        self.bar = bar.score;
+    }
+
+    /// Whether the first beams are shallow and the bar is their cap.
+    pub(crate) fn caps(&self) -> bool {
+        self.caps
+    }
+
+    /// The bar the paused shards were told, if any was.
+    pub(crate) fn told_bar(&self) -> Option<f32> {
+        self.bar
     }
 }
 
@@ -194,7 +227,7 @@ impl StreamFanout {
         bar: StreamWidenBar,
         deadline: tokio::time::Instant,
     ) -> Vec<usize> {
-        together.told();
+        together.told(bar);
         let mut sends: Vec<_> = together
             .shards()
             .into_iter()
@@ -242,7 +275,7 @@ mod tests {
             (1000, 1000, 0),
         ] {
             assert_eq!(bar_place(k), place, "k = {k}");
-            assert_eq!(widen_offer(k as u32, 7).best_scores, asked, "k = {k}");
+            assert_eq!(widen_offer(k as u32, 7, None).best_scores, asked, "k = {k}");
         }
         // What every child reports to a relay reaches as deep as the bar.
         assert!((1..100).all(|k| relayed_scores(k) >= bar_place(k as usize)));
@@ -250,7 +283,7 @@ mod tests {
 
     #[test]
     fn the_bar_is_that_place_among_what_all_shards_report() {
-        let mut together = Together::new(3, Some(&widen_offer(2, 7)));
+        let mut together = Together::new(3, Some(&widen_offer(2, 7, None)));
         together.finished(0, &mut summary(&[0.9, 0.5]));
         assert_eq!(together.bar(2, Some(0.5)).score, None, "two rows of four");
         let unsettled = StreamUnsettled {
@@ -276,10 +309,10 @@ mod tests {
         for takes_rows in [false, true] {
             let offer = StreamWidenOffer {
                 rows_before_bar: takes_rows,
-                ..widen_offer(2, 7)
+                ..widen_offer(2, 7, None)
             };
             assert!(
-                widen_offer(2, 7).rows_before_bar,
+                widen_offer(2, 7, None).rows_before_bar,
                 "a coordinator takes them"
             );
             let mut together = Together::new(2, Some(&offer));
@@ -294,8 +327,26 @@ mod tests {
                 assert!(refused.message().contains("while its scan was paused"));
             }
             together.check_rows(1).unwrap();
-            together.told();
+            together.told(StreamWidenBar { score: None });
             together.check_rows(0).unwrap();
+        }
+    }
+
+    /// Under a first depth the bar is the cap: just under the answer's
+    /// `k`-th row, at every `k`, and no shard reports scores for it.
+    #[test]
+    fn a_first_depth_bar_is_just_under_the_kth_row() {
+        for k in [1, 10, 100, 1000] {
+            let offer = widen_offer(k, 7, Some(4));
+            assert_eq!(offer.best_scores, 0, "k = {k}");
+            assert_eq!(offer.first_depth, Some(4));
+            let mut together = Together::new(2, Some(&offer));
+            assert_eq!(together.bar(k, None).score, None, "too few rows");
+            let bar = together.bar(k, Some(0.5));
+            assert_eq!(bar.score, Some(0.5f32.next_down()), "k = {k}");
+            assert_eq!(together.told_bar(), None);
+            together.told(bar);
+            assert_eq!(together.told_bar(), bar.score);
         }
     }
 }

@@ -109,7 +109,7 @@ impl StreamRun<'_> {
     /// at or over it, so a pruned row ranks behind them all. Rows that raised
     /// a shared floor may have been set aside since, with the copy of a shard
     /// that failed.
-    fn proves(&mut self, cap: Option<f32>) -> bool {
+    pub(super) fn proves(&mut self, cap: Option<f32>) -> bool {
         let Some(cap) = cap else {
             return true;
         };

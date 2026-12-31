@@ -361,6 +361,9 @@ pub struct CoordinatorServiceImpl {
     stream_search: bool,
     /// Under `stream_search`, stream searches that walk an HNSW graph too.
     stream_hnsw: bool,
+    /// A streamed `SEEDED_CAP` search measures its cap by a seed pass, not
+    /// from its streams' first beams.
+    stream_seed_pass: bool,
     /// Run `Bm25Search` over the exact `Bm25QueryStream` candidate protocol
     /// instead of unary per-shard top-k rounds, verifying score-space
     /// fingerprints and completion certificates across all shards.

@@ -29,9 +29,33 @@ struct ShardRecord {
 pub(crate) struct HealthLedger {
     events: AtomicU64,
     shards: Mutex<HashMap<String, ShardRecord>>,
+    /// Searches left that measure a seeded cap by a seed pass, because a
+    /// shard refused a first depth (`StreamWidenOffer.first_depth`).
+    seed_pass_for: AtomicU64,
 }
 
+/// How many searches after a refusal of a first depth take the seed pass
+/// before one asks again: an upgrade that is still going on costs one in
+/// this many a refused round trip.
+pub(crate) const SEED_PASS_AFTER_REFUSAL: u64 = 1024;
+
 impl HealthLedger {
+    /// A shard refused a first depth: it runs a version that predates it.
+    pub(crate) fn refused_first_depth(&self) {
+        self.seed_pass_for
+            .store(SEED_PASS_AFTER_REFUSAL, Ordering::Release);
+    }
+
+    /// Whether this search measures its seeded cap by a seed pass, since a
+    /// shard refused a first depth not long ago. Counts the search.
+    pub(crate) fn takes_seed_pass(&self) -> bool {
+        self.seed_pass_for
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+    }
+
     fn record(&self, primary: &str, apply: impl FnOnce(&mut ShardRecord, u64)) {
         let event = self.events.fetch_add(1, Ordering::AcqRel) + 1;
         let mut shards = self.shards.lock().expect("health ledger poisoned");

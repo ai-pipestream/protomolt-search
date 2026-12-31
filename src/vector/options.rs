@@ -225,6 +225,11 @@ pub struct VectorSearchOptions<'a> {
     /// then widens to `candidate_depth` with the live floor pruning the
     /// walk. Ignored by every other search.
     pub share_first: Option<ShareFirst>,
+    /// A streamed graph walk that pauses whenever its first beam, of
+    /// `candidate_depth`, is full, and goes on to this depth once it is told
+    /// the floor every shard's rows prove, pruning under that floor with a
+    /// routing margin. Ignored by every other search.
+    pub deepen_to: Option<usize>,
 }
 
 /// The share-sized first beam of a streamed walk:

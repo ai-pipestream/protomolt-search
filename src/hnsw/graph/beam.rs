@@ -307,8 +307,8 @@ impl Beam {
         self.ef
     }
 
-    pub(super) fn double(&mut self) {
-        self.ef *= 2;
+    pub(super) fn widen_to(&mut self, width: usize) {
+        self.ef = self.ef.max(width);
     }
 
     pub(super) fn is_full(&self, scratch: &Scratch) -> bool {

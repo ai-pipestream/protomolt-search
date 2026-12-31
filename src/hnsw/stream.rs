@@ -586,8 +586,10 @@ impl DeferredWalks {
 /// The rank of the local floor a single-query pruning stream tracks for
 /// the shard's later segments; `None` when nothing will read it.
 fn local_top_k(options: &VectorSearchOptions<'_>, query_count: usize) -> Option<usize> {
+    // A first beam that goes on under the shared bar keeps no local floor.
     options
         .floor_prune
         .filter(|spec| spec.enabled && spec.floor_k > 0 && query_count == 1)
+        .filter(|_| options.deepen_to.is_none())
         .map(|spec| spec.floor_k)
 }

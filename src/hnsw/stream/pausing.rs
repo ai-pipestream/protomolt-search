@@ -6,7 +6,7 @@
 use std::cell::Cell;
 
 use crate::vector::{
-    Mask, VectorError, VectorSearchOptions, VectorStreamBatch, VectorStreamControl,
+    FloorPruneSpec, Mask, VectorError, VectorSearchOptions, VectorStreamBatch, VectorStreamControl,
     VectorStreamEndReason, VectorStreamSummary,
 };
 
@@ -21,6 +21,9 @@ use super::DeferredWalks;
 pub(super) struct Pausing {
     /// How many of its best scores it reports.
     report: usize,
+    /// The beam a first beam that settled goes on to once it is told the
+    /// floor (`VectorSearchOptions::deepen_to`).
+    full: Option<usize>,
     best: Vec<f32>,
     walk: Option<graph::PausedWalk>,
 }
@@ -80,7 +83,10 @@ impl DeferredWalks {
     pub(super) fn settle(&self, depth: usize) -> Settle {
         Settle {
             rows: HnswIndex::settle_rows(depth),
-            otherwise: match self.pausing {
+            otherwise: match &self.pausing {
+                Some(Pausing {
+                    full: Some(width), ..
+                }) => Unsettled::PauseFull(*width),
                 Some(_) => Unsettled::Pause,
                 None => Unsettled::Widen,
             },
@@ -123,9 +129,17 @@ impl HnswIndex {
                 "an opportunistic or share-first walk does not pause",
             ));
         }
+        let full = match options.deepen_to {
+            Some(deep) => match self.deepened(&options, deep)? {
+                Some(width) => Some(width),
+                None => return self.at_full_depth(query, options, deep, sink, control),
+            },
+            None => None,
+        };
         let mut aside = DeferredWalks {
             pausing: Some(Pausing {
                 report,
+                full,
                 ..Default::default()
             }),
             ..Default::default()
@@ -134,6 +148,43 @@ impl HnswIndex {
         let pausing = aside.pausing.unwrap_or_default();
         let paused = pausing.walk.filter(|_| summary.completed).map(PausedQuery);
         Ok((summary, pausing.best, paused))
+    }
+
+    /// The beam a first beam under `options` goes on to for `deep` rows, when
+    /// that is at least twice as wide: a wider beam by less than one doubling
+    /// saves too little to wait for the other shards. `None` otherwise.
+    fn deepened(
+        &self,
+        options: &VectorSearchOptions<'_>,
+        deep: usize,
+    ) -> Result<Option<usize>, VectorError> {
+        let first = self.stream_ef(options)?;
+        let width = self.query_beam(deep);
+        Ok((width >= first.saturating_mul(2)).then_some(width))
+    }
+
+    /// The walk a first beam not worth pausing gives way to: the whole
+    /// depth at once, with nothing pruned, as a walk without a floor goes.
+    fn at_full_depth(
+        &self,
+        query: &[f32],
+        options: VectorSearchOptions<'_>,
+        deep: usize,
+        sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
+        control: &mut dyn FnMut() -> VectorStreamControl,
+    ) -> Result<(VectorStreamSummary, Vec<f32>, Option<PausedQuery>), VectorError> {
+        let options = VectorSearchOptions {
+            candidate_depth: Some(deep),
+            deepen_to: None,
+            floor_prune: options.floor_prune.map(|spec| FloorPruneSpec {
+                enabled: false,
+                ..spec
+            }),
+            ..options
+        };
+        let mut aside = DeferredWalks::default();
+        let summary = self.stream_walks(query, options, &mut aside, sink, control)?;
+        Ok((summary, Vec::new(), None))
     }
 
     /// [`Self::stream_pausing`] for a graph no paused walk can outlast the
@@ -183,6 +234,10 @@ impl HnswIndex {
         sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &mut dyn FnMut() -> VectorStreamControl,
     ) -> Result<Resumed, VectorError> {
+        let options = VectorSearchOptions {
+            candidate_depth: options.deepen_to.or(options.candidate_depth),
+            ..options
+        };
         let ef = self.stream_ef(&options)?;
         let node_bits = self.node_allow_bits(options.allow)?;
         let options = match &node_bits {
@@ -199,20 +254,38 @@ impl HnswIndex {
         let sends_from = bar;
         let bar = ((f64::from(bar) - slack) as f32).next_down();
         let depth = options.candidate_depth.unwrap_or(ef);
+        let (settle, prune, clamp) = match options.deepen_to {
+            // The bar is the floor every shard's rows prove: the walk goes on
+            // to its whole depth, pruning under it with a routing margin.
+            Some(deep) => {
+                let width = self.query_beam(deep);
+                let mut clamp = super::cap_margin::clamp_under(sends_from, width, &options);
+                clamp.offer_all(paused.0.scores());
+                let settle = Settle {
+                    rows: Self::settle_rows(deep),
+                    otherwise: Unsettled::Deepen(width),
+                };
+                (settle, sends_from, Some(clamp))
+            }
+            None => {
+                let settle = Settle {
+                    rows: Self::settle_rows(depth),
+                    otherwise: Unsettled::WidenFrom(bar),
+                };
+                let prune = options.prune_floor.unwrap_or(f32::NEG_INFINITY);
+                (settle, prune, None)
+            }
+        };
         let plan = Plan {
-            settle: Some(Settle {
-                rows: Self::settle_rows(depth),
-                otherwise: Unsettled::WidenFrom(bar),
-            }),
+            settle: Some(settle),
             ..self.plan(ef, &options)?
         };
-        let prune = options.prune_floor.unwrap_or(f32::NEG_INFINITY);
         let mut floor = options
             .minimum_score
             .unwrap_or(f32::NEG_INFINITY)
             .max(sends_from);
         Ok(with_scratch(|scratch| {
-            let mut hook = StreamHook::new(
+            let hook = StreamHook::new(
                 (0, query),
                 self.node_to_row_slice(),
                 (prune, &mut floor),
@@ -221,6 +294,10 @@ impl HnswIndex {
                 sink,
                 control,
             );
+            let mut hook = match clamp {
+                Some(clamp) => hook.with_cap_clamp(clamp),
+                None => hook,
+            };
             let stats = self.go_on_plan(query, ef, &plan, paused.0, scratch, &mut hook);
             hook.flush();
             Resumed {

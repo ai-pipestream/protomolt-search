@@ -25,7 +25,7 @@ use crate::pb::{FloorPruneMode, QueryStage};
 /// rare. That is about the depth's size, not about what a graph walk of that
 /// width finds, which is what a higher `percent` buys. An unknown share
 /// counts as the whole fleet.
-pub(super) fn seed_depth(k: u32, shares: &[Option<u32>], percent: u32) -> u32 {
+pub(in crate::coordinator) fn seed_depth(k: u32, shares: &[Option<u32>], percent: u32) -> u32 {
     if k == 0 {
         return 0;
     }

@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicU32;
 
 use super::*;
 pub(super) use dispatch::{CopiesAsked, ShardDispatch, ShardDone, VectorAsk};
-pub(super) use seeded::{Seed, PASSES_UNDER_A_CAP};
+pub(super) use seeded::{seed_depth, Seed, PASSES_UNDER_A_CAP};
 
 /// Which of a shard's two copies an attempt asks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

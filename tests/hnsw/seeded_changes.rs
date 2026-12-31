@@ -22,6 +22,8 @@ use std::path::Path;
 
 #[path = "../common/dir.rs"]
 pub(super) mod dir;
+#[path = "seeded_first_depth.rs"]
+mod first_depth;
 use dir::{tempdir, TestDir};
 
 /// Rows deleted before any request, so a compaction numbers the rest anew.

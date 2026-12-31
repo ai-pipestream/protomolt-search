@@ -184,6 +184,11 @@ impl StreamRun<'_> {
         shard: usize,
         error: Status,
     ) -> Result<(), Status> {
+        // A shard that predates a first depth refuses it: the query is asked
+        // again with a seed pass, rather than answered without the shard.
+        if self.together.caps() && super::capped::refuses_first_depth(&error) {
+            return Err(shard_failure(shard, &error));
+        }
         if self.fail_over(shard, &error) {
             return Ok(());
         }

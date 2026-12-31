@@ -12,6 +12,7 @@ fn start_for(q: u64, k: u32) -> StartStreamSearch {
             max_wait_ms: 60_000,
             best_scores: reported,
             rows_before_bar: true,
+            first_depth: None,
         }),
         ..start(q, None)
     }

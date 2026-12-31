@@ -61,6 +61,7 @@ pub(super) fn shard_filters(start: &crate::pb::StartShardSearch) -> RequestFilte
         floor_prune_mode: crate::pb::FloorPruneMode::Unspecified,
         seed_depth_percent: None,
         prune_floor: start.prune_floor,
+        first_depth: None,
         rows_since: super::rows_versions::by_child(&start.rows_since),
         max_opportunistic_hops: start.max_opportunistic_hops,
         include_rerank_candidate: start.include_rerank_candidate,

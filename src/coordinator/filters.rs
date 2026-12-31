@@ -47,6 +47,10 @@ pub struct RequestFilters {
     /// A deterministic floor forwarded to the shards
     /// (`StartShardSearch.prune_floor`): a seeded cap, or a parent's.
     pub prune_floor: Option<f32>,
+    /// The depth of the first beam a streamed `SEEDED_CAP` fan-out measures
+    /// its cap from (`StreamWidenOffer.first_depth`); only a root
+    /// coordinator sets it, for its own run.
+    pub first_depth: Option<u32>,
     /// Per shard, the version an earlier pass read, whose rows the answer is
     /// to account for (`StartShardSearch.rows_since`).
     pub rows_since: RowsSince,
@@ -163,6 +167,7 @@ impl RequestFilters {
             floor_prune_mode: crate::pb::FloorPruneMode::Unspecified,
             seed_depth_percent: None,
             prune_floor: None,
+            first_depth: None,
             rows_since: RowsSince::default(),
             max_opportunistic_hops: None,
             include_rerank_candidate: false,

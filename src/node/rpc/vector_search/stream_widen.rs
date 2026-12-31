@@ -16,7 +16,7 @@ use crate::hnsw::Resumed;
 use crate::node::*;
 use crate::pb::{StartStreamSearch, StreamUnsettled, StreamWidenBar, StreamWidening};
 use crate::segmented_vectors::{FirstPass, PausedScan};
-use crate::vector::{QualityContract, VectorError, VectorStreamBatch};
+use crate::vector::{FloorPruneSpec, QualityContract, VectorError, VectorStreamBatch};
 
 #[cfg(test)]
 #[path = "stream_widen_count_tests.rs"]
@@ -31,12 +31,20 @@ pub(crate) fn check_widen_offer(start: &StartStreamSearch) -> Result<(), Status>
         (start.collapse_parents, "collapse_parents"),
         (start.identity_limits.is_some(), "identity_limits"),
         (
-            crate::vector::FloorPruneSpec::asked(
+            FloorPruneSpec::asked(
                 start.floor_prune,
                 start.floor_greediness_ppm,
                 start.floor_clamp_min,
-            ),
-            "floor pruning",
+            ) && offer.first_depth.is_none(),
+            "floor pruning without first_depth",
+        ),
+        (
+            offer.first_depth.is_some() && start.prune_floor.is_some(),
+            "a prune_floor beside first_depth",
+        ),
+        (
+            offer.first_depth.is_some() && offer.best_scores > 0,
+            "best_scores beside first_depth",
         ),
         (
             start.max_opportunistic_hops.is_some(),
@@ -53,6 +61,14 @@ pub(crate) fn check_widen_offer(start: &StartStreamSearch) -> Result<(), Status>
     if offer.max_wait_ms == 0 {
         return Err(Status::invalid_argument(
             "widen_together.max_wait_ms must be at least 1",
+        ));
+    }
+    if offer
+        .first_depth
+        .is_some_and(|first| first == 0 || first > start.candidate_depth.unwrap_or(0))
+    {
+        return Err(Status::invalid_argument(
+            "widen_together.first_depth must be at least 1 and at most candidate_depth",
         ));
     }
     if offer.best_scores > start.candidate_depth.unwrap_or(0) {
@@ -111,6 +127,7 @@ pub(super) fn first_pass(
     let walks = index.descriptor().quality_contract == QualityContract::ConfiguredAnn;
     let offer = ctx.start.widen_together.filter(|_| walks);
     let report = offer.map_or(0, |offer| offer.best_scores as usize);
+    let options = first_beam(options, offer.and_then(|offer| offer.first_depth));
     let mut pass = if let Some(segments) = index.as_segmented().filter(|_| offer.is_some()) {
         segments.stream_pausing(query, options, report, sink, control)?
     } else if let Some(graph) = index.as_hnsw().filter(|_| offer.is_some()) {
@@ -142,6 +159,36 @@ pub(super) fn first_pass(
         }
     }
     Ok((pass, held))
+}
+
+/// The options of a walk's first beam when the offer names its depth: the
+/// walk pauses there, to go on to the depth it was asked for. The first
+/// beam prunes under no floor: a beam a floor cut short could neither pause
+/// nor go deeper, and would end at the first depth.
+fn first_beam(options: VectorSearchOptions<'_>, first: Option<u32>) -> VectorSearchOptions<'_> {
+    let Some(first) = first else {
+        return options;
+    };
+    VectorSearchOptions {
+        candidate_depth: Some(first as usize),
+        floor_prune: options.floor_prune.map(|spec| FloorPruneSpec {
+            enabled: false,
+            ..spec
+        }),
+        ..deepening(options, Some(first))
+    }
+}
+
+/// `options` for a scan whose offer names a first depth: it goes on to the
+/// depth it was asked for once it is told the bar.
+pub(super) fn deepening(
+    options: VectorSearchOptions<'_>,
+    first: Option<u32>,
+) -> VectorSearchOptions<'_> {
+    VectorSearchOptions {
+        deepen_to: first.and(options.candidate_depth),
+        ..options
+    }
 }
 
 /// What a scan leaves beside its summary when some of its walks paused.

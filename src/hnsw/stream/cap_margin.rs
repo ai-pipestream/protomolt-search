@@ -8,7 +8,9 @@
 //! best `found + room` rows it has scored, where `found` counts the rows at
 //! or above the floor and `room` is the larger of [`MARGIN_ROWS`] and
 //! [`MARGIN_GROW`] times `found`; the floor prunes only below the last of
-//! them.
+//! them. A request's floor greediness `g` (`floor_greediness_ppm`) keeps
+//! `1 - g` of that room: a greedy walk trades rows for speed, and one with
+//! `g = 1` prunes at the floor itself.
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
@@ -61,7 +63,11 @@ impl CapClamp {
         let score = Score(score);
         if self.best.len() < self.r {
             self.best.push(Reverse(score));
-        } else if self.best.peek().is_some_and(|Reverse(worst)| score > *worst) {
+        } else if self
+            .best
+            .peek()
+            .is_some_and(|Reverse(worst)| score > *worst)
+        {
             if let Some(Reverse(out)) = self.best.pop() {
                 self.rest.push(out);
             }
@@ -72,6 +78,13 @@ impl CapClamp {
         if score.0 >= self.floor {
             self.found += 1;
             self.widen();
+        }
+    }
+
+    /// What [`Self::offer`] does for each of `scores`.
+    pub(in crate::hnsw) fn offer_all(&mut self, scores: impl Iterator<Item = f32>) {
+        for score in scores {
+            self.offer(score);
         }
     }
 
@@ -127,7 +140,17 @@ impl Ord for Score {
 /// fixed prune floor cuts it.
 pub(super) fn cap_clamp(options: &VectorSearchOptions<'_>, ef: usize) -> Option<CapClamp> {
     let floor = options.prune_floor.filter(|floor| floor.is_finite())?;
-    Some(CapClamp::new(floor, shape(), ef))
+    Some(clamp_under(floor, ef, options))
+}
+
+/// The margin of a walk with beam `ef` under `floor`, for the floor
+/// greediness of `options`.
+pub(super) fn clamp_under(floor: f32, ef: usize, options: &VectorSearchOptions<'_>) -> CapClamp {
+    let greediness = options.floor_prune.map_or(0, |spec| spec.greediness_ppm);
+    let keep = 1.0 - (f64::from(greediness) / 1_000_000.0).clamp(0.0, 1.0);
+    let (rows, grow) = shape();
+    let rows = (rows as f64 * keep) as usize;
+    CapClamp::new(floor, (rows, grow * keep), ef)
 }
 
 /// [`MARGIN_ROWS`] and [`MARGIN_GROW`], or for measurement
@@ -145,4 +168,40 @@ fn shape() -> (usize, f64) {
         let grow = var("PROTOMOLT_TRIAL_CAP_MARGIN_GROW").and_then(|v| v.parse().ok());
         (rows.unwrap_or(MARGIN_ROWS), grow.unwrap_or(MARGIN_GROW))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vector::FloorPruneSpec;
+
+    fn greedy(greediness_ppm: u32) -> VectorSearchOptions<'static> {
+        VectorSearchOptions::new().with_floor_prune(FloorPruneSpec {
+            enabled: true,
+            floor_k: 10,
+            share_ppm: 1_000_000,
+            greediness_ppm,
+            clamp_min: 1,
+        })
+    }
+
+    /// Three rows over the floor and ten under it: the margin keeps the walk
+    /// whole, a greedy walk prunes at its third best row, and a half greedy
+    /// one keeps half the room.
+    #[test]
+    fn greediness_trades_the_margin_away() {
+        let scores = [0.9, 0.8, 0.7]
+            .into_iter()
+            .chain((0..10).map(|i| 0.4 - i as f32 / 100.0));
+        let bound = |options: &VectorSearchOptions<'_>| {
+            let mut clamp = clamp_under(0.5, 1_000, options);
+            clamp.offer_all(scores.clone());
+            (clamp.bound(), clamp.r)
+        };
+        assert_eq!(bound(&VectorSearchOptions::new()), (None, 73));
+        assert_eq!(bound(&greedy(0)), (None, 73));
+        assert_eq!(bound(&greedy(1_000_000)), (Some(0.7), 3));
+        let (half, r) = bound(&greedy(500_000));
+        assert_eq!((half, r), (None, 37));
+    }
 }

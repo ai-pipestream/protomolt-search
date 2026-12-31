@@ -23,11 +23,14 @@ use tonic::codegen::{http, Service};
 use tonic::{Code, Status};
 
 mod answers;
+mod old_version;
 mod paused;
+mod starts;
 use answers::{
-    broken_answer, failed_after_rows, failed_at_end, opening_start, rows_then_failed, slow_answer,
+    broken_answer, failed_after_rows, failed_at_end, rows_then_failed, slow_answer,
     stalled_after_rows, Cut,
 };
+pub use old_version::OLD_VERSION_REFUSAL;
 pub use paused::FAILED_AFTER_PAUSE;
 use paused::{after_pause, AfterPause};
 
@@ -60,6 +63,8 @@ enum Fault {
     /// Pass the call to the node and hold its answer back this long once
     /// it carries more than floors.
     SlowAnswer(std::time::Duration),
+    /// Serve `StreamSearch` as a node that predates a first depth.
+    OldVersion,
 }
 
 /// A `SearchShard` answer of one floor, sent once `calls` calls of that
@@ -381,30 +386,6 @@ impl Faults {
         self.plan().starts.iter().map(windows).collect()
     }
 
-    /// The `Start` each `StreamSearch` call opened with, in the order they
-    /// arrived.
-    pub fn starts(&self) -> Vec<StartStreamSearch> {
-        self.plan().starts.clone()
-    }
-
-    /// `request` with its first message read for the `Start` it opens with,
-    /// which is recorded as the node takes the message.
-    fn watch_start(&self, request: http::Request<Body>) -> http::Request<Body> {
-        use http_body_util::BodyExt;
-        let faults = self.clone();
-        let mut first = true;
-        request.map(|body| {
-            Body::new(body.map_frame(move |frame| {
-                if let Some(data) = frame.data_ref().filter(|_| first) {
-                    first = false;
-                    let start = opening_start(data);
-                    faults.plan().starts.push(start);
-                }
-                frame
-            }))
-        })
-    }
-
     /// How many calls of the RPC named `rpc` arrived, refused ones included.
     pub fn calls(&self, rpc: &str) -> usize {
         self.plan().calls.get(rpc).copied().unwrap_or(0)
@@ -519,6 +500,7 @@ where
                 })
             }
             Some(Fault::Break) => Box::pin(async { Ok(broken_answer()) }),
+            Some(Fault::OldVersion) => Box::pin(old_version::answer(self.clone(), request)),
             Some(Fault::FloorFirst(fault)) => Box::pin(async move { Ok(fault.answer().await) }),
             Some(Fault::FailAtEnd(code)) => {
                 let answer = self.clone().pass(request);
@@ -537,8 +519,8 @@ where
                 Box::pin(async move { Ok(rows_then_failed((rpc, cut), answer.await?, code)) })
             }
             Some(Fault::AfterPause(then)) => {
-                let answer = self.clone().pass(request);
-                Box::pin(async move { Ok(after_pause(answer.await?, then)) })
+                let (faults, answer) = (self.faults.clone(), self.clone().pass(request));
+                Box::pin(async move { Ok(after_pause(answer.await?, then, faults)) })
             }
             Some(Fault::SlowStart(delay)) => {
                 let answer = self.clone().pass(request);

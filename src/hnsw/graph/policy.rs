@@ -187,6 +187,12 @@ pub enum Unsettled {
     Pause,
     /// Widen while a row found late scores at least this much, else end.
     WidenFrom(f32),
+    /// Widen as [`Unsettled::Widen`] does, and once settled with a full
+    /// beam narrower than this one, pause: a first beam that goes on to
+    /// this beam once a floor is known.
+    PauseFull(usize),
+    /// Go on once to this beam, then widen as [`Unsettled::Widen`] does.
+    Deepen(usize),
 }
 
 impl Settle {

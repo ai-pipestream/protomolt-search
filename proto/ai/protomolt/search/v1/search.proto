@@ -2433,6 +2433,13 @@ message StreamWidenOffer {
   // what it knows alone, and counts as `StreamWidening.at_once`. Without
   // this its answer up to the pause stands (`skipped_wait_ended`).
   bool rows_before_bar = 3;
+  // A pruning walk's first beam: the shard walks this deep, at most
+  // `candidate_depth`, pauses with every walk whose beam is full, and once
+  // told the bar goes on to `candidate_depth`, pruning under the bar. The
+  // caller sets the bar just under the `k`-th best of the rows the first
+  // beams sent, so at least `k` rows of the answer score at or above it. A
+  // shard that does not serve it refuses the Start.
+  optional uint32 first_depth = 4;
 }
 
 // A shard's first beam is done and some of its walks have not settled. They

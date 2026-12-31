@@ -9,14 +9,15 @@ impl StreamQuery<'_> {
     /// single shard knows all there is to know, and a walk the shared floor
     /// may cut reports scores that depend on when the floor came. Only a
     /// stream of plain rows widens together: a collapse or a fusion leg widens
-    /// on its own.
+    /// on its own. A pruning walk waits only when its first beam measures
+    /// the cap (`RequestFilters::first_depth`).
     pub(super) fn widens_together(&self, asked: usize) -> bool {
         let filters = self.filters;
         asked > 1
             && !filters.widen_alone
             && self.collect == Collect::Rows
             && !filters.include_rerank_candidate
-            && !filters.prunes()
+            && (!filters.prunes() || filters.first_depth.is_some())
             && filters.share_first_lambda.is_none()
             && filters.max_opportunistic_hops.is_none()
             && !filters.exact_fp32_scan

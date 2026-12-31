@@ -78,6 +78,7 @@ fn offer(rows_before_bar: bool) -> Option<StreamWidenOffer> {
         max_wait_ms: 600_000,
         best_scores: DEPTH,
         rows_before_bar,
+        first_depth: None,
     })
 }
 

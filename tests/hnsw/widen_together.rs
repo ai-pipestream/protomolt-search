@@ -20,6 +20,8 @@ use tonic::Streaming;
 
 #[path = "widen_bar_rule.rs"]
 mod bar_rule;
+#[path = "widen_first_depth.rs"]
+mod first_depth;
 #[path = "widen_outdated.rs"]
 mod outdated;
 #[path = "widen_relay.rs"]
@@ -120,6 +122,7 @@ fn offer(max_wait_ms: u32) -> Option<StreamWidenOffer> {
         max_wait_ms,
         best_scores: K,
         rows_before_bar: true,
+        first_depth: None,
     })
 }
 

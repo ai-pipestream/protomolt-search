@@ -909,6 +909,28 @@ always be recovered from a response (`BOUNDED_SHARED` below).
   can ask each about its own; it accounts for its rows when the same children
   answer both passes and each does.
 
+  A streamed search whose shards widen together measures the cap without a
+  separate seed pass. Each shard's first beam is `gateK(k, p)` deep
+  (`StreamWidenOffer.first_depth`): it widens as any walk does until it has
+  settled at that depth, and pauses there. Once every shard has paused or
+  finished, the coordinator tells them a bar just under the `k`-th best of the
+  rows the first beams sent, and each goes on from its paused beam to the
+  request's depth, pruning under that bar. So no walk runs twice. Under the
+  bar the walk keeps a routing margin: it prunes only below the last of its
+  best `found + max(64, 6 found)` scored rows, `found` counting those at or
+  over the bar, since a walk cut at the bar itself ends right at the rows it
+  has to return and misses some of them. A request's floor greediness `g`
+  keeps `1 - g` of that margin, so a greedy request prunes at the bar. A
+  graph whose full beam is less than twice its first one gains too little
+  from the wait: it walks the whole depth at once, pruning nothing. The rows
+  the bar came from are in the answer; when a failed copy leaves fewer than
+  `k` of them at or over it, the run is dropped and runs again as
+  `LOCAL_ONLY` (`seeded_cap_dropped`). A node or relay of a version that
+  predates first depths refuses the offer: the coordinator serves that search
+  with the seed pass, and the next 1,024 searches too, before it offers a
+  first depth again. `CoordinatorServiceImpl::with_stream_seed_pass` asks for
+  the seed pass always.
+
   When `k` rows of the main pass and the seed score at or over the cap, ties
   included, a row the cap filtered out scores under all `k` and cannot be in
   the answer, whatever rows the cap was first measured on. A stream also needs

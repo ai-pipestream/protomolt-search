@@ -1,5 +1,6 @@
 //! Shared streaming lifecycle with separate row and parent collectors.
 
+mod capped;
 mod collect;
 mod finish;
 mod seeded;
@@ -458,6 +459,9 @@ impl CoordinatorServiceImpl {
             return Ok(StreamRunResult::empty());
         }
         self.ensure_shard_vector_rows().await?;
+        if let Some(filters) = self.capped_together(query) {
+            return self.run_capped(query, &filters).await;
+        }
         let Some(seed) = self.stream_seed(query).await? else {
             return self.run_unseeded(query, &KnownCopies::of(self)).await;
         };
@@ -555,7 +559,7 @@ impl CoordinatorServiceImpl {
         .asking(copies)
         .opened_by(mask);
         let widens = query.widens_together(completion.remaining);
-        let offer = widens.then(|| widen_offer(query.k, timeout_ms));
+        let offer = widens.then(|| widen_offer(query.k, timeout_ms, query.filters.first_depth));
         let open = open.with_widen_together(offer);
         let fanout = self.open_stream_context(open, mask)?;
         Ok(StreamRun {

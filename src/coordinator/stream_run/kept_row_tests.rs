@@ -86,7 +86,7 @@ fn two_shard_run_over(query: StreamQuery<'_>, lane: usize) -> (StreamRun<'_>, Sh
         together: Together::new(
             2,
             (query.widens_together(2))
-                .then(|| crate::coordinator::stream_transport::widen_offer(query.k, 1_000))
+                .then(|| crate::coordinator::stream_transport::widen_offer(query.k, 1_000, None))
                 .as_ref(),
         ),
         known: CoordinatorServiceImpl::filter_known(query.filters, None),

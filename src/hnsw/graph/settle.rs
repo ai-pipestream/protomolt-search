@@ -102,6 +102,12 @@ pub(in crate::hnsw) struct PausedWalk {
 }
 
 impl PausedWalk {
+    /// The traversal score of every allowed row the walk scored.
+    pub(in crate::hnsw) fn scores(&self) -> impl Iterator<Item = f32> + '_ {
+        let entered = self.found.entered.iter().map(|key| key.scored().score);
+        entered.chain(self.found.turned_away.iter().map(|row| row.score))
+    }
+
     /// The memory it holds.
     pub(in crate::hnsw) fn bytes(&self) -> usize {
         self.found.bytes()
@@ -132,23 +138,42 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         if stats.doublings == MAX_DOUBLINGS || beam.cut_short() || !beam.is_full(scratch) {
             return false;
         }
+        if let Unsettled::Deepen(width) = settle.otherwise {
+            if beam.width() < width {
+                beam.widen_to(width);
+                if let Some(next) = next {
+                    scratch.cand.push(next);
+                }
+                scratch.refill(beam.width(), search.allow);
+                return true;
+            }
+        }
         let best = settle.rows.min(scratch.res.len());
         let Some(last) = scratch.res.nth_best(best, &mut scratch.ranks) else {
             return false;
         };
         if scratch.found.late(last) * 100 <= best * LATE_PERCENT {
+            // A first beam that settled goes on deeper once it is told.
+            if let Unsettled::PauseFull(width) = settle.otherwise {
+                if beam.width() < width {
+                    scratch.pause(beam, next, stats.doublings);
+                }
+            }
             return false;
         }
         match settle.otherwise {
             Unsettled::WidenFrom(bar) if !scratch.found.late_from(bar) => return false,
-            Unsettled::Widen | Unsettled::WidenFrom(_) => {}
+            Unsettled::Widen
+            | Unsettled::WidenFrom(_)
+            | Unsettled::Deepen(_)
+            | Unsettled::PauseFull(_) => {}
             Unsettled::Pause => {
                 scratch.pause(beam, next, stats.doublings);
                 return false;
             }
         }
         stats.doublings += 1;
-        beam.double();
+        beam.widen_to(beam.width() * 2);
         if let Some(next) = next {
             scratch.cand.push(next);
         }

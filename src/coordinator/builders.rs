@@ -42,6 +42,7 @@ impl CoordinatorServiceImpl {
             health: Arc::new(health_ledger::HealthLedger::default()),
             stream_search: STREAM_SEARCH_BY_DEFAULT,
             stream_hnsw: STREAM_HNSW_BY_DEFAULT,
+            stream_seed_pass: false,
             bm25_stream: BM25_STREAM_BY_DEFAULT,
             knobs: knobs::defaults(),
             max_rerank_bytes: DEFAULT_MAX_RERANK_BYTES,
@@ -145,6 +146,16 @@ impl CoordinatorServiceImpl {
     /// the embedded engine all start from [`STREAM_HNSW_BY_DEFAULT`].
     pub fn with_stream_hnsw(mut self, on: bool) -> Self {
         self.stream_hnsw = on;
+        self
+    }
+
+    /// Measure the cap of a streamed `SEEDED_CAP` search by a seed pass
+    /// before the streams open, rather than from the rows of their first
+    /// beams (`StreamWidenOffer.first_depth`). Off unless turned on here;
+    /// a fleet with a node that predates first depths takes the seed pass
+    /// on its own for a while (`health_ledger::SEED_PASS_AFTER_REFUSAL`).
+    pub fn with_stream_seed_pass(mut self, on: bool) -> Self {
+        self.stream_seed_pass = on;
         self
     }
 
