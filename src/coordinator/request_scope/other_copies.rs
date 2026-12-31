@@ -232,6 +232,15 @@ impl RequestScope {
         at.any(|it| it.address == address && late(it))
     }
 
+    /// Whether the copy of `shard` at `address` gave nothing in the time it had. A relay
+    /// that answered without a silent node below it gave the rest, and can do so again.
+    pub(in crate::coordinator) fn gave_nothing_in_time(&self, shard: usize, address: &str) -> bool {
+        let late = |copy: &FailedCopy| copy.error.code() == Code::DeadlineExceeded;
+        let state = self.state();
+        let mut at = state.copies.failed.iter().filter(|it| it.shard == shard);
+        at.any(|it| it.address == address && late(it) && it.part == Part::InNone)
+    }
+
     /// Mark the health of a shard whose failure at `address` fails the request. Nothing
     /// of the request changes: no answer goes on without the shard. A request with no
     /// limit but its caller's deadline says nothing about a shard when that ends it.

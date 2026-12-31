@@ -359,3 +359,32 @@ fn two_relays_that_wait_for_a_silent_child_are_waited_for_together() {
         assert!(waited < shard_timeout, "{case}: {waited:?}");
     });
 }
+
+/// A child is silent in the relay asked first, and two are in its copy. The first one has
+/// more, and scores what it found: there is one wait at each copy, not another at the first.
+#[test]
+fn a_cascade_keeps_the_part_of_a_relay_that_lacks_a_silent_child() {
+    each_by_its_own_clock(&[false, true], |stream| async move {
+        let case = format!("stream {stream}");
+        let shard_timeout = std::time::Duration::from_secs(2);
+        let fleet = fleet(FanoutLimits {
+            shard_timeout,
+            ..Default::default()
+        });
+        let over = fleet.over(stream, false);
+        By::Cascade.ask(&over, &fleet.vectors).await.expect(&case);
+        for silent in [
+            &fleet.copies[0][2],
+            &fleet.copies[1][3],
+            &fleet.copies[1][4],
+        ] {
+            silent.freeze();
+        }
+        let began = tokio::time::Instant::now();
+        let answer = By::Cascade.ask(&over, &fleet.vectors).await.expect(&case);
+        let waited = began.elapsed();
+        let without_it = (0..8).chain(12..20).collect::<Vec<u64>>();
+        assert_eq!(answer, (without_it, (4, 1)), "{case}");
+        assert!(waited < shard_timeout * 9 / 4, "{case}: {waited:?}");
+    });
+}
