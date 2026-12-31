@@ -6,6 +6,7 @@ use std::sync::Arc;
 use pipestream_search::analyzer::*;
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::ingest_mapped_request::Payload;
+use pipestream_search::pb::wal::wal_record::Op;
 use pipestream_search::pb::*;
 use pipestream_search::reshard::{self, SplitRequest};
 use pipestream_search::vector::{embedded_turbovec_calibration, VectorIndex, EMBEDDED_TURBOVEC};
@@ -19,6 +20,11 @@ use prost_types::{DescriptorProto, FieldDescriptorProto, FileDescriptorProto, Fi
 #[path = "common/dir.rs"]
 mod dir;
 use dir::tempdir;
+#[cfg(unix)]
+#[path = "common/file_modes.rs"]
+mod file_modes;
+#[cfg(unix)]
+use file_modes::FileModesCount;
 
 const DIM: usize = 8;
 
@@ -160,34 +166,70 @@ async fn lazy_mapped_ingest_locks_wal_manifest_and_recovers_cleanly() {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mapped_ingest_retires_wal_when_initial_manifest_rewrite_fails() {
+fn chmod(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt as _;
-    let chmod = |p, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
-    let root = tempdir("retire_broken");
-    let shard = root.join("shard.tv");
-    let cfg = node_config(&shard, EMBEDDED_TURBOVEC);
-    let mut link = NodeLink::local(Arc::new(NodeServiceImpl::open(cfg, None).unwrap()));
-    let gen_dir = reshard::resolve_gen(&wal::wal_dir(&shard)).unwrap();
-    for b in 0..4 {
-        std::fs::File::create(gen_dir.join(format!("bucket-{b:04}.wal"))).unwrap();
-    }
-    chmod(&gen_dir, 0o555);
-    if std::fs::File::create(gen_dir.join(".root_probe")).is_ok() {
-        chmod(&gen_dir, 0o755);
-        std::fs::remove_dir_all(&root).ok();
-        return;
-    }
-    let batch = tokio_stream::iter(mapped_stream(&unit_vectors(1, DIM, 9), 1));
-    let res = link.ingest_mapped(batch).await.unwrap().into_inner();
-    assert_eq!(res.added, 1);
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
 
-    let broken = gen_dir.with_extension("broken");
-    assert!(!gen_dir.exists() && broken.exists());
-    for b in 0..4 {
-        let path = broken.join(format!("bucket-{b:04}.wal"));
-        assert_eq!(path.metadata().unwrap().len(), 0);
-    }
-    chmod(&broken, 0o755);
-    std::fs::remove_dir_all(&root).ok();
+/// How many documents and vectors the node has.
+#[cfg(unix)]
+async fn rows(link: &mut NodeLink) -> (u64, u64) {
+    let health = link.health(HealthRequest {}).await.unwrap().into_inner();
+    (health.document_slots, health.num_vectors)
+}
+
+/// The rows of the documents in the log.
+#[cfg(unix)]
+fn logged_rows(gen_dir: &Path) -> Vec<u64> {
+    let records = wal::read_clocked_records(gen_dir, 0).unwrap();
+    let mut rows: Vec<_> = records
+        .into_iter()
+        .filter_map(|record| match record.op {
+            Some(Op::AddDocuments(add)) => Some(add.first_id),
+            _ => None,
+        })
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+/// A log that can't take the first rows of a shard refuses them, and the shard has nothing of
+/// them. The same call sent again once the log can be written stores each row once.
+#[cfg(unix)]
+#[test]
+fn mapped_ingest_is_refused_whole_until_the_wal_can_be_written() {
+    let _modes = FileModesCount::begin();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let root = tempdir("refused_whole");
+        let shard = root.join("shard.tv");
+        let cfg = node_config(&shard, EMBEDDED_TURBOVEC);
+        let open = || NodeLink::local(Arc::new(NodeServiceImpl::open(cfg.clone(), None).unwrap()));
+        let mut link = open();
+        let gen_dir = reshard::resolve_gen(&wal::wal_dir(&shard)).unwrap();
+        let call = || tokio_stream::iter(mapped_stream(&unit_vectors(3, DIM, 9), 3));
+
+        chmod(&gen_dir, 0o555);
+        for _ in 0..2 {
+            let refusal = link.ingest_mapped(call()).await.unwrap_err();
+            assert_eq!(refusal.code(), tonic::Code::Unavailable, "{refusal}");
+            let says = "Nothing of it is stored; send it again";
+            assert!(refusal.message().contains(says), "{refusal}");
+            assert_eq!(rows(&mut link).await, (0, 0));
+        }
+        assert!(logged_rows(&gen_dir).is_empty());
+
+        chmod(&gen_dir, 0o755);
+        let stored = link.ingest_mapped(call()).await.unwrap().into_inner();
+        assert_eq!(stored.added, 3);
+        assert_eq!(rows(&mut link).await, (3, 3));
+        link.flush(FlushRequest {}).await.unwrap();
+        drop(link);
+        assert_eq!(rows(&mut open()).await, (3, 3));
+        assert_eq!(logged_rows(&gen_dir), [0, 1, 2]);
+    });
 }
