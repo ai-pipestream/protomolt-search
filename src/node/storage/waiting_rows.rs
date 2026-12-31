@@ -35,8 +35,6 @@ pub(crate) struct WaitingRows {
     /// Where the documents of a call begin, as far as this process has seen it.
     calls: BTreeSet<u64>,
     first: Option<Wait>,
-    /// On a copy: the primary has vectors for the documents that it sends.
-    pub(super) vectors_follow: bool,
 }
 
 impl WaitingRows {
