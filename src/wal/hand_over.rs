@@ -29,6 +29,8 @@ fn remove_next(wal_dir: &Path) -> io::Result<()> {
 }
 
 fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    super::faults::before_folder_sync(dir)?;
     std::fs::File::open(dir)?.sync_all()
 }
 

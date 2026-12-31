@@ -186,13 +186,23 @@ with the segments, record by record: a document with the text, lineage, source
 and columns of its row, a vector with the exact values, a delete with a row that
 was shown to be the one that was meant and is deleted in the files too. The claim
 ends before the first record that the files don't show, that can't be read, or
-that is missing. Nothing is claimed of a
+that is missing. It also ends before a document that has more text fields than
+its text, or whose row has: the segments keep the words of such a field and not
+its text, so they can't show that it is the same one. Nothing is claimed of a
 log that began over rows (after a snapshot install, a compaction or an earlier
 loss), and nothing after a compaction that was made without a log, because the
 row numbers can mean other rows then. If the claim covers the whole log, the new
 one also keeps the name of the shard's first log. `after_loss` in the manifest
 names the lost folder, the clock up to which it was shown, and whether that is
 all of it.
+
+A copy that has more of the lost log than the claim covers can't go on in the new
+log, and gets a full image. In a shard whose documents have several text fields
+that is every copy that has one of them. An image is all files of the shard but
+its log, for each such copy: 100 GB take at least 13 minutes at 1 Gbit/s and 80
+seconds at 10 Gbit/s, and the disks at both ends can take longer. Until the image
+is there and checked the copy keeps its old files, so it needs room for both, and
+it stays ready.
 
 **A log that can't be written.** Under the shard's lock, a write goes to the
 log first, all its records at once, and then to the shard. If a record can't

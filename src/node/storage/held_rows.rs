@@ -6,6 +6,7 @@ use crate::exact_vectors::ExactVectorStore;
 use crate::node::timestamp_to_epoch_micros;
 use crate::pb::wal::LoggedBinding;
 use crate::pb::{AddDocumentsRequest, IntegerValue};
+use crate::postings::{Bm25Index, Bm25Reader};
 use crate::reconcile::open_child;
 use crate::reshard::{open_segment_exact, reconstruct_document, SegmentSourceShard, SourceTables};
 use crate::segments::COMPACTED;
@@ -38,15 +39,30 @@ impl HeldInFiles {
         Some((segment, u32::try_from(row).ok()?))
     }
 
-    fn document(&self, slot: u64) -> Option<AddDocumentsRequest> {
+    /// The document of row `slot`, if it can be compared with `logged`.
+    fn document(&self, slot: u64, logged: &AddDocumentsRequest) -> Option<AddDocumentsRequest> {
         let (segment, row) = self.place(slot)?;
         let (shard, tables) = self.shard.as_ref()?;
         let store = shard.set.bm25(segment);
-        if !store.has_document(row) {
+        if !store.has_document(row) || !have_one_text(store, row, logged) {
             return None;
         }
         reconstruct_document(store, row, tables, true).ok()
     }
+}
+
+/// Whether the text of the row is all that was searched in it, like the text of `logged` in
+/// that document. Of another field, a shard keeps the words and not the text, so nobody can
+/// tell whether it is the one that was logged.
+fn have_one_text(store: &Bm25Reader, row: u32, logged: &AddDocumentsRequest) -> bool {
+    // These fields are made from the text.
+    let is_made = |name: &str| {
+        name == logged.phrase_field
+            || name == logged.cased_field
+            || logged.bigram_fields.iter().any(|it| it.field == name)
+    };
+    let mut others = (1..store.field_count()).filter(|field| !is_made(store.field_name(*field)));
+    logged.fields.is_empty() && others.all(|field| store.field(field).doc_length(row) == 0)
 }
 
 /// Whether every value of `held` is among those of `logged`, and every field that `logged`
@@ -140,13 +156,14 @@ impl crate::wal::HeldRows for HeldInFiles {
     }
 
     fn has_document(&mut self, slot: u64, document: &AddDocumentsRequest) -> bool {
-        self.document(slot).is_some_and(|held| {
+        self.document(slot, document).is_some_and(|held| {
+            // Which columns are derived, and how, is in the manifest of the log, which has to
+            // be this node's.
             held.text == document.text
                 && held.lineage == document.lineage
                 && held.identity == document.identity
                 && held.original_source == document.original_source
                 && held.source_chunk_ordinal == document.source_chunk_ordinal
-                && held.derived_fingerprint == document.derived_fingerprint
                 && has_columns_of(&held, document)
         })
     }

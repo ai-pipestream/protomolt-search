@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use super::log_trouble::{append_text, delete, loses_records, vectors};
 use super::wal_clock::{compacts_to_what_it_serves, replayable_log};
 use super::*;
+use crate::compaction::segment_staging_hook::{self, Point};
 use crate::node::storage::log_healing::look_after;
 use crate::pb::wal::wal_record::Op;
 use crate::wal::faults::{self, Step};
@@ -13,6 +14,8 @@ use crate::wal::{newest_gen, AfterLoss, EarlierLog, WalManifest};
 
 #[path = "log_loss_random_tests.rs"]
 mod random;
+#[path = "log_loss_same_rows_tests.rs"]
+mod same_rows;
 #[path = "log_loss_start_tests.rs"]
 mod start;
 
@@ -166,96 +169,6 @@ fn a_shard_that_lacks_rows_claims_none_of_them() {
     assert_eq!(served_texts(&node).len(), 3);
     drop(node);
     remove_shard(&config);
-}
-
-/// Other rows under the numbers of the lost ones are not the lost ones.
-#[test]
-fn other_rows_under_the_same_numbers_are_told_apart() {
-    for other in [
-        "text", "vector", "column", "lineage", "identity", "source", "chunk",
-    ] {
-        let mut config = shard_config("loss-other", 0);
-        config.integer_fields = vec!["n".into()];
-        let node = NodeServiceImpl::new(Some(fresh_index()), config.clone());
-        flush_rows(&node, "row", 2);
-        let (before, sealed) = (log_of(&node), high_watermark(&node));
-        append_with(&node, 7, |_| ()).unwrap();
-        // The row in the log is one, and the one in the shard's files another.
-        let log = write_shard(&node.state).wal.take().unwrap();
-        let folder = log.dir().to_path_buf();
-        drop((log, node));
-        let aside = folder.with_file_name("aside");
-        std::fs::rename(&folder, &aside).unwrap();
-        config.wal = false;
-        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
-        match other {
-            "vector" => append_with(&node, 8, |_| ()),
-            _ => append_with(&node, 7, |document| change(document, other)),
-        }
-        .unwrap();
-        node.flush_index().unwrap();
-        std::fs::rename(&aside, folder.with_file_name("gen-000000.broken")).unwrap();
-        config.wal = true;
-        let node = reopen(&config, node);
-        let claimed = claims(&node, &before.log_id).unwrap();
-        // The document comes before its vector.
-        let shown = sealed + u64::from(other == "vector");
-        assert_eq!(claimed, shown, "{other}");
-        assert!(!log_of(&node).after_loss.unwrap().is_whole);
-        drop(node);
-        remove_shard(&config);
-    }
-}
-
-fn change(document: &mut AddDocumentsRequest, part: &str) {
-    match part {
-        "text" => document.text = "other".into(),
-        "column" => document.integers[0].value += 1,
-        "lineage" => document.lineage.as_mut().unwrap().span_end += 1,
-        "identity" => document.identity.as_mut().unwrap().version += 1,
-        "source" => document.original_source.as_mut().unwrap().payload.push(1),
-        "chunk" => {
-            document.source_chunk_ordinal = Some(1);
-            document.identity.as_mut().unwrap().chunk_ordinal = Some(1);
-        }
-        _ => unreachable!("{part}"),
-    }
-}
-
-/// Append a document with a source and the rest that a mapped one has, after `change`.
-fn append_with(
-    node: &NodeServiceImpl,
-    vector: u64,
-    change: impl FnOnce(&mut AddDocumentsRequest),
-) -> Result<(), Status> {
-    let mut document = document_of("last".into(), None);
-    document.vector = Some(crate::harness::unit_vectors(1, DIM, vector));
-    let doc = &mut document.doc;
-    doc.integers.push(crate::pb::IntegerValue {
-        field: "n".into(),
-        value: 1,
-    });
-    doc.lineage = Some(crate::pb::DocLineage {
-        parent_id: 3,
-        group_id: 4,
-        span_start: 0,
-        span_end: 4,
-    });
-    doc.original_source = Some(crate::pb::ProtobufSource {
-        descriptor_set: b"descriptor".to_vec(),
-        message_type: "example.Record".into(),
-        payload: vec![8, 1],
-    });
-    doc.source_chunk_ordinal = Some(0);
-    doc.identity = Some(crate::pb::DocumentIdentity {
-        document_key: b"key".to_vec(),
-        version: 1,
-        chunk_ordinal: Some(0),
-    });
-    change(doc);
-    let mut guard = write_shard(&node.state);
-    node.apply_document_locked(&mut guard, document, &mut 0, &mut 0)
-        .map(drop)
 }
 
 /// After a compaction the older generation is there still. It isn't the shard's log
@@ -434,6 +347,58 @@ fn a_stop_while_the_logs_change_leaves_a_shard_that_opens() {
         drop(node);
         remove_shard(&config);
     }
+}
+
+/// A compaction that isn't finished can still be rolled back, to the log before it. The shard
+/// starts no next log until then, and the next start has every row that was confirmed.
+#[test]
+fn a_shard_whose_compaction_is_not_finished_gets_no_next_log() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _inside = runtime.enter();
+    let (config, node) = wal_shard("loss-cutover");
+    flush_rows(&node, "row", 3);
+    delete(&node, &[1]).unwrap();
+    node.flush_index().unwrap();
+    let path = config.index_path.clone().unwrap();
+    segment_staging_hook::install_at(Point::FlushSynced, path, |_| Err("the disk is full".into()));
+    let compacted = node.compact_shard(&crate::pb::CompactShardRequest::default());
+    compacted.unwrap_err();
+    assert!(read_shard(&node.state).pending_compaction.is_some());
+    let before = log_of(&node);
+    loses_records(&config, &node);
+    assert!(!node.sealer.begin_next_log().unwrap());
+    look_after(&node.sealer);
+    assert_eq!(log_of(&node), before);
+    let node = reopen(&config, node);
+    assert_eq!(served_texts(&node), ["row0 common", "row2 common"]);
+    drop(node);
+    remove_shard(&config);
+}
+
+/// Before the shard seals a row for the next log, the folders that lead to that log are
+/// synced, and so is the log's place before the shard writes to it.
+#[test]
+fn the_folders_of_the_next_log_are_synced() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _inside = runtime.enter();
+    let (config, node) = wal_shard("loss-folders");
+    flush_rows(&node, "row", 3);
+    append_rows(&node, "unsealed", 2);
+    let served = served_texts(&node);
+    loses_records(&config, &node);
+    let sealed = || crate::node::storage::sealed_rows::sealed_rows(&read_shard(&node.state));
+    // From the second try on, what the one before has left goes first, with a sync.
+    for (synced, rows) in [(0, 3), (1, 3), (2, 3), (3, 5)] {
+        faults::fail(shard_dir(&config), Step::SyncFolder, synced, 1);
+        node.sealer.hand_log_over().unwrap_err();
+        assert!(!faults::clear(shard_dir(&config)), "{synced} syncs");
+        assert_eq!(sealed(), rows, "{synced} syncs");
+    }
+    assert!(node.sealer.hand_log_over().unwrap());
+    let node = reopen(&config, node);
+    assert_eq!(served_texts(&node), served);
+    drop(node);
+    remove_shard(&config);
 }
 
 /// A next log that another time has left is never taken, though the numbers of its rows and
