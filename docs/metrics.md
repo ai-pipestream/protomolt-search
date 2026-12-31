@@ -269,9 +269,16 @@ Labeled by `slot_offset` (the shard's name in the global id space):
     turbovec_shard_vectors{slot_offset="..."}
     turbovec_shard_documents{slot_offset="..."}
     turbovec_shard_stats_epoch{slot_offset="..."}
+    turbovec_shard_held_up_seconds{slot_offset="..."}
 
 A process serving several shards (one `[[shards]]` entry each) exports
 one labeled sample per shard on one page.
+
+`turbovec_shard_held_up_seconds` is above 0 while documents wait for their
+vectors on a shard that holds vectors: how long the oldest of them has kept the
+rows of everyone else out. It goes back to 0 between the two calls of each
+client, so a value that keeps rising means a client that is gone.
+[Writing data](manual/10-writing-data.md) has the two ways on.
 
 ### Per-member gauges
 

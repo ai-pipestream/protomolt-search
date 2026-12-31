@@ -8,17 +8,33 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::node::vectors::check_sealed_rows_have_vectors;
 use crate::node::*;
+
+#[cfg(test)]
+#[path = "waiting_rows_tests.rs"]
+mod tests;
+
+/// How long the documents of a client that comes back can plausibly wait. The first
+/// write refused after that is worth a line in the node's log.
+const LONG: Duration = Duration::from_secs(5 * 60);
+
+/// The wait of the first document without a vector.
+#[derive(Clone, Copy)]
+struct Wait {
+    slot: u64,
+    since: SystemTime,
+    /// The node's log has a line about it.
+    logged: bool,
+}
 
 #[derive(Default)]
 pub(crate) struct WaitingRows {
     /// Where the documents of a call begin, as far as this process has seen it.
     calls: BTreeSet<u64>,
-    /// The first of them, and since when it is that.
-    since: Option<(u64, SystemTime)>,
+    first: Option<Wait>,
 }
 
 impl WaitingRows {
@@ -30,12 +46,12 @@ impl WaitingRows {
     /// The same rows in the shard that a compaction made of this one, where the first
     /// of them is `slot`.
     pub(crate) fn go_on_at(&mut self, before: &Self, slot: u64) {
-        let Some((first, since)) = before.since else {
+        let Some(first) = before.first else {
             return;
         };
-        self.since = Some((slot, since));
-        let calls = before.calls.range(first..);
-        self.calls = calls.map(|call| slot + (call - first)).collect();
+        self.first = Some(Wait { slot, ..first });
+        let calls = before.calls.range(first.slot..);
+        self.calls = calls.map(|call| slot + (call - first.slot)).collect();
     }
 }
 
@@ -50,8 +66,14 @@ impl ShardState {
     /// Bring [`WaitingRows`] up to a write or a seal that has just ended.
     pub(in crate::node) fn note_waiting_rows(&mut self) {
         let first = self.waits_from();
-        let since = self.waiting.since.filter(|(slot, _)| Some(*slot) == first);
-        self.waiting.since = first.map(|slot| since.unwrap_or((slot, SystemTime::now())));
+        let known = self.waiting.first.filter(|wait| Some(wait.slot) == first);
+        self.waiting.first = first.map(|slot| {
+            known.unwrap_or_else(|| Wait {
+                slot,
+                since: SystemTime::now(),
+                logged: false,
+            })
+        });
         // Documents that a segment holds without vectors wait for none any more.
         let unsealed = match self.bm25.as_ref() {
             Some(Bm25Shard::Segmented(shard)) => u64::from(shard.tail_base()),
@@ -66,9 +88,33 @@ impl ShardState {
 
     /// Since when the first waiting document waits, in milliseconds of Unix time.
     pub(crate) fn waits_since(&self) -> Option<u64> {
-        let (_, since) = self.waiting.since?;
+        let since = self.waiting.first?.since;
         let since = since.duration_since(SystemTime::UNIX_EPOCH).ok()?;
         u64::try_from(since.as_millis()).ok()
+    }
+
+    /// For how long the first waiting document has kept other rows out of the shard.
+    /// `None` where none does: a shard without vectors takes documents all the time.
+    fn held_up_for(&self, now: SystemTime) -> Option<Duration> {
+        let first = self.waiting.first?;
+        if self.holds_no_vectors() || check_sealed_rows_have_vectors(self).is_err() {
+            return None;
+        }
+        // A clock that was set back says nothing of the time that has passed.
+        Some(now.duration_since(first.since).unwrap_or_default())
+    }
+
+    /// [`Self::held_up_for`] in whole seconds, 0 where nothing waits.
+    pub(in crate::node) fn held_up_seconds(&self) -> u64 {
+        let held_up = self.held_up_for(SystemTime::now());
+        held_up.map_or(0, |held_up| held_up.as_secs())
+    }
+
+    /// How long the wait has been, for the first write that is refused after a long one.
+    pub(super) fn first_after_a_long_wait(&mut self, now: SystemTime) -> Option<Duration> {
+        let long = self.held_up_for(now).filter(|held_up| *held_up >= LONG)?;
+        let first = self.waiting.first.as_mut()?;
+        (!std::mem::replace(&mut first.logged, true)).then_some(long)
     }
 
     /// The slots of the first waiting documents whose calls have nothing left: every

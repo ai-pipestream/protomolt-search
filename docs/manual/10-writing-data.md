@@ -60,6 +60,10 @@ of a stream therefore say which row they begin at:
 3. A writer that sends more documents before the vectors of its earlier ones
    names its own first waiting row as `AddDocumentsRequest.open_from`.
 
+A name is refused after a crash that took its row away. The documents are gone then,
+so send both parts again. `ABORTED` from any of these calls says that another
+stream was being served: nothing is stored, and the same call can be sent again.
+
 While documents wait on a shard that holds vectors, `AddDocuments` and
 `IngestMapped` refuse the rows of anyone else with `UNAVAILABLE`. Usually the
 other client is between its two calls, so send the call again. A `Flush` in that
@@ -72,8 +76,10 @@ calls, the others wait for it.
 
 If a client is gone for good between its two calls, its documents go on waiting.
 Nothing removes them by itself. `Health` names the first of them
-(`waits_for_vector`) and says since when it waits (`waits_since_unix_ms`). There
-are two ways on:
+(`waits_for_vector`) and says since when it waits (`waits_since_unix_ms`). On a
+shard that holds vectors, where they keep the others out, the metric
+`turbovec_shard_held_up_seconds` shows for how long, and the first write refused
+after five minutes puts a line in the node's log. There are two ways on:
 
 - **Complete them.** Read the texts with `GetDocuments`, embed them, and send the
   vectors with `AddVectors` and `first_row` set to `waits_for_vector`. Any client
