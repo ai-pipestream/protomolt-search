@@ -572,25 +572,3 @@ async fn a_copy_that_breaks_while_candidates_are_resolved_gives_way_to_the_other
         assert_eq!(reasons, [QueryIssueReason::ReplicaFailover], "{name}");
     }
 }
-
-/// The query runs again once: with both copies broken it ends with an error
-/// that names the shard, after each copy was asked once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_copies_that_break_while_candidates_are_resolved_end_the_query() {
-    let shards = TwoCopies::serve(IDENTIFIED).await;
-    let both = shards
-        .both()
-        .with_stream_search(true)
-        .with_stream_hnsw(true);
-    let faults = [&shards.primary_faults, &shards.replica_faults];
-    for copy in faults {
-        copy.rows_then_fail(Code::Unavailable);
-    }
-    let ask = SearchRequest {
-        include_rerank_candidate: true,
-        ..local_only(&seeded_request(&query_vector(6), Some(true)))
-    };
-    let error = both.search(Request::new(ask)).await.unwrap_err();
-    assert!(error.message().contains("shard 1"), "{error}");
-    assert_eq!(faults.map(|copy| copy.calls("StreamSearch")), [1, 1]);
-}

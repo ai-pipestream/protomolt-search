@@ -229,15 +229,24 @@ async fn a_fused_selection_loses_a_shard_in_expansion_unless_it_needs_every_shar
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_shard_that_fails_the_lineage_read_fails_the_collapse_even_when_partial_is_accepted() {
+async fn a_shard_that_fails_the_lineage_read_is_left_out_where_partial_is_accepted() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.coordinator();
-    let mut request = documents(&fleet.qvec, Some(true));
-    fleet.faults.refuse("ResolveParents", Code::Unavailable);
-    let expanded = query(&coordinator, request.clone()).await.unwrap_err();
-    request.document = None;
-    let collapsed = query(&coordinator, request).await.unwrap_err();
-    fleet.faults.heal();
-    assert_eq!(expanded.code(), Code::Unavailable, "{expanded:?}");
-    assert_eq!(collapsed.code(), Code::Unavailable, "{collapsed:?}");
+    for in_documents in [true, false] {
+        let asked = |partial| {
+            let mut request = documents(&fleet.qvec, Some(partial));
+            request.document = request.document.filter(|_| in_documents);
+            request
+        };
+        fleet.faults.refuse("ResolveParents", Code::Unavailable);
+        let refused = query(&coordinator, asked(false)).await.unwrap_err();
+        let partial = query(&coordinator, asked(true)).await.unwrap();
+        fleet.faults.heal();
+        assert_eq!(refused.code(), Code::Unavailable, "{refused:?}");
+        assert_eq!(partial.status, QueryStatus::Warn as i32);
+        assert_eq!(partial.coverage, coverage(2, 1, 1));
+        assert!(!partial.hits.is_empty());
+        let mut hits = partial.hits.iter();
+        assert!(hits.all(|hit| hit.doc_id < SHARD_DOCS as u64));
+    }
 }
