@@ -255,6 +255,7 @@ fn cascade_tie_pool_survives_split_shards_and_reranking_keeps_candidates() {
     let input = HybridInput::new("id", "", &[1.0], 2, None, &filters).unwrap();
     let query = CascadeQuery::new(input, 0.0, false).unwrap();
     let result = FanoutResult {
+        opportunistic: Vec::new(),
         shard_hits: vec![(0, vec![(1, 0.9), (4, 0.8)]), (1, vec![(2, 0.8), (3, 0.7)])],
         hits: Vec::new(),
         shard_stats: Vec::new(),
@@ -268,6 +269,7 @@ fn cascade_tie_pool_survives_split_shards_and_reranking_keeps_candidates() {
         parents_colocated: false,
         seeded_cap: None,
         seeded_cap_dropped: false,
+        seeded_cap_lowered: false,
     };
     let pool = super::cascade::cascade_pool(&result, query);
     assert_eq!(pool.iter().map(|hit| hit.0).collect::<Vec<_>>(), [1, 2, 4]);

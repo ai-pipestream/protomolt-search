@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 use crate::vector::Mask;
 
 use super::super::distance::{kernel_row_slack, prefetch};
-use super::{LinkCells, Scored, View, SCORE_CHUNK_NODES};
+use super::{FirstPart, LinkCells, Scored, View, SCORE_CHUNK_NODES};
 
 /// Parameters for [`View::enumerate_skipping`].
 pub(in crate::hnsw) struct EnumerateQuery<'a> {
@@ -133,6 +133,7 @@ impl<'a, L: LinkCells + ?Sized> View<'a, L> {
         let mut next = [0u32; SCORE_CHUNK_NODES];
         let mut next_len = 0usize;
         let mut scored = 0u64;
+        let mut first_part = FirstPart::new(query.q, query.slack_per_norm);
 
         let _ = query.allow.try_for_each(|row| {
             let node = row as u32;
@@ -149,9 +150,10 @@ impl<'a, L: LinkCells + ?Sized> View<'a, L> {
                 if next_len == SCORE_CHUNK_NODES {
                     self.score_enumerate_chunk(
                         query.q,
-                        &cur[..cur_len],
+                        &mut cur[..cur_len],
                         &next[..next_len],
                         &mut win,
+                        &mut first_part,
                         out,
                     );
                     cur = next;
@@ -162,10 +164,24 @@ impl<'a, L: LinkCells + ?Sized> View<'a, L> {
             ControlFlow::Continue(())
         });
         if cur_len > 0 {
-            self.score_enumerate_chunk(query.q, &cur[..cur_len], &next[..next_len], &mut win, out);
+            self.score_enumerate_chunk(
+                query.q,
+                &mut cur[..cur_len],
+                &next[..next_len],
+                &mut win,
+                &mut first_part,
+                out,
+            );
         }
         if next_len > 0 {
-            self.score_enumerate_chunk(query.q, &next[..next_len], &[], &mut win, out);
+            self.score_enumerate_chunk(
+                query.q,
+                &mut next[..next_len],
+                &[],
+                &mut win,
+                &mut first_part,
+                out,
+            );
         }
 
         let final_bar = win.current_bar();
@@ -181,16 +197,20 @@ impl<'a, L: LinkCells + ?Sized> View<'a, L> {
     fn score_enumerate_chunk(
         &self,
         q: &[f32],
-        chunk: &[u32],
+        chunk: &mut [u32],
         ahead: &[u32],
         win: &mut EnumerateWindow,
+        first_part: &mut FirstPart<'_>,
         out: &mut Vec<Scored>,
     ) {
         let lines = self.prefetch_lines();
         let batch = self.kernel.batch_width();
+        let lines_ahead = first_part.prefetch_lines(self);
         for &node in &ahead[..ahead.len().min(batch)] {
-            prefetch(self.row(node), lines);
+            prefetch(self.row(node), lines_ahead);
         }
+        let possible = first_part.keep_possible(self, chunk, win.current_bar());
+        let chunk = &chunk[..possible];
         let mut scores = [0.0f32; SCORE_CHUNK_NODES];
         self.kernel.score_nodes(
             q,

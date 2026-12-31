@@ -3,8 +3,7 @@
 use super::lexical_stream::ToldBelow;
 use super::*;
 use crate::bm25_start::Bm25Start;
-use crate::pb::QueryIssueReason::ShardTimeout;
-use crate::pb::{QueryIssue, QueryStage};
+use crate::pb::QueryStage;
 
 struct PreparedRound<'a> {
     request: Bm25QueryRequest,
@@ -218,9 +217,9 @@ impl CoordinatorServiceImpl {
 
     /// What the shards of one pass answered. None when the pass must run again.
     ///
-    /// A shard that was silent, or a node below a relay, used up the time that all of
-    /// them have. The others still awaited are heard too then: another pass would wait
-    /// for a second silent one all over again.
+    /// A shard that was silent used up the time that all of them have. The others still
+    /// awaited are heard too then: another pass would wait for a second silent one all
+    /// over again.
     async fn bm25_replies(
         &self,
         tasks: &mut tokio::task::JoinSet<RoundTask>,
@@ -234,12 +233,9 @@ impl CoordinatorServiceImpl {
             match reply {
                 Ok((told, reply)) => {
                     let news = !self.lost_below(shard, &told.1);
-                    let silent = |issue: &QueryIssue| issue.reason() == ShardTimeout;
-                    let waited = told.1.iter().any(silent);
                     self.first_read_told(shard, told.0, told.1)?;
                     match reply {
                         Some(reply) => replies.push((elapsed, reply)),
-                        None if news && waited => again = true,
                         None if news => return Ok(None),
                         None => return Err(incomplete(shard)),
                     }

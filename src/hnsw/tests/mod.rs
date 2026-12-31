@@ -2,7 +2,9 @@
 
 mod bulk_walk;
 mod config_build;
+mod contenders;
 mod filter_aware;
+mod first_part;
 mod floor_prune;
 mod images;
 mod live_floor;
@@ -12,11 +14,17 @@ mod masks;
 mod merge;
 mod opportunistic;
 mod patience;
+mod pausing;
+mod pocket;
 mod provider;
+mod query_beam;
 mod regimes;
 mod repair;
+mod row_norm;
 mod search_identity;
+mod settle;
 mod streaming;
+mod top_rows;
 mod unlinked;
 mod visit_budget;
 mod walk_identity;
