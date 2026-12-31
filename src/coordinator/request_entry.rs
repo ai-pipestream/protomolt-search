@@ -423,6 +423,13 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// `shard` gave an answer that may stand, though it can go on to more.
+    pub(crate) fn shard_gave_an_answer(&self, shard: usize) {
+        if let Some(scope) = &self.request_scope {
+            scope.gave_an_answer(shard);
+        }
+    }
+
     /// Where `shard` is asked, or its replica when the request reads both.
     fn copy_address(&self, shard: usize, by_replica: bool) -> &str {
         let replica = self.replica_addrs.get(shard).and_then(Option::as_deref);
@@ -453,6 +460,20 @@ impl CoordinatorServiceImpl {
     ) {
         if let Some(scope) = &self.request_scope {
             scope.pruned_by_dropped_rows(shard, stage);
+        }
+    }
+
+    /// Report that a shard returned a full reply of a beam narrower than
+    /// the answer, whose lowest row still made the answer.
+    pub(in crate::coordinator) fn shard_beam_full(
+        &self,
+        shard: usize,
+        stage: QueryStage,
+        beam: u32,
+        rows: usize,
+    ) {
+        if let Some(scope) = &self.request_scope {
+            scope.beam_full(shard, stage, beam, rows);
         }
     }
 

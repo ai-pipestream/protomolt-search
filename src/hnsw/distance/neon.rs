@@ -140,6 +140,6 @@ pub unsafe fn score_nodes_neon(
     let pq = q.as_ptr();
     let rows_ptr = rows.as_ptr();
     for (&node, slot) in nodes.iter().zip(out.iter_mut()) {
-        *slot = dot_neon_ptr(pq, checked_row_ptr(rows_ptr, dim, row_cap, node), dim);
+        *slot = dot_neon_ptr(pq, checked_row_ptr(rows_ptr, dim, row_cap, node), q.len());
     }
 }

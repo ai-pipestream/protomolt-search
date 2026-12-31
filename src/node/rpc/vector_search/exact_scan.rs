@@ -224,6 +224,7 @@ pub(super) fn run_exact_fp32_shard_scan(
         acc.heap.iter().map(|h| h.slot),
     );
     Ok(DonePayload {
+        opportunistic: Vec::new(),
         hits: acc.heap.into_iter().map(|h| (h.slot, h.score, 0)).collect(),
         stats: acc.stats,
         identities,
@@ -231,6 +232,6 @@ pub(super) fn run_exact_fp32_shard_scan(
         geo_columns_known: filters.geo_columns_known,
         filter_columns_known: filters.filter_columns_known,
         parents_colocated: false,
-        rows_version: guard.rows_version()?,
+        rows: guard.rows_read(&exec.start.rows_since)?,
     })
 }

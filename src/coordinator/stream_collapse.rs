@@ -71,6 +71,7 @@ impl HeldChunk {
             score: self.score,
             parent_id: self.parent,
             rerank_candidate: None,
+            ..Default::default()
         }
     }
 }
