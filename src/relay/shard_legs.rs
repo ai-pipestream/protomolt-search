@@ -157,6 +157,7 @@ async fn shard_legs_shares(
             }
             let mut child = req.clone();
             child.caller_timeout_ms = caller_timeout_ms;
+            child.left_out = opened.frozen.scan_left_out(shard);
             child.filter = CoordinatorServiceImpl::shard_filter_tree(&scope.filters, mask, shard);
             child.expected_stats_epoch = claim.epoch;
             child.expected_stats_incarnation = claim.incarnation();

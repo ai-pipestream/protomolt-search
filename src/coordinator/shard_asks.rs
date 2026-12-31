@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
+use super::request_scope::{awaited_until, AwaitedCall};
 use super::*;
 use crate::pb::QueryStage;
 use crate::query_status::{both_failed, may_degrade, shard_reason};
@@ -24,6 +25,16 @@ pub(in crate::coordinator) struct ShardMark {
 }
 
 impl ShardMark {
+    /// The copy is asked, for an answer that the request can't do without.
+    fn awaits(
+        &self,
+        until: tokio::time::Instant,
+        late: impl Fn() -> Status + Send + 'static,
+    ) -> Option<AwaitedCall> {
+        let scope = self.scope.as_ref().filter(|_| !self.dispensable)?;
+        Some(scope.awaits((self.shard, &self.address), until, late))
+    }
+
     /// Pass `answer` on, marking the shard when it is a failure. A version that
     /// the shard refuses as out of date is not remembered for the next request.
     pub(in crate::coordinator) fn noted<T>(&self, answer: Result<T, Status>) -> Result<T, Status> {
@@ -58,17 +69,6 @@ impl<T> From<Status> for Refused<T> {
             waiting: Vec::new(),
         }
     }
-}
-
-/// `call`'s answer when it comes by `deadline`, and `late()` otherwise.
-pub(in crate::coordinator) async fn by_deadline<T>(
-    deadline: tokio::time::Instant,
-    call: impl Future<Output = Result<T, Status>>,
-    late: impl FnOnce() -> Status,
-) -> Result<T, Status> {
-    tokio::time::timeout_at(deadline, call)
-        .await
-        .unwrap_or_else(|_| Err(late()))
 }
 
 /// What one copy of a shard failed with while its other copy is awaited,
@@ -140,12 +140,12 @@ impl FailedCopy {
     /// The shard's error once its clock has run out: `late`, the timeout of
     /// the copy still awaited, beside what the other copy failed with.
     pub(in crate::coordinator) fn timed_out(&self, shard: u32, late: Status) -> Status {
-        let failed = self.failed.lock().expect("failed copy poisoned").take();
-        match failed {
+        let failed = self.failed.lock().expect("failed copy poisoned");
+        match failed.as_ref() {
             None => late,
             Some(Failed::Neither) => both_failed(shard, &late, &late),
-            Some(Failed::Primary(primary)) => both_failed(shard, &primary, &late),
-            Some(Failed::Replica(replica)) => both_failed(shard, &late, &replica),
+            Some(Failed::Primary(primary)) => both_failed(shard, primary, &late),
+            Some(Failed::Replica(replica)) => both_failed(shard, &late, replica),
         }
     }
 }
@@ -169,11 +169,6 @@ impl ShardCall {
         self
     }
 
-    /// Until when the shard's answer is awaited.
-    pub(in crate::coordinator) fn deadline(&self) -> tokio::time::Instant {
-        self.deadline
-    }
-
     /// Wait for the shard's answer until the call's deadline. `what` names
     /// the call in the error a shard that does not answer in time is
     /// reported with. A shard that times out or is away is marked in the
@@ -188,14 +183,23 @@ impl ShardCall {
                 "{what}: the shard did not say in time at which version it stands"
             )));
         }
-        let answer = match tokio::time::timeout_at(self.deadline, call).await {
-            Ok(answer) => answer.map(Response::into_inner),
-            Err(_) => Err(Status::deadline_exceeded(format!(
-                "{what} exceeded {}",
-                self.limit
-            ))),
-        };
-        self.mark.noted(answer)
+        let said_nothing = format!("{what} exceeded {}", self.limit);
+        let late = move || Status::deadline_exceeded(&said_nothing);
+        let awaited = self.mark.awaits(self.deadline, late.clone());
+        let answer = awaited_until((self.deadline, awaited), call, late).await;
+        self.mark.noted(answer.map(Response::into_inner))
+    }
+
+    /// What `run` ends with, the stream of the call, or `late` when its time is over. The
+    /// round that it is a part of marks the shard.
+    pub(in crate::coordinator) async fn ran<T>(
+        self,
+        run: impl Future<Output = Result<T, Status>>,
+        late: String,
+    ) -> Result<T, Status> {
+        let late = move || Status::deadline_exceeded(&late);
+        let awaited = self.mark.awaits(self.deadline, late.clone());
+        awaited_until((self.deadline, awaited), run, late).await
     }
 }
 

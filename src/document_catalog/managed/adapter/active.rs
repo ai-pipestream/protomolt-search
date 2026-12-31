@@ -83,13 +83,6 @@ impl ActiveManagedCatalog {
         &self.activation
     }
 
-    /// Fault injection: pause the next write inside its source
-    /// transaction, just before its final admission check.
-    #[cfg(any(test, feature = "fault-injection"))]
-    pub fn arm_precommit_pause(&self, pause: std::time::Duration) {
-        self.inner.arm_precommit_pause(pause);
-    }
-
     /// Fault injection: park the next write inside its source
     /// transaction, just before its final admission check, until the
     /// returned gate is released.

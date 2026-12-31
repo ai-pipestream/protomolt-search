@@ -2,10 +2,8 @@
 
 use std::future::Future;
 
-use tokio::time::Instant;
-
 use super::*;
-use crate::coordinator::shard_asks::{by_deadline, FailedCopy};
+use crate::coordinator::shard_asks::FailedCopy;
 use crate::query_status::{both_failed, replica_may_answer};
 
 /// A shard's answer and the copy that gave it.
@@ -90,7 +88,8 @@ pub(in crate::coordinator) async fn run_shard_with_hedge(
         until: (!admitted).then_some(deadline),
         ..ctx
     };
-    let failed = FailedCopy::default();
+    let failed = Arc::new(FailedCopy::default());
+    let (terms, asked) = (ctx.terms.clone(), Arc::clone(&ctx.asked));
     let attempt = async {
         let (first, copy, second) = match copies {
             Copies::Both(first, copy, second) => (first, copy, second),
@@ -119,22 +118,21 @@ pub(in crate::coordinator) async fn run_shard_with_hedge(
     let ended = match admitted {
         // An admitted stream bounds its own two waits.
         true => attempt.await,
-        false => until(deadline, shard, &failed, attempt).await,
+        false => {
+            let late = late(shard, &failed);
+            let asked = (shard as usize, &*asked);
+            terms.awaited(asked, deadline, attempt, late).await
+        }
     };
     ended.map_err(|error| ShardFailed { error, by_replica })
 }
 
-/// `attempt` at a shard's copies until the shard timeout, the one clock the
-/// copies have. A copy still awaited when it runs out has timed out beside
-/// whatever the other copy `failed` with.
-async fn until(
-    deadline: Instant,
-    shard: u32,
-    failed: &FailedCopy,
-    attempt: impl Future<Output = Result<ShardAnswered, Status>>,
-) -> Result<ShardAnswered, Status> {
-    let late = || failed.timed_out(shard, shard_timed_out(shard));
-    by_deadline(deadline, attempt, late).await
+/// How a shard's attempt ends when the shard timeout, the one clock its copies have, runs
+/// out. A copy still awaited then has timed out beside whatever the other copy `failed`
+/// with.
+fn late(shard: u32, failed: &Arc<FailedCopy>) -> impl Fn() -> Status + Clone + Send + 'static {
+    let failed = Arc::clone(failed);
+    move || failed.timed_out(shard, shard_timed_out(shard))
 }
 
 /// Race the copy asked first against the other, started after `delay`.

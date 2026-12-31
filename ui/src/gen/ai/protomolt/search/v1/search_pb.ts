@@ -1282,8 +1282,9 @@ export type BrowseShardResponse = Message<"ai.protomolt.search.v1.BrowseShardRes
 
   /**
    * From a relay: the shards below it that this answer stands for, and with
-   * `allow_partial_results` why it lacks any. Absent from a node, from a relay that
-   * does not know the field, and from one that left out only what it was told to.
+   * `allow_partial_results` why it lacks any. One that it was told to leave out is
+   * counted as missing either way: a relay in between learns of it by this alone.
+   * Absent from a node and from a relay that does not know the field.
    *
    * @generated from field: ai.protomolt.search.v1.QueryCoverage coverage = 17;
    */
@@ -5556,8 +5557,9 @@ export type GetVectorBackendResponse = Message<"ai.protomolt.search.v1.GetVector
 
   /**
    * From a relay: the shards below it that this answer stands for, and with
-   * `allow_partial_results` why it lacks any. Absent from a node, from a relay that
-   * does not know the field, and from one that left out only what it was told to.
+   * `allow_partial_results` why it lacks any. One that it was told to leave out is
+   * counted as missing either way: a relay in between learns of it by this alone.
+   * Absent from a node and from a relay that does not know the field.
    *
    * @generated from field: ai.protomolt.search.v1.QueryCoverage coverage = 16;
    */
@@ -8562,8 +8564,9 @@ export type TermStatsResponse = Message<"ai.protomolt.search.v1.TermStatsRespons
 
   /**
    * From a relay: the shards below it that this answer stands for, and with
-   * `allow_partial_results` why it lacks any. Absent from a node, from a relay that
-   * does not know the field, and from one that left out only what it was told to.
+   * `allow_partial_results` why it lacks any. One that it was told to leave out is
+   * counted as missing either way: a relay in between learns of it by this alone.
+   * Absent from a node and from a relay that does not know the field.
    *
    * @generated from field: ai.protomolt.search.v1.QueryCoverage coverage = 12;
    */

@@ -68,7 +68,8 @@ async fn staged_rig(seed: u64) -> Rig {
 }
 
 /// Run an installing sweep over `ks`, stop the shard advertising
-/// `capability` while the armed call is parked, and return the sweep's error.
+/// `capability` while the armed call is parked and its query has asked what the
+/// shard serves, and return the sweep's error.
 async fn withdraw_while_parked(
     rig: &Rig,
     ks: Vec<u32>,
@@ -91,6 +92,7 @@ async fn withdraw_while_parked(
         SearchService::optimize_dense_policy(&coordinator, Request::new(req)).await
     });
     parked(entered, &mut sweep).await;
+    rig.shard.every_search_has_asked().await;
     *rig.shard.withdrawn.lock().unwrap() = Some(capability);
     let _ = release.send(());
     let err = sweep

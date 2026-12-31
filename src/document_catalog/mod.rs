@@ -190,12 +190,9 @@ pub struct DocumentCatalog {
     // the same open file description exclusively for this catalog's lifetime.
     // Drop the database before releasing this guard.
     _file_lock: Option<File>,
-    // Fault injection: a pause inside the write transaction, after every
-    // wait and before the write's final admission check.
-    #[cfg(any(test, feature = "fault-injection"))]
-    precommit_pause: std::sync::Mutex<Option<std::time::Duration>>,
-    // Fault injection: a gate at the same point that parks the write
-    // until the test releases it.
+    // Fault injection: a gate inside the write transaction, after every
+    // wait and before the write's final admission check, that parks the
+    // write until the test releases it.
     #[cfg(any(test, feature = "fault-injection"))]
     precommit_gate: std::sync::Mutex<Option<write_gate::WritePause>>,
     // Fault injection: a pause after the write's commit returned durable

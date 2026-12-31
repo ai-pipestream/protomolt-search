@@ -1,6 +1,11 @@
 //! How a shard is decided from its two copies.
 
+use std::future::Future;
+
+use tokio::time::Instant;
+
 use super::*;
+use crate::coordinator::request_scope::awaited_until;
 use crate::query_status::is_of_both_copies;
 
 #[test]
@@ -51,8 +56,13 @@ fn done(status: crate::pb::QueryStatus) -> SearchShardDone {
     }
 }
 
-fn by_the_shard_timeout() -> Instant {
-    Instant::now() + SHARD_TIMEOUT
+/// `attempt` at the copies of shard 4 until the shard timeout.
+async fn until(
+    failed: &Arc<FailedCopy>,
+    attempt: impl Future<Output = Result<ShardAnswered, Status>>,
+) -> Result<ShardAnswered, Status> {
+    let deadline = Instant::now() + SHARD_TIMEOUT;
+    awaited_until((deadline, None), attempt, late(4, failed)).await
 }
 
 /// A second copy the shard must be decided without.
@@ -124,9 +134,9 @@ async fn failures_of_the_copies_are_decided_by_which_copy_failed() {
 async fn a_copy_still_silent_at_the_shard_timeout_does_not_replace_the_other_copys_error() {
     let silent = std::future::pending::<LegDone>;
     let ended = |first: (Leg, LegDone)| async move {
-        let failed = FailedCopy::default();
+        let failed = Arc::new(FailedCopy::default());
         let attempt = settle(4, &failed, first, silent());
-        let ended = until(by_the_shard_timeout(), 4, &failed, attempt).await;
+        let ended = until(&failed, attempt).await;
         ended.err().expect("neither copy answered")
     };
     for leg in [Leg::Primary, Leg::Replica] {
@@ -144,17 +154,17 @@ async fn a_copy_still_silent_at_the_shard_timeout_does_not_replace_the_other_cop
     assert_eq!(error.code(), tonic::Code::DeadlineExceeded, "{error}");
 
     // A shard neither of whose copies said anything has timed out, no more.
-    let failed = FailedCopy::default();
+    let failed = Arc::new(FailedCopy::default());
     let nothing = std::future::pending::<Result<ShardAnswered, Status>>();
-    let error = until(by_the_shard_timeout(), 4, &failed, nothing).await;
+    let error = until(&failed, nothing).await;
     let error = error.err().expect("the shard timeout ends the wait");
     assert_eq!(error.message(), shard_timed_out(4).message());
 
     // When both were asked, both have.
-    let failed = FailedCopy::default();
+    let failed = Arc::new(FailedCopy::default());
     failed.both_awaited();
     let nothing = std::future::pending::<Result<ShardAnswered, Status>>();
-    let error = until(by_the_shard_timeout(), 4, &failed, nothing).await;
+    let error = until(&failed, nothing).await;
     let error = error.err().expect("the shard timeout ends the wait");
     assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
     assert!(is_of_both_copies(&error), "{error}");
