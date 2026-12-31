@@ -361,7 +361,8 @@ async fn a_shard_that_lost_its_vectors_fails_no_search() {
         let text = node(&dir, ROWS as u64, 5, 5).await;
         seal(&text).await;
         add_documents(&text, ROWS - 5).await;
-        seal(&text).await;
+        // Earlier versions sealed documents alone for a client.
+        text.flush_index().unwrap();
         let over = coordinator(tree, &vectors, &text);
         ask(tree, over.clone()).await;
         let mut link = NodeLink::local(text.clone());

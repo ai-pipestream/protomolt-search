@@ -132,10 +132,15 @@ pub async fn ingest_documents(addr: &str, rows: std::ops::Range<usize>) {
     assert_eq!(ingest(addr, docs).await.unwrap().added, expected);
 }
 
-/// Documents `0..DOCS`, then their vectors, flushed.
+/// The documents `rows`, then their vectors.
+pub async fn ingest_rows(addr: &str, rows: std::ops::Range<usize>) {
+    let added = rows.len();
+    ingest_documents(addr, rows).await;
+    add_vectors(addr, added).await;
+}
+
 async fn fill(addr: &str) {
-    ingest_documents(addr, 0..DOCS).await;
-    add_vectors(addr, DOCS).await;
+    ingest_rows(addr, 0..DOCS).await;
     flush(addr).await;
 }
 

@@ -10,10 +10,10 @@ use tokio::net::TcpStream;
 use pipestream_search::coordinator::FanoutLimits;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
-    search_query, selection_query, AddVectorsRequest, AggregateOp, AggregateRequest, Aggregation,
-    Bm25SearchRequest, BooleanQuery, DenseExecutionMode, FusionMode, HybridLegOptions,
-    HybridSearchRequest, LexicalQuery, QueryHit, QueryIssue, QueryIssueReason, QueryRequest,
-    SearchQuery, SearchRequest, SelectionQuery,
+    search_query, selection_query, AggregateOp, AggregateRequest, Aggregation, Bm25SearchRequest,
+    BooleanQuery, DenseExecutionMode, FusionMode, HybridLegOptions, HybridSearchRequest,
+    LexicalQuery, QueryHit, QueryIssue, QueryIssueReason, QueryRequest, SearchQuery, SearchRequest,
+    SelectionQuery,
 };
 
 /// Rows that the primary has taken since the replica's last pass.
@@ -23,14 +23,7 @@ const LATE: Duration = Duration::from_millis(100);
 const WORDS: &str = "court appeal claim denied brief steps reporter motion";
 
 async fn whole_rows(addr: &str, from: usize, to: usize) {
-    ingest_documents(addr, from, to).await;
-    let vectors = unit_vectors(to, DIM, 0x5EED_CA11)[from * DIM..].to_vec();
-    let model = pipestream_search::harness::TEST_MODEL;
-    let vectors = AddVectorsRequest::vectors_only(vectors, DIM as u32, model);
-    let client = client(addr).await;
-    let added =
-        pipestream_search::harness::add_vectors(&client, tokio_stream::iter([vectors])).await;
-    assert_eq!(added.unwrap().into_inner().added as usize, to - from);
+    ingest_range(addr, from, to).await;
     flush(addr).await;
 }
 
