@@ -1,13 +1,12 @@
 //! Serving shards the worker placed under `--data-dir`, each on a
 //! listener of its own.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::node::NodeServiceImpl;
 
 use super::closed::ClosedShard;
-use super::files::{create_dir_durably, move_to, remove_dir};
 use super::split::restore_placed_fences;
 use super::{connections, NodeAgent, PlacedShard, ServedShard};
 
@@ -148,41 +147,6 @@ impl NodeAgent {
                 eprintln!("replica listener ended: {e}");
             }
         }))
-    }
-
-    /// Stop serving a removed placed shard, and delete its directory and the
-    /// records of its split, which has ended without its source, and its move.
-    pub(super) async fn remove_placed(
-        &self,
-        shard: ServedShard,
-        shard_id: &str,
-    ) -> Result<PathBuf, String> {
-        let removed = self.move_away(shard, shard_id).await?;
-        self.record_removal(shard_id)?;
-        remove_dir(&self.split_dir(shard_id)?)?;
-        self.forget_move(shard_id)?;
-        remove_dir(&removed)?;
-        self.shard_dir(shard_id)
-    }
-
-    /// Stop serving a placed shard and take its directory out of its place in
-    /// one step, so that a delete which stops half way leaves nothing that a
-    /// start would serve. Returns what is to delete.
-    pub(super) async fn move_away(
-        &self,
-        shard: ServedShard,
-        shard_id: &str,
-    ) -> Result<PathBuf, String> {
-        shard.stop().await;
-        let dir = self.shard_dir(shard_id)?;
-        let rest = self.root()?.join(super::state::REMOVED_DIR);
-        create_dir_durably(&rest)?;
-        let removed = rest.join(shard_id);
-        remove_dir(&removed)?;
-        move_to(&dir, &removed)?;
-        crate::postings::fsync_parent(&dir)
-            .map_err(|e| format!("fsync the place of {}: {e}", dir.display()))?;
-        Ok(removed)
     }
 }
 
