@@ -56,15 +56,17 @@ async fn add_rows(client: &mut NodeServiceClient<Channel>, from: usize, rows: us
             ..Default::default()
         })
         .collect();
-    client
+    let added = client
         .add_documents(tokio_stream::iter(documents))
         .await
-        .unwrap();
+        .unwrap()
+        .into_inner();
     let vectors = AddVectorsRequest::vectors_only(
         unit_vectors(rows, DIM, from as u64),
         DIM as u32,
         TEST_MODEL,
-    );
+    )
+    .beside(added.first_row);
     client
         .add_vectors(tokio_stream::iter([vectors]))
         .await
