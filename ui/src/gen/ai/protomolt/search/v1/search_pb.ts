@@ -10386,7 +10386,9 @@ export const FacetFieldCountsSchema: GenMessage<FacetFieldCounts> = /*@__PURE__*
   messageDesc(file_ai_protomolt_search_v1_search, 178);
 
 /**
- * Reads raw texts from the doc store.
+ * Reads raw texts from the doc store. The answer is one message, so all the
+ * documents together have to fit into the largest one that the node sends and
+ * the caller takes; ask for many documents in several calls.
  *
  * @generated from message ai.protomolt.search.v1.GetDocumentsRequest
  */
