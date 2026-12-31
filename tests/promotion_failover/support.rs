@@ -147,7 +147,7 @@ pub async fn add_vectors(addr: &str, rows: usize) {
         DIM as u32,
         pipestream_search::harness::TEST_MODEL,
     );
-    let mut c = client(addr).await;
+    let c = client(addr).await;
     let added = pipestream_search::harness::add_vectors(&c, tokio_stream::iter([batch]))
         .await
         .unwrap();
