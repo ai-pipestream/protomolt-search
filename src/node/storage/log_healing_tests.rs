@@ -1,7 +1,9 @@
 //! Disks that fail for a moment, and what a flush after it stands for.
 
+use super::log_loss::files_in;
 use super::*;
 use crate::wal::faults::PROVIDER_REFUSES;
+use std::os::unix::fs::MetadataExt;
 
 fn log_dir(node: &NodeServiceImpl) -> std::path::PathBuf {
     let guard = read_shard(&node.state);
@@ -234,4 +236,78 @@ fn a_marker_that_is_taken_back_marks_nothing() {
     compacts_to_what_it_serves(&node);
     drop(node);
     remove_shard(&config);
+}
+
+/// The disk was full until just before the node died, and the kernel says so of each file by
+/// itself, also to the next process. The first start gets past all of them.
+#[test]
+fn a_start_writes_the_files_anew_that_it_cannot_sync() {
+    let (config, node) = wal_shard("start-moment");
+    flush_rows(&node, "row", 40);
+    delete(&node, &[3]).unwrap();
+    node.flush_index().unwrap();
+    let served = served_texts(&node);
+    append_rows(&node, "unconfirmed", 40);
+    let dir = log_dir(&node);
+    drop(node);
+    let before = files_in(&dir);
+    let numbers = |paths: &mut dyn Iterator<Item = &std::path::PathBuf>| {
+        let number = |path| std::fs::metadata(path).unwrap().ino();
+        paths.map(number).collect::<Vec<_>>()
+    };
+    let old = numbers(&mut before.keys());
+    assert!(faults::fail_every_file(&dir) > 10);
+    let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    assert_eq!(served_texts(&node), served);
+    let new = numbers(&mut before.keys());
+    let written_anew = old.iter().zip(&new).filter(|(old, new)| old != new);
+    assert!(written_anew.count() > 10);
+    let after = files_in(&dir);
+    let whole = |(path, bytes): (&std::path::PathBuf, &Vec<u8>)| before[path].starts_with(bytes);
+    let logs = after
+        .iter()
+        .filter(|(path, _)| path.extension().is_some_and(|it| it == "wal"));
+    assert!(logs.clone().count() > 10);
+    assert!(logs.clone().all(whole));
+    assert!(after
+        .keys()
+        .all(|path| path.extension().is_none_or(|it| it != "anew")));
+    append_rows(&node, "again", 3);
+    // The files that the start had nothing to cut from say it at the next flush.
+    let _ = node.flush_index();
+    look_after(&node.sealer);
+    node.flush_index().unwrap();
+    replayable_log(&config, &node);
+    let node = reopened(&config, node);
+    assert_eq!(served_texts(&node).len(), served.len() + 3);
+    drop(node);
+    remove_shard(&config);
+}
+
+/// The disk doesn't take the new file either. The start ends, names the file, and leaves
+/// what the next one needs, whichever step it was.
+#[test]
+fn a_start_that_cannot_write_a_file_anew_names_it() {
+    for step in [Step::Cut, Step::Sync] {
+        let (config, node) = wal_shard("start-no-disk");
+        flush_rows(&node, "row", 8);
+        append_rows(&node, "unconfirmed", 8);
+        let dir = log_dir(&node);
+        drop(node);
+        faults::fail(&dir, step, 0, 1);
+        faults::fail(&dir, Step::Sync, 0, 1);
+        let refused = NodeServiceImpl::open(config.clone(), None).map(drop);
+        let refused = refused.unwrap_err();
+        assert!(refused.contains("nor written anew"), "{refused}");
+        assert!(refused.contains(".wal can't be cut"), "{refused}");
+        assert!(!faults::clear(&dir));
+        assert!(!files_in(&dir)
+            .keys()
+            .any(|path| path.extension().is_some_and(|it| it == "anew")));
+        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+        assert_eq!(served_texts(&node).len(), 8, "{step:?}");
+        replayable_log(&config, &node);
+        drop(node);
+        remove_shard(&config);
+    }
 }

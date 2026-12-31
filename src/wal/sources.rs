@@ -1,6 +1,7 @@
 //! Generation-local source interning. Row records carry addresses, while WAL
 //! readers restore self-contained documents for replay and replication.
 
+use super::anew::cut_sources;
 use super::bucket::{Syncs, ToSync};
 use super::frames::{read_frame, read_frame_limited, write_frame, FrameRead};
 use crate::pb::storage::{SourceBlob, SourceRecord};
@@ -249,7 +250,7 @@ impl Writer {
 /// log needs what is behind `needed`.
 pub(super) fn cut_damage(dir: &Path, needed: u64) -> io::Result<Option<String>> {
     let path = path(dir);
-    let mut file = match OpenOptions::new().read(true).write(true).open(&path) {
+    let mut file = match File::open(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         opened => opened?,
     };
@@ -274,8 +275,7 @@ pub(super) fn cut_damage(dir: &Path, needed: u64) -> io::Result<Option<String>> 
             }
         }
     };
-    file.set_len(end)?;
-    file.sync_all()?;
+    cut_sources(&path, end)?;
     Ok(Some(format!("{}: {error}", path.display())))
 }
 

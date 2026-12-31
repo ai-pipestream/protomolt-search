@@ -69,7 +69,7 @@ fn high_watermark(node: &NodeServiceImpl) -> u64 {
 }
 
 /// The bytes of every file below `dir`.
-fn files_in(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(super) fn files_in(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();

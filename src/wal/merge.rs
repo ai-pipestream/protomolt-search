@@ -2,10 +2,10 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::fs::OpenOptions;
 use std::io;
 use std::path::PathBuf;
 
+use super::anew::cut_log;
 use super::frames::RecordReader;
 use crate::pb::wal::WalRecord;
 
@@ -91,9 +91,7 @@ impl Cursor {
             self.take()?;
         }
         if std::fs::metadata(&self.path)?.len() > kept.offset {
-            let file = OpenOptions::new().write(true).open(&self.path)?;
-            file.set_len(kept.offset)?;
-            file.sync_all()?;
+            cut_log(&self.path, kept.offset, kept.records)?;
         }
         Ok(self.taken.records - kept.records)
     }
