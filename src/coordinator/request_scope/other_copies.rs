@@ -183,6 +183,14 @@ impl RequestScope {
         self.state().copies.failed(shard, address, error);
     }
 
+    /// Whether the request waited for the copy of `shard` at `address` in vain.
+    pub(in crate::coordinator) fn waited_for(&self, shard: usize, address: &str) -> bool {
+        let late = |copy: &FailedCopy| copy.error.code() == Code::DeadlineExceeded;
+        let state = self.state();
+        let mut at = state.copies.failed.iter().filter(|it| it.shard == shard);
+        at.any(|it| it.address == address && late(it))
+    }
+
     /// Mark the health of a shard whose failure at `address` fails the request. Nothing
     /// of the request changes: no answer goes on without the shard. A request with no
     /// limit but its caller's deadline says nothing about a shard when that ends it.
