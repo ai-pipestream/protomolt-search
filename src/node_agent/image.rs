@@ -113,6 +113,7 @@ impl NodeAgent {
             }
             placed.ready = is_ready;
             placed.installed = true;
+            placed.keeps_its_rows.clear();
             placed.image_of = source.node_id.clone();
             placed.source_generation = action.target_generation;
             if follows {

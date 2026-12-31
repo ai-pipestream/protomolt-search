@@ -88,56 +88,71 @@ impl NodeAgent {
             .await
             .map_err(|e| format!("health of shard {shard_id:?}: {e}"))?
             .into_inner();
-        // A copy that follows `source` has records of its log alone, so it lacks none
-        // of them, unless that log went on from the copy's before where the copy
-        // stands (as after a restore of the source from an older image). Any other
-        // copy (one that led, or followed another node) has to be shown to lack
-        // nothing: the plane asks the same of a copy made before its primary took over.
-        let follows_the_source =
-            follows_with_every_name(&placed, &source.node_id, of_source, crate::wal::REMEMBERED);
-        let Some(here) = position_here(&placed, &health) else {
-            return match (follows_the_source, health.document_slots) {
-                (true, _) | (_, 0) => Ok(()),
-                _ => Err(keeps_its_rows("states no place in a log")),
-            };
-        };
-        if follows_the_source {
-            if !crate::control_plane::went_on_before(of_source, &here) {
-                return Ok(());
-            }
-            let why = format!(
-                "stands at record {} of log {:?}, past where the log of node {:?} (record {} of \
-                 log {:?}) went on from it",
-                here.clock, here.log_id, source.node_id, of_source.clock, of_source.log_id
-            );
-            return Err(keeps_its_rows(&why));
-        }
-        // A copy with no row, in a log that names no record, has nothing to lose.
-        let is_empty = crate::control_plane::names_no_record(&here) && health.document_slots == 0;
-        if is_empty || crate::control_plane::has_all_of_in_log(of_source, &here, of_source) {
+        let here = position_here(&placed, &health);
+        let why = why_it_keeps_its_rows(&placed, &source.node_id, here, &health, of_source);
+        let Some(why) = why else {
             return Ok(());
-        }
-        let why = format!(
-            "follows no copy of node {:?} and stands at record {} of log {:?}, which record {} \
-             of log {:?} there does not place behind it",
-            source.node_id, here.clock, here.log_id, of_source.clock, of_source.log_id
-        );
-        Err(keeps_its_rows(&why))
+        };
+        let refused = keeps_its_rows(&why);
+        let noted = refused.clone();
+        self.update_placed(shard_id, |placed| placed.keeps_its_rows.clone_from(&noted))?;
+        Err(refused)
     }
 }
 
-/// Whether the copy follows `node_id`, whose log at `of_source` names every log it went
-/// on from: a list of taken-in logs as long as `kept` may have dropped one, and the
-/// evidence that the source went on from the copy's log before the copy's place
-/// could be among them, so the copy is then compared as one that followed another
-/// node.
-pub(super) fn follows_with_every_name(
+/// Why no image of node `node_id`, whose log stands at `of_source`, may go over the
+/// copy here at `here`, if none may.
+///
+/// A copy that follows that node, in a log that the node's log names, has records of
+/// that log alone, so it lacks none of them unless the node's log went on from it
+/// before where the copy stands (as after a restart that cut records): that is the
+/// evidence. Any other copy (one that led, followed another node, names none, or
+/// stands in a log that the node's log no longer names: a list dropped the name, or
+/// the node was restored from an image older than that log) has to be shown to lack
+/// nothing, as the plane asks of a copy made before its primary took over. A copy
+/// with no row, in a log that names no record, has nothing to lose.
+pub(super) fn why_it_keeps_its_rows(
     placed: &PlacedShard,
     node_id: &str,
+    here: Option<LogPosition>,
+    health: &HealthResponse,
     of_source: &LogPosition,
-    kept: usize,
-) -> bool {
-    placed.goes_on_from(node_id) && of_source.took_in.len() < kept
+) -> Option<String> {
+    let follows = placed.goes_on_from(node_id);
+    let Some(here) = here else {
+        let has_rows = health.document_slots > 0;
+        return (has_rows && !follows).then(|| "states no place in a log".to_string());
+    };
+    let named = crate::control_plane::names_the_log_of(of_source, &here);
+    if follows && named {
+        let went_on = crate::control_plane::went_on_before(of_source, &here);
+        return went_on.then(|| {
+            format!(
+                "stands at record {} of log {:?}, past where the log of node {node_id:?} \
+                 (record {} of log {:?}) went on from it",
+                here.clock, here.log_id, of_source.clock, of_source.log_id
+            )
+        });
+    }
+    let is_empty = crate::control_plane::names_no_record(&here) && health.document_slots == 0;
+    if is_empty || crate::control_plane::has_all_of_in_log(of_source, &here, of_source) {
+        return None;
+    }
+    let how = match follows {
+        true => format!(
+            "follows node {node_id:?}, whose log no longer names the log this copy stands in \
+             (it keeps its latest {} identities before restarts and {} other logs, and one \
+             restored from an older image never had it),",
+            crate::wal::EARLIER_LOGS,
+            crate::wal::REMEMBERED
+        ),
+        false => format!("follows no copy of node {node_id:?},"),
+    };
+    Some(format!(
+        "{how} and stands at record {} of log {:?}, which record {} of log {:?} there does not \
+         place behind it",
+        here.clock, here.log_id, of_source.clock, of_source.log_id
+    ))
 }
 
 /// Where the copy here stands: one that led in its own log, as far as its log goes;
@@ -184,9 +199,12 @@ fn keeps_its_rows(
 ) -> String {
     format!(
         "the copy of shard {shard_id:?} here {why}, so it can have records that the image from \
-         node {:?} lacks, and keeps them. If they are not needed, move its files away and run \
+         node {:?} lacks, and keeps them: it is reported not ready until an image \
+         goes in. If its records are not needed, move its files away (the command fails while \
+         anything is in the shard's place, and keeps no file) and run \
          `pipestream-search give-up-copy --data-dir={} --collection={} --shard={shard_id}` \
-         here",
+         here, which records that the copy is given up, so that the node takes an image of \
+         the primary",
         source.node_id,
         config.data_dir.display(),
         config.collection

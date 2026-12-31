@@ -99,6 +99,8 @@ mod moves_round_tests;
 mod moves_tests;
 mod overwrite;
 #[cfg(test)]
+mod named_log_tests;
+#[cfg(test)]
 mod overwrite_tests;
 mod placed;
 #[cfg(test)]

@@ -203,32 +203,52 @@ async fn a_copy_past_where_its_source_went_on_keeps_its_rows() {
     }
 }
 
-/// A source whose list of taken-in logs is as long as it is kept may have dropped the
-/// name that shows it went on from the copy's log: the copy is then no plain follower
-/// and has to be shown to lack nothing.
+/// The rule by itself: a follower in a log that its source's log names, however full
+/// that log's lists are, is let through unless the source went on from it before
+/// where it stands; in a log no longer named it has to be shown to lack nothing; a
+/// copy with no place and no row has nothing to lose.
 #[test]
-fn a_full_list_of_names_makes_a_follower_prove_it_lacks_nothing() {
+fn a_follower_takes_the_lenient_way_only_in_a_named_log() {
+    use crate::pb::{HealthResponse, LogEnd, LogPosition};
     let placed = super::PlacedShard {
         installed: true,
         image_of: "a".into(),
         ..Default::default()
     };
-    let named = |logs: usize| crate::pb::LogPosition {
-        took_in: (0..logs)
-            .map(|at| crate::pb::LogEnd {
-                log_id: format!("log {at}"),
-                end_clock: 1,
-            })
+    let end = |log_id: &str, end_clock| LogEnd {
+        log_id: log_id.into(),
+        end_clock,
+    };
+    let full = |last: Option<LogEnd>| LogPosition {
+        log_id: "now".into(),
+        clock: 50,
+        earlier: (0..crate::wal::EARLIER_LOGS)
+            .map(|at| end(&format!("identity {at}"), 1))
+            .chain(last)
+            .skip(1)
             .collect(),
         ..Default::default()
     };
-    let follows = |logs| super::overwrite::follows_with_every_name(&placed, "a", &named(logs), 2);
-    assert!(follows(0) && follows(1));
-    assert!(!follows(2), "a full list can have dropped a name");
-    assert!(!super::overwrite::follows_with_every_name(
-        &placed,
-        "b",
-        &named(0),
-        2
-    ));
+    let here = LogPosition {
+        log_id: "x".into(),
+        clock: 5,
+        ..Default::default()
+    };
+    let rows = HealthResponse {
+        document_slots: 3,
+        ..Default::default()
+    };
+    let why = |of_source: &LogPosition, here: Option<LogPosition>, health: &HealthResponse| {
+        super::overwrite::why_it_keeps_its_rows(&placed, "a", here, health, of_source)
+    };
+    assert_eq!(
+        why(&full(Some(end("x", 10))), Some(here.clone()), &rows),
+        None
+    );
+    let went_on = why(&full(Some(end("x", 3))), Some(here.clone()), &rows).unwrap();
+    assert!(went_on.contains("went on from it"), "{went_on}");
+    let unnamed = why(&full(None), Some(here.clone()), &rows).unwrap();
+    assert!(unnamed.contains("no longer names"), "{unnamed}");
+    let empty = HealthResponse::default();
+    assert_eq!(why(&full(None), None, &empty), None);
 }

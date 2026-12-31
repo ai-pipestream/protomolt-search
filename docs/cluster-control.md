@@ -746,15 +746,22 @@ count as empty. The plane plans no copy onto such a node
 and calls off one planned earlier; the node checks again, with the source's answer
 from before the fetch and the image's own log, and turns the image down when it
 cannot show that the image has every record of the copy. A copy that only followed
-the source needs evidence for that: the source's log names the copy's log with an end
-before the copy's place. A copy that led, followed another node, or names no source
-has to be shown to lack nothing, and so does one whose source keeps the longest list
-of logs it has taken in (128), which may have dropped the name. This holds for a drain
+the source, in a log that the source's log names (as that log, an identity before a
+restart, the log a compaction made it from, or one it took in), is turned down only
+on evidence: the source's log names the copy's log with an end before the copy's
+place. A copy that led, followed another node, or names no source has to be shown to
+lack nothing, and so does a follower whose log the source's log no longer names: the
+source keeps its latest 32 identities before restarts and 128 other logs, and one
+restored from an image older than the copy's log never named it. Such a copy keeps
+its files and is reported as no ready copy until an image goes in, so nothing counts
+on it. This holds for a drain
 too: with no other node free, the node stays undrained, and `refused_actions` and
 the plane's log name the copy with the command that lets it go,
 `pipestream-search give-up-copy --data-dir=DIR --collection=NAME --shard=ID`, to run
-on that copy's node once its files are moved away. The node's own refusal names the
-command with its data directory and collection.
+on that copy's node once its files are moved away. The command does nothing while
+anything is in the shard's place, keeps no file, and records that the copy is given
+up, so the node takes an image of the primary as for a new copy. The node's own
+refusal names the command with its data directory and collection.
 
 A refused call gets `UNAVAILABLE`, which says that nothing of it was stored and that
 it can be sent again. A delete or a replacement that names a log generation

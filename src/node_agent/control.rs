@@ -165,7 +165,8 @@ impl NodeAgent {
             Some(placed) => {
                 let is_primary = role == ShardReplicaRole::Primary as i32;
                 let generation = placed.reported_generation(is_primary);
-                (generation, placed.ready || is_taken(placed))
+                let keeps = !placed.keeps_its_rows.is_empty();
+                (generation, placed.ready && !keeps || is_taken(placed))
             }
             None => (health.wal_generation, true),
         };

@@ -25,6 +25,13 @@ pub(crate) fn went_on_before(one: &LogPosition, other: &LogPosition) -> bool {
     one.went_on_before(&other)
 }
 
+/// Whether the log at `one` names the log of a copy at `other`
+/// ([`StoredLogPosition::names_the_log_of`]).
+pub(crate) fn names_the_log_of(one: &LogPosition, other: &LogPosition) -> bool {
+    let other = StoredLogPosition::from(other.clone());
+    StoredLogPosition::from(one.clone()).names_the_log_of(&other)
+}
+
 /// Whether the log at `position` names no record ([`StoredLogPosition::names_no_record`]).
 #[cfg(feature = "net")]
 pub(crate) fn names_no_record(position: &LogPosition) -> bool {
@@ -226,6 +233,25 @@ impl StoredLogPosition {
         made_from
             || (self.earlier.iter().chain(before_it)).any(|it| end(&it.log_id, it.end_clock))
             || self.took_in.iter().any(|it| end(&it.log_id, it.end_clock))
+    }
+
+    /// Whether this log names the log of a copy at `other`: it is that log, or names
+    /// it as an identity before a restart, the log a compaction made it from (or one
+    /// of that one's identities), or one it took in. Each of those a log goes on
+    /// from keeps the name, until a list drops it at its length
+    /// ([`crate::wal::EARLIER_LOGS`], [`crate::wal::REMEMBERED`]); a log restored from
+    /// an image older than the copy's log never had it.
+    pub(super) fn names_the_log_of(&self, other: &Self) -> bool {
+        let is = |log_id: &str| log_id == other.log_id;
+        let from = self.made_from.iter();
+        is(&self.log_id)
+            || from.clone().any(|it| is(&it.log_id))
+            || (self
+                .earlier
+                .iter()
+                .chain(from.flat_map(|it| it.earlier.iter())))
+            .any(|it| is(&it.log_id))
+            || self.took_in.iter().any(|it| is(&it.log_id))
     }
 
     /// Whether the log of a copy here names no record: none in it, no compaction
