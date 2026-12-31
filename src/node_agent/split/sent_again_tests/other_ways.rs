@@ -23,7 +23,8 @@ async fn a_try_that_was_held_up_over_a_restart_is_refused() {
     let node = pass(Between::Restart, &index, node).await;
     let mut client = client_of(&node.1).await.unwrap();
     for (number, first_try) in [(1, 0), (2, 1)] {
-        let (_open, sent) = named(number, first_try, documents(0..ALL));
+        let (open, sent) = named(number, first_try, documents(0..ALL));
+        drop(open);
         let late = client.add_documents(sent).await.unwrap_err();
         assert_eq!(late.code(), Code::Aborted, "{number}: {late}");
     }
