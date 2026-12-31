@@ -43,6 +43,8 @@ mod log_position_tests;
 #[cfg(test)]
 mod merged_name_tests;
 #[cfg(test)]
+mod old_copy_tests;
+#[cfg(test)]
 mod old_log_tests;
 #[cfg(test)]
 mod other_rows_tests;

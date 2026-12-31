@@ -10,7 +10,7 @@ use super::split::retry_tests::{add_rows, keyed, DIM, ROWS};
 use super::NodeAgent;
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_client::NodeServiceClient;
-use crate::pb::{DeleteDocumentsRequest, PlacementAction, PlacementActionKind};
+use crate::pb::DeleteDocumentsRequest;
 
 const FOLLOWS: &str = "another node has the primary copy of the shard";
 
@@ -285,16 +285,9 @@ async fn a_move_cut_off_by_the_opening_ends_by_itself() {
     for _ in 0..3 {
         let _ = it.c.run_once().await;
     }
-    // The copy on `a` is from before `c` led, and `c` has all of it: it gets an image of
-    // `c`. That is the only action left.
     let plan = it.plan().await;
-    let is_new_copy = |action: &PlacementAction| {
-        action.kind() == PlacementActionKind::CopyReplica
-            && action.target_node_id == "a"
-            && action.reason == "replication deficit"
-    };
     assert!(
-        plan.actions.len() == 1 && plan.actions.iter().all(is_new_copy),
+        plan.actions.is_empty(),
         "the action does not end: {:?}",
         plan.actions
     );

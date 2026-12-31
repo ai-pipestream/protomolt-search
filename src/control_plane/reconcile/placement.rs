@@ -324,10 +324,9 @@ impl DurableControlPlane {
         }
         // A node that is emptied is an operator's choice; short of that, no image
         // replaces records that only an old copy can have.
-        let own = match primary_state {
-            StoredNodeState::Active => Self::with_records_of_its_own(state, primary),
-            _ => BTreeSet::new(),
-        };
+        let is_emptied = primary_state == StoredNodeState::Draining;
+        let own = (!is_emptied).then(|| Self::with_records_of_its_own(state, primary));
+        let own = own.unwrap_or_default();
         let is_free = |id: &str| !has_one(id) && !kept.contains(id) && !own.contains(id);
         let target = target.or_else(|| Self::choose_target(state, is_free, source_domain));
         let Some(target) = target else {
@@ -372,10 +371,14 @@ impl DurableControlPlane {
 
     /// The active nodes whose copy of the shard was made before `primary` took over and
     /// can have records that `primary` lacks: no log position shows that `primary`
-    /// has every record of it. A copy that led states none until it has an image.
+    /// has every record of it. A copy that led states none until it has an image. A
+    /// position stated before a node was lost or signed on again says nothing of now,
+    /// so only one confirmed on both sides counts.
     fn with_records_of_its_own(state: &StoredState, primary: &StoredReplica) -> BTreeSet<String> {
-        let target = primary.log_position.as_ref();
-        let has_all = |copy| target.is_some_and(|target| has_all_of(primary, copy, target));
+        let target = primary.log_position.as_ref().filter(|_| primary.confirmed);
+        let has_all = |copy: &StoredReplica| {
+            copy.confirmed && target.is_some_and(|target| has_all_of(primary, copy, target))
+        };
         let copies = state.replicas.values();
         copies
             .filter(|copy| copy.shard_id == primary.shard_id && copy.node_id != primary.node_id)

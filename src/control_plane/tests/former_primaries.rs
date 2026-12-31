@@ -439,3 +439,36 @@ fn a_copy_whose_node_is_lost_does_not_hold_the_next_one_off() {
         .collect();
     assert!(targets.iter().any(|it| it == "z"), "{targets:?}");
 }
+
+/// The old copy's node signs on again and has not reported since: what it stated
+/// before says nothing of what it has now, so it takes no image (first review of
+/// PR 412, case 1).
+#[test]
+fn an_old_copy_signed_on_again_before_its_report_is_not_replaced() {
+    let it = Cluster::new("a", Some("log-b"), Some("log-a"));
+    join(&it.plane, "a", BACK);
+    let targets: Vec<_> = copies_planned(&it.plan(BACK))
+        .into_iter()
+        .map(|it| it.target_node_id)
+        .collect();
+    assert_eq!(targets, ["c"]);
+}
+
+/// The new primary is away for longer than its lease: an old copy that can have
+/// records of its own takes no image for it either (first review of PR 412, case 2).
+#[test]
+fn an_old_copy_is_not_replaced_while_the_new_primary_is_away() {
+    for first in ["a", "z"] {
+        for has_c in [true, false] {
+            let it = Cluster::new(first, Some("log-b"), None);
+            if !has_c {
+                drain(&it.plane, &it.c);
+            }
+            let plan = it.lose_b();
+            let onto_first = copies_planned(&plan)
+                .into_iter()
+                .any(|it| it.target_node_id == first);
+            assert!(!onto_first, "{first}, {has_c}: {:?}", plan.actions);
+        }
+    }
+}
