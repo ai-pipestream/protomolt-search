@@ -34,6 +34,7 @@ impl DurableControlPlane {
         state: &StoredState,
         primary: &StoredReplica,
         kept: &BTreeSet<String>,
+        own: &BTreeSet<String>,
     ) -> Option<StoredRefusal> {
         let shard_id = &primary.shard_id;
         let node = state.nodes.get(&primary.node_id)?;
@@ -43,7 +44,7 @@ impl DurableControlPlane {
                  node is there to take a copy",
                 primary.node_id
             ),
-            _ if kept.is_empty() => return None,
+            _ if kept.is_empty() && own.is_empty() => return None,
             _ => format!(
                 "shard {shard_id:?} has too few copies, and no other active node is there to \
                  take one"
@@ -63,6 +64,13 @@ impl DurableControlPlane {
                 ),
                 false => format!("; the one on node {node_id:?} is in its configuration"),
             };
+        }
+        for node_id in own.iter().filter(|id| !kept.contains(*id)) {
+            reason += &format!(
+                "; the one on node {node_id:?} was made before the primary took over and can \
+                 have records that the primary lacks, so no image replaces it: if they are not \
+                 needed, move its files away and run give-up-copy for it there"
+            );
         }
         Some(StoredRefusal {
             shard_id: shard_id.clone(),

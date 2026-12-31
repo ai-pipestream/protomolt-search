@@ -314,6 +314,13 @@ fn a_copy_of_an_earlier_primary_does_not_count_as_one() {
         let copy = action(&plan, CopyReplica);
         let made = (&*copy.source_node_id, &*copy.reason);
         assert_eq!(made, ("b", MISSING), "{first}, {old:?}");
+        // Only a copy that `b` is shown to have every record of takes an image.
+        let target = if first == "a" && old.is_some() {
+            "a"
+        } else {
+            "c"
+        };
+        assert_eq!(copy.target_node_id, target, "{first}, {old:?}");
         assert!(
             plan.refused_actions.is_empty(),
             "{:?}",
@@ -380,4 +387,55 @@ fn a_configured_copy_of_an_earlier_primary_is_named_when_no_node_takes_one() {
             );
         }
     }
+}
+
+/// The old copy names no place in a log, as one that led does until it has an image, so
+/// it can have records that `b` lacks: no image replaces it. The new copy is made on `c`,
+/// and without `c` the plan names the old copy and what an operator can do.
+#[test]
+fn an_old_copy_that_can_have_records_of_its_own_is_not_replaced() {
+    for first in ["a", "z"] {
+        for has_c in [true, false] {
+            let it = Cluster::new(first, Some("log-b"), None);
+            if !has_c {
+                drain(&it.plane, &it.c);
+            }
+            let plan = it.plan(BACK);
+            let targets: Vec<_> = copies_planned(&plan)
+                .into_iter()
+                .map(|it| it.target_node_id)
+                .collect();
+            let wanted: &[&str] = if has_c { &["c"] } else { &[] };
+            assert_eq!(targets, wanted, "{first}");
+            let mut refused = plan.refused_actions.iter();
+            let refusal = refused.find(|it| it.kind() == CopyReplica);
+            assert_eq!(refusal.is_some(), !has_c, "{:?}", plan.refused_actions);
+            let Some(refusal) = refusal else { continue };
+            let why = format!("node {first:?} was made before the primary took over");
+            assert!(refusal.reason.contains(&why), "{}", refusal.reason);
+            assert!(
+                refusal.reason.contains("give-up-copy"),
+                "{}",
+                refusal.reason
+            );
+        }
+    }
+}
+
+/// The node that is to make the new copy is lost before it has made it. That copy no
+/// longer fills the place, so another node gets one.
+#[test]
+fn a_copy_whose_node_is_lost_does_not_hold_the_next_one_off() {
+    let it = Cluster::new("z", Some("log-b"), Some("log-a"));
+    let copy = action(&it.plan(BACK), CopyReplica);
+    assert_eq!(copy.target_node_id, "c");
+    for node in [&it.first, &it.b] {
+        renew(&it.plane, node, 20_000);
+    }
+    let plan = it.plan(LATER);
+    let targets: Vec<_> = copies_planned(&plan)
+        .into_iter()
+        .map(|it| it.target_node_id)
+        .collect();
+    assert!(targets.iter().any(|it| it == "z"), "{targets:?}");
 }

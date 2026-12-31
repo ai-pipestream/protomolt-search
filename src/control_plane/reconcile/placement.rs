@@ -300,7 +300,8 @@ impl DurableControlPlane {
             .map(|replica| replica.node_id.clone())
             .collect();
         let kept = Self::takes_no_copy(state, primary);
-        let need_copy = copy_nodes.len() < self.policy.replication_factor
+        let under_way = Self::copies_under_way(state, primary, &copy_nodes);
+        let need_copy = copy_nodes.len() + under_way < self.policy.replication_factor
             || primary_state != StoredNodeState::Active;
         // One node is enough to take the shard over, and further copies come
         // after that. One that is lost can be away for good.
@@ -321,10 +322,16 @@ impl DurableControlPlane {
             // It only needs the last rows to take the shard over.
             target = Self::choose_target(state, has_one, source_domain);
         }
-        let is_free = |id: &str| !has_one(id) && !kept.contains(id);
+        // A node that is emptied is an operator's choice; short of that, no image
+        // replaces records that only an old copy can have.
+        let own = match primary_state {
+            StoredNodeState::Active => Self::with_records_of_its_own(state, primary),
+            _ => BTreeSet::new(),
+        };
+        let is_free = |id: &str| !has_one(id) && !kept.contains(id) && !own.contains(id);
         let target = target.or_else(|| Self::choose_target(state, is_free, source_domain));
         let Some(target) = target else {
-            let refusal = Self::no_target(state, primary, &kept);
+            let refusal = Self::no_target(state, primary, &kept, &own);
             state.refused.extend(refusal);
             return Ok(());
         };
@@ -345,6 +352,36 @@ impl DurableControlPlane {
                 child_slot_ranges: Vec::new(),
             },
         )
+    }
+
+    /// How many copies of the shard are on their way to nodes that have none of
+    /// `copies`: each one fills a place that is short, so no second is planned for it.
+    fn copies_under_way(state: &StoredState, primary: &StoredReplica, copies: &[String]) -> usize {
+        let actions = state.actions.iter();
+        let mut targets: BTreeSet<&str> = actions
+            .filter(|action| {
+                action.shard_id == primary.shard_id
+                    && action.kind == PlacementActionKind::CopyReplica as i32
+                    && Self::is_under_way(state, action)
+            })
+            .map(|action| action.target_node_id.as_str())
+            .collect();
+        targets.retain(|id| !copies.iter().any(|it| it == id));
+        targets.len()
+    }
+
+    /// The nodes whose copy of the shard was made before `primary` took over and
+    /// can have records that `primary` lacks: no log position shows that `primary`
+    /// has every record of it. A copy that led states none until it has an image.
+    fn with_records_of_its_own(state: &StoredState, primary: &StoredReplica) -> BTreeSet<String> {
+        let target = primary.log_position.as_ref();
+        let has_all = |copy| target.is_some_and(|target| has_all_of(primary, copy, target));
+        let copies = state.replicas.values();
+        copies
+            .filter(|copy| copy.shard_id == primary.shard_id && copy.node_id != primary.node_id)
+            .filter(|copy| copy.is_of_an_earlier_primary && !copy.removed && !has_all(copy))
+            .map(|copy| copy.node_id.clone())
+            .collect()
     }
 
     fn is_to_split(&self, state: &StoredState, primary: &StoredReplica) -> bool {
