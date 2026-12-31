@@ -5,7 +5,9 @@
 use std::collections::BTreeSet;
 
 use super::absent::has_all_of;
-use crate::control_plane::state::{StoredLogPosition, StoredReplica, StoredRole, StoredState};
+use crate::control_plane::state::{
+    replica_key, StoredLogPosition, StoredNodeState, StoredReplica, StoredRole, StoredState,
+};
 use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
 
@@ -82,6 +84,27 @@ impl DurableControlPlane {
         match primary {
             Some(primary) => follows(copy, primary),
             None => !copy.is_of_an_earlier_primary,
+        }
+    }
+
+    /// The reason that the plan gives for a copy of `primary` on `target`.
+    pub(super) fn why_it_gets_a_copy(
+        state: &StoredState,
+        primary: &StoredReplica,
+        primary_state: StoredNodeState,
+        target: &str,
+    ) -> &'static str {
+        let there = state.replicas.get(&replica_key(&primary.shard_id, target));
+        let lost_its_log = there.is_some_and(|it| {
+            it.ready && !it.is_of_an_earlier_primary && is_left_behind(it, primary)
+        });
+        match primary_state {
+            StoredNodeState::Draining => "graceful drain",
+            StoredNodeState::Expired => "replace expired primary",
+            StoredNodeState::Active if lost_its_log => {
+                "the copy there can't follow the primary's log any more"
+            }
+            StoredNodeState::Active => "replication deficit",
         }
     }
 

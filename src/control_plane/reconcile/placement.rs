@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use tonic::Status;
 
 use super::absent::has_all_of;
-use super::old_copies::{follows, is_left_behind};
+use super::old_copies::follows;
 use crate::control_plane::actions::is_current;
 use crate::control_plane::state::{
     replica_key, ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplica,
@@ -342,10 +342,7 @@ impl DurableControlPlane {
             return Ok(());
         };
         Self::name_turned_down(state, primary, &own, Some(&target));
-        let there = state.replicas.get(&replica_key(shard_id, &target));
-        let target_is_left_behind = there.is_some_and(|it| {
-            it.ready && !it.is_of_an_earlier_primary && is_left_behind(it, primary)
-        });
+        let reason = Self::why_it_gets_a_copy(state, primary, primary_state, &target);
         Self::push_action(
             state,
             primary,
@@ -355,14 +352,7 @@ impl DurableControlPlane {
                 peer_source_generation: 0,
                 target_node_id: target,
                 target_generation: primary.generation,
-                reason: match primary_state {
-                    StoredNodeState::Draining => "graceful drain",
-                    StoredNodeState::Expired => "replace expired primary",
-                    StoredNodeState::Active if target_is_left_behind => {
-                        "the copy there can't follow the primary's log any more"
-                    }
-                    StoredNodeState::Active => "replication deficit",
-                },
+                reason,
                 child_slot_ranges: Vec::new(),
             },
         )
