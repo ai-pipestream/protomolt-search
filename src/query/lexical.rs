@@ -53,15 +53,14 @@ pub(super) async fn execute_lexical(
         route.push_str(":turbo_rerank");
     }
     let request_id = base.req.request_id.clone();
-    let mut answer = match answer_pool(&mut run, hits, &route, request_id).await? {
+    let (mut answer, again) = match answer_pool(&mut run, hits, &route, request_id).await? {
         Answer::Deepen(depth) => return Ok(Routed::Deepen(depth)),
-        Answer::Deeper(boundary) => return Ok(Routed::Deeper(boundary)),
-        Answer::Paged(response) => *response,
+        Answer::Paged(response, again) => (*response, again),
     };
     answer.field_details_redacted = response.field_details_redacted;
     answer.prefix_expansions.extend(response.prefix_expansions);
     answer.synonym_expansions.extend(synonym_expansions);
-    Ok(Routed::Done(Box::new(answer)))
+    Ok(Routed::page(answer, again))
 }
 
 /// The route request. The lexical route carries projections and

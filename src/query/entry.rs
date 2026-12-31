@@ -20,6 +20,59 @@ use crate::pb::{
 };
 use crate::turbo_bridge::query_reader::QueryMoment;
 
+/// The short page a run cut, and what the request had recorded when it was
+/// cut, while the request is searched again for the rows the page lacks.
+struct InHand {
+    page: Box<QueryResponse>,
+    kept: Option<crate::coordinator::RunKept>,
+}
+
+impl InHand {
+    /// The page as its own run left it: what a later run recorded goes.
+    fn served(self, coordinator: &CoordinatorServiceImpl) -> QueryResponse {
+        coordinator.stand_on(self.kept);
+        *self.page
+    }
+}
+
+/// What a request answers with once no run of it is left to make.
+enum Settled {
+    /// The answer of its last run.
+    Last(Box<QueryResponse>),
+    /// The short page that the run before cut.
+    InHand(InHand),
+}
+
+/// Choose between what the last run gave and the page `in_hand`, if there
+/// is one. The page in hand is served when the last run gave no answer, or
+/// one that is not `complete`: a cursor continues no such page, so it
+/// would be refused. Without a page in hand the last run stands as it is.
+fn settle(
+    in_hand: Option<InHand>,
+    last: Result<Box<QueryResponse>, Status>,
+    complete: impl FnOnce() -> bool,
+) -> Result<Settled, Status> {
+    match (in_hand, last) {
+        (Some(short), Err(_)) => Ok(Settled::InHand(short)),
+        (Some(short), Ok(_)) if !complete() => Ok(Settled::InHand(short)),
+        (_, last) => last.map(Settled::Last),
+    }
+}
+
+/// [`settle`], within the request of `coordinator`.
+fn answer(
+    coordinator: &CoordinatorServiceImpl,
+    in_hand: Option<InHand>,
+    last: Result<Box<QueryResponse>, Status>,
+) -> Result<QueryResponse, Status> {
+    Ok(
+        match settle(in_hand, last, || coordinator.run_is_complete())? {
+            Settled::Last(response) => *response,
+            Settled::InHand(short) => short.served(coordinator),
+        },
+    )
+}
+
 /// Execute one public query. Where its text is read for filters, it is read as
 /// asked at `moment`.
 ///
@@ -31,6 +84,10 @@ use crate::turbo_bridge::query_reader::QueryMoment;
 /// lost shard is not asked again, so losses run a request again at most
 /// once per shard; a page is searched deeper at most
 /// [`super::run::DEEPER_RUNS`] times.
+///
+/// The short page is kept in hand meanwhile. It is a proper answer, so it
+/// is served, with its cursor, when the deeper search gives none: it
+/// failed, ran out of time, or lost a shard and is no complete answer.
 pub(crate) async fn execute(
     coordinator: &CoordinatorServiceImpl,
     mut req: QueryRequest,
@@ -38,12 +95,19 @@ pub(crate) async fn execute(
 ) -> Result<QueryResponse, Status> {
     let mut deepened_to: Option<u32> = None;
     let mut deeper = Deeper::default();
+    let mut in_hand: Option<InHand> = None;
     loop {
-        let depth = match execute_once(coordinator, &req, moment, deeper).await? {
-            Routed::Done(response) => return Ok(*response),
+        let routed = match execute_once(coordinator, &req, moment, deeper).await {
+            Ok(routed) => routed,
+            Err(error) => return answer(coordinator, in_hand, Err(error)),
+        };
+        let depth = match routed {
+            Routed::Done(response) => return answer(coordinator, in_hand, Ok(response)),
             Routed::Deepen(depth) => depth,
-            Routed::Deeper(boundary) => {
+            Routed::Deeper(boundary, page) => {
                 deeper = deeper.run_from(boundary)?;
+                let kept = coordinator.keep_run();
+                in_hand = Some(InHand { page, kept });
                 coordinator.forget_dropped_run();
                 continue;
             }
@@ -213,5 +277,49 @@ async fn dispatch(run: Run<'_>) -> Result<Routed, Status> {
             };
             execute_composite(run, legs).await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(executed: &str) -> Box<QueryResponse> {
+        Box::new(QueryResponse {
+            executed: executed.into(),
+            ..Default::default()
+        })
+    }
+
+    fn in_hand() -> Option<InHand> {
+        Some(InHand {
+            page: page("in hand"),
+            kept: None,
+        })
+    }
+
+    fn served(settled: Result<Settled, Status>) -> String {
+        match settled {
+            Ok(Settled::Last(page)) => page.executed,
+            Ok(Settled::InHand(short)) => short.page.executed,
+            Err(error) => format!("{:?}", error.code()),
+        }
+    }
+
+    /// The page in hand is served when the search for more failed, or gave
+    /// an answer that is not complete, which the cursor would be refused
+    /// for. A complete answer replaces it. Without a page in hand a run
+    /// stands as it is, an incomplete one too: who serves it decides.
+    #[test]
+    fn the_page_in_hand_stands_unless_a_complete_answer_follows() {
+        let gone = || Err(Status::unavailable("gone"));
+        assert_eq!(served(settle(in_hand(), gone(), || true)), "in hand");
+        assert_eq!(
+            served(settle(in_hand(), Ok(page("last")), || false)),
+            "in hand"
+        );
+        assert_eq!(served(settle(in_hand(), Ok(page("last")), || true)), "last");
+        assert_eq!(served(settle(None, Ok(page("last")), || false)), "last");
+        assert_eq!(served(settle(None, gone(), || true)), "Unavailable");
     }
 }

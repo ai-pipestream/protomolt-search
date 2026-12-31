@@ -62,7 +62,7 @@ BM25 rounds fail.
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
 | `ROWS_COMING_BACK` | yes | A shard has started again and does not hold all its rows yet ([below](#rows-that-are-coming-back)). |
 | `WIDENING_SKIPPED` | yes | On the streamed route a shard's graph walk had not settled, the shard waited for the other shards before going on with a wider one, and could not go on: its wait ended, or it failed after it had paused (`docs/hnsw.md`, "Widening together"). Its first walk is whole and in the answer, so the shard counts as complete and no row of it is missing that the first walk found. The answer may hold fewer of the best rows than the same search does when every shard goes on. For a relay the issue stands for the shards below it; `SearchResponse.widenings_skipped` counts them. |
-| `ROWS_BEFORE_CURSOR` | yes | A page asked for with a cursor searched deeper than the page before it, and its search (a graph walk or a staged scan, which are not exact) found rows that rank before the cursor and that the earlier search had missed. They are on no page of the list; `QueryResponse.rows_before_cursor` counts them. The page itself is whole, keeps its cursor and names no shard (`docs/query-api.md`, "Rows found before the cursor"). |
+| `ROWS_BEFORE_CURSOR` | yes | A page asked for with a cursor searched deeper than the page before it, and its search (a graph walk or a staged scan, which are not exact) found rows that rank before the cursor and that the earlier search had missed. As a rule they are on no page of the list; `QueryResponse.rows_before_cursor` counts them, as the difference of two ranks. The page itself is whole, keeps its cursor and names no shard (`docs/query-api.md`, "Rows found before the cursor"). |
 | `CANCELLED` | no | The caller went away. |
 | `INVALID_REQUEST` | no | A shard or stage refused the request itself, for example a filter that does not compile. |
 | `UNAUTHORIZED` | no | A shard or stage refused the caller. |
@@ -1000,6 +1000,12 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   search found rows before its cursor says so with `ROWS_BEFORE_CURSOR` and
   the count, also to a request that refuses a partial answer, and a list
   paged to its end stops at the search that came back short.
+- `tests/hnsw/pages_in_hand.rs`: the short page that such a page's first
+  search cut. It is served, with cursor, count and warning, when the search
+  for more is refused by a shard or not answered in time, when the
+  request's time or `max_k` allows no second search, and then every shard
+  stands behind it. A list of groups keeps its cursor while groups follow.
+  A list goes on when the walk does not find the cursor's own row again.
 - `tests/query_api/shard_faults.rs`: a shard lost in the BM25 scoring round
   with the statistics unchanged; a shard missing from both hybrid legs; a
   shard that hangs past the shard timeout; errors that fail the query

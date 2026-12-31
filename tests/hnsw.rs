@@ -53,6 +53,8 @@ mod multi_shard_floor_pruning;
 mod opportunistic_cost;
 #[path = "hnsw/pages.rs"]
 mod pages;
+#[path = "hnsw/pages_in_hand.rs"]
+mod pages_in_hand;
 #[path = "hnsw/paused_shard_stands.rs"]
 mod paused_shard_stands;
 #[path = "hnsw/primary_down.rs"]

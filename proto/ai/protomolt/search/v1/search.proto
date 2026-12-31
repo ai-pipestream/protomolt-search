@@ -6911,10 +6911,14 @@ message QueryRequest {
   // max_k. An exact leaf's order is depth-independent (the exact top-k
   // prefix property). A graph walk's is not: the deeper search of a later
   // page can find a row that ranks before the boundary and that the earlier
-  // page missed. Such a row is on no page; the page says so with
+  // page missed. Such a row is as a rule on no page; the page says so with
   // `QueryResponse.rows_before_cursor` and
   // QUERY_ISSUE_REASON_ROWS_BEFORE_CURSOR, and is searched again that much
-  // deeper so that it still holds its k rows. A composite pages WITHIN its
+  // deeper so that it still holds its k rows. When that search gives no
+  // answer, or the request's time does not allow it, the page is served
+  // short, with its cursor. A walk can also fail to find the boundary's own
+  // row again: the page of a dense leaf then starts at the place that row
+  // has in the order, by its score. A composite pages WITHIN its
   // fixed selection_k
   // candidate set — the fusion strategies' orders are depth-dependent
   // (RRF ranks, blend normalization, the cascade gate), so the pool is
@@ -7574,8 +7578,11 @@ message QueryResponse {
   repeated PrefixExpansion prefix_expansions = 18;
   // On a page asked for with a cursor: how many more rows this page's
   // search holds before the cursor's boundary than the search that minted
-  // the cursor did (groups, under a collapse). They rank before this page
-  // and are on no page of the list. Zero on a first page and whenever the
+  // the cursor did (groups, under a collapse). They rank before this page,
+  // and as a rule they are on no page of the list. The count is the
+  // difference of two ranks: a row that one page's search lost and a later
+  // one found again counts again, so over a list the counts can add up to
+  // more than the rows no page gave. Zero on a first page and whenever the
   // selection is exact; a graph walk that goes deeper for a later page can
   // find them. The server keeps no list of the rows it gave, so it counts
   // them and cannot name them: a new first page that asks for more rows is

@@ -18,19 +18,7 @@ pub(super) fn continue_only_a_complete_answer(
     resumed: bool,
     response: &mut QueryResponse,
 ) -> Result<(), Status> {
-    use QueryIssueReason::{ReplicaAnswered, RowsBeforeCursor, WideningSkipped};
-    let issues = &response.issues;
-    let is_complete = match response.status() {
-        QueryStatus::Success => true,
-        QueryStatus::Warn => {
-            let whole = |it: &crate::pb::QueryIssue| {
-                [ReplicaAnswered, WideningSkipped, RowsBeforeCursor].contains(&it.reason())
-            };
-            !issues.is_empty() && issues.iter().all(whole)
-        }
-        _ => false,
-    };
-    if is_complete {
+    if is_complete(response.status(), &response.issues) {
         return Ok(());
     }
     if resumed {
@@ -41,6 +29,33 @@ pub(super) fn continue_only_a_complete_answer(
     }
     response.next_cursor.clear();
     Ok(())
+}
+
+/// Whether an answer with this status and these issues is a complete one.
+fn is_complete(status: QueryStatus, issues: &[crate::pb::QueryIssue]) -> bool {
+    use QueryIssueReason::{ReplicaAnswered, RowsBeforeCursor, WideningSkipped};
+    match status {
+        QueryStatus::Success => true,
+        QueryStatus::Warn => {
+            let whole = |it: &crate::pb::QueryIssue| {
+                [ReplicaAnswered, WideningSkipped, RowsBeforeCursor].contains(&it.reason())
+            };
+            !issues.is_empty() && issues.iter().all(whole)
+        }
+        _ => false,
+    }
+}
+
+impl crate::coordinator::CoordinatorServiceImpl {
+    /// Whether the run of this request that just ended gave a complete
+    /// answer, as far as the request has recorded: the kind a cursor
+    /// continues. Outside a request nothing is recorded against it.
+    pub(crate) fn run_is_complete(&self) -> bool {
+        self.request_scope.as_ref().is_none_or(|scope| {
+            let outcome = scope.outcome();
+            scope.require_an_answer().is_ok() && is_complete(outcome.status, &outcome.issues)
+        })
+    }
 }
 
 #[cfg(test)]

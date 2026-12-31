@@ -12,9 +12,9 @@ use pipestream_search::pb::{
 };
 use std::collections::BTreeSet;
 
-const PAGE: u32 = 20;
+pub(super) const PAGE: u32 = 20;
 
-async fn fleet(tag: &str, shards: usize) -> (Vec<Shard>, CoordinatorServiceImpl) {
+pub(super) async fn fleet(tag: &str, shards: usize) -> (Vec<Shard>, CoordinatorServiceImpl) {
     let mut fleet = Vec::new();
     for at in 0..shards {
         fleet.push(shard(tag, at, None).await);
@@ -42,7 +42,7 @@ fn truth(q: u64, shards: usize) -> Vec<(u64, f32)> {
 
 /// The page says whether its search found rows before its cursor: the count
 /// and the one warning go together, and the warning names no shard.
-fn rows_before_cursor(page: &QueryResponse) -> u32 {
+pub(super) fn rows_before_cursor(page: &QueryResponse) -> u32 {
     let reasons: Vec<_> = page.issues.iter().map(|it| it.reason()).collect();
     if page.rows_before_cursor == 0 {
         assert_eq!(page.status(), QueryStatus::Success, "{:?}", page.issues);
@@ -52,6 +52,8 @@ fn rows_before_cursor(page: &QueryResponse) -> u32 {
         assert_eq!(reasons, [QueryIssueReason::RowsBeforeCursor]);
         let issue = &page.issues[0];
         assert_eq!((issue.shard, issue.stage()), (None, QueryStage::Dense));
+        let said = format!("holds {} more row(s)", page.rows_before_cursor);
+        assert!(issue.detail.contains(&said), "{issue:?}");
     }
     let coverage = page.coverage.unwrap();
     assert_eq!(coverage.shards_complete, coverage.shards_planned);

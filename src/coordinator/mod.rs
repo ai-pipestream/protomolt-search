@@ -58,7 +58,7 @@ mod query_stream_identity_tests;
 mod request_entry;
 mod request_policy;
 mod request_scope;
-pub(crate) use request_scope::RequestScope;
+pub(crate) use request_scope::{RequestScope, RunKept};
 mod rerank_candidates;
 mod rescore;
 mod result_memory;

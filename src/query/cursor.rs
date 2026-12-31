@@ -79,9 +79,36 @@ impl Cursor {
     }
 }
 
+/// What a page does when the row its cursor names is not in the fetched
+/// list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Boundary {
+    /// The selection is exact, or its order is not the score's alone: a
+    /// row that is gone means the corpus changed.
+    MustBeThere,
+    /// The list is a walk's, in falling order of score. A walk can miss
+    /// a row it found before, so the page starts at the row's place.
+    MayBeMissed,
+}
+
+/// Where the row of `cursor` would stand in `hits`, which lack it: before
+/// the first row of a lower score. None when the list is not in falling
+/// order of score, or holds another row of exactly that score, which may
+/// stand on either side of it.
+fn place_of(hits: &[QueryHit], cursor: &Cursor) -> Option<usize> {
+    let score = f32::from_bits(cursor.score_bits);
+    let falling = hits.is_sorted_by(|a, b| a.score.total_cmp(&b.score).is_ge());
+    let at = hits.partition_point(|hit| hit.score.total_cmp(&score).is_gt());
+    let alone = hits
+        .get(at)
+        .is_none_or(|hit| hit.score.to_bits() != cursor.score_bits);
+    (falling && alone).then_some(at)
+}
+
 /// Where the page after `cursor` starts in the full fetched list. The
-/// boundary hit must still be there with the score the cursor recorded.
-fn resume_index(hits: &[QueryHit], cursor: &Cursor) -> Result<usize, Status> {
+/// boundary hit must still be there with the score the cursor recorded,
+/// unless it `MayBeMissed` and has a certain place.
+fn resume_index(hits: &[QueryHit], cursor: &Cursor, boundary: Boundary) -> Result<usize, Status> {
     if cursor.keys.is_some() {
         return Err(refuse(
             "this cursor came from a sorted query; the rest of the request must \
@@ -89,10 +116,13 @@ fn resume_index(hits: &[QueryHit], cursor: &Cursor) -> Result<usize, Status> {
         ));
     }
     let Some(i) = hits.iter().position(|h| h.doc_id == cursor.doc_id) else {
-        return Err(Status::failed_precondition(format!(
-            "cursor boundary doc {} is no longer in the result set; the corpus changed under the cursor — restart from the first page",
-            cursor.doc_id
-        )));
+        let placed = (boundary == Boundary::MayBeMissed).then(|| place_of(hits, cursor));
+        return placed.flatten().ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "cursor boundary doc {} is no longer in the result set; the corpus changed under the cursor — restart from the first page",
+                cursor.doc_id
+            ))
+        });
     };
     if hits[i].score.to_bits() != cursor.score_bits {
         return Err(Status::failed_precondition(format!(
@@ -104,6 +134,7 @@ fn resume_index(hits: &[QueryHit], cursor: &Cursor) -> Result<usize, Status> {
 }
 
 /// A page cut out of a fetched list.
+#[derive(Debug)]
 pub(super) struct Cut {
     pub(super) hits: Vec<QueryHit>,
     /// The next page's cursor; empty at the end of the list.
@@ -144,11 +175,13 @@ impl Cut {
 /// the page is short because rows came to stand before the boundary. A
 /// page left empty that way moves its boundary's rank to where it stands
 /// now, so that the next page searches deeper. Otherwise nothing follows
-/// at the served depth, and the list ends.
+/// at the served depth, and the list ends. `boundary` says what a cursor
+/// whose row the list lacks means.
 pub(super) fn page(
     mut hits: Vec<QueryHit>,
     k: u32,
     cursor: Option<&Cursor>,
+    boundary: Boundary,
     more_may_follow: bool,
 ) -> Result<Cut, Status> {
     for (i, hit) in hits.iter_mut().enumerate() {
@@ -156,7 +189,7 @@ pub(super) fn page(
     }
     let start = match cursor {
         None => 0,
-        Some(c) => resume_index(&hits, c)?,
+        Some(c) => resume_index(&hits, c, boundary)?,
     };
     let end = hits.len().min(start + k as usize);
     let page: Vec<QueryHit> = hits.drain(..end).skip(start).collect();
@@ -173,9 +206,11 @@ pub(super) fn page(
         (Some(last), _) if page.len() == k as usize || more_may_follow => {
             after(last.rank, last.score, last.doc_id)
         }
-        (None, Some(c)) if more_may_follow && k > 0 => {
-            after(start as u32, f32::from_bits(c.score_bits), c.doc_id)
-        }
+        (None, Some(c)) if more_may_follow && k > 0 => after(
+            (start as u32).max(1),
+            f32::from_bits(c.score_bits),
+            c.doc_id,
+        ),
         _ => String::new(),
     };
     Ok(Cut {

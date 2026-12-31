@@ -107,11 +107,14 @@ before the boundary are skipped, which is what search-after paging means.
 How depth grows differs by shape. A single leaf pages by fetching deeper, capped
 by `max_k`. An exact leaf's order does not depend on depth. A graph (HNSW) leaf's
 does: the deeper search of a later page can find a row that ranks before the
-cursor and that the earlier page missed. That row is on no page, since a page
-holds what comes after its cursor. The page tells you: `rows_before_cursor`
+cursor and that the earlier page missed. That row is as a rule on no page, since
+a page holds what comes after its cursor. The page tells you: `rows_before_cursor`
 counts such rows, and the answer is a WARN with `ROWS_BEFORE_CURSOR`. The page is
-whole all the same and its cursor goes on. To see those rows, start again from a
-first page that asks for more rows. A composite, or any
+whole all the same and its cursor goes on. A page can come back with fewer than
+`k` rows and a cursor: go on with that cursor. Only an empty cursor ends a list.
+Rows found late also use up depth, so such a list reaches `max_k` a few rows
+earlier. To see those rows, start again from a first page that asks for more
+rows. A composite, or any
 query with a scorer, pages inside its fixed `selection_k` pool, because RRF
 ranks, blend normalization, and the cascade gate all move with the pool. An
 exhausted pool gives an error naming `selection_k` as the knob to raise.
