@@ -2,6 +2,33 @@
 
 use super::*;
 
+/// The build publishes a generation after `first`, and `host` goes on.
+#[cfg(feature = "fault-injection")]
+async fn assert_build_goes_on(host: &RaftHost, dir: &std::path::Path, first: u64) {
+    let applied = raft_kit::durable_position(host);
+    // The build publishes once the serve is done; the first generation goes
+    // with it, and the core keeps committing.
+    host.wait(Some(std::time::Duration::from_secs(30)))
+        .metrics(
+            |metrics| metrics.snapshot.is_some_and(|s| s.index >= applied),
+            "the next generation built",
+        )
+        .await
+        .unwrap();
+    let second = raft_kit::published_generation(dir).unwrap();
+    assert!(second > first, "the build did not publish after the serve");
+    assert!(!raft_kit::generation_dir(dir, first).exists());
+    let (_, second_meta) = raft_kit::published_pair(dir).unwrap();
+    assert_eq!(second_meta.last_log_id.unwrap().index, applied);
+    assert!(raft_kit::core_running(host));
+    propose_ok(
+        host,
+        &grant_command(&kit::identity(kit::SEED), 3, 2, "carol"),
+    )
+    .await;
+    assert_eq!(raft_kit::durable_position(host), applied + 1);
+}
+
 /// The serve path beside the publish path. The leader serves its published
 /// generation to a lagging peer on the state machine worker
 /// (`get_current_snapshot`) while a build, in its own task, publishes the
@@ -34,16 +61,16 @@ async fn a_serve_under_a_concurrent_publish_returns_the_generation_it_read() {
     // directory in place, paused before it publishes.
     let build_gate = host.arm_snapshot_build_gate();
     host.trigger_snapshot().await.unwrap();
-    build_gate.reached().await;
+    in_time(build_gate.reached(), "build").await;
 
     // A serve on the state machine worker, paused after it read the
     // pointer and before it opened the generation.
     let serve_gate = host.arm_snapshot_serve_gate();
-    let serving = {
+    let mut serving = {
         let host = std::sync::Arc::clone(&host);
         tokio::spawn(async move { host.serve_snapshot().await })
     };
-    serve_gate.reached().await;
+    until_gate(&mut serving, serve_gate.reached(), "serve").await;
 
     // The build may publish now. It has this long to move the pointer and
     // remove the first generation under the paused serve.
@@ -84,23 +111,7 @@ async fn a_serve_under_a_concurrent_publish_returns_the_generation_it_read() {
         "the generation was removed under a serve that had read the pointer to it"
     );
 
-    // The build publishes once the serve is done; the first generation goes
-    // with it, and the core keeps committing.
-    host.wait(Some(std::time::Duration::from_secs(30)))
-        .metrics(
-            |metrics| metrics.snapshot.is_some_and(|s| s.index >= applied),
-            "the next generation built",
-        )
-        .await
-        .unwrap();
-    let second = raft_kit::published_generation(dir.path()).unwrap();
-    assert!(second > first, "the build did not publish after the serve");
-    assert!(!raft_kit::generation_dir(dir.path(), first).exists());
-    let (_, second_meta) = raft_kit::published_pair(dir.path()).unwrap();
-    assert_eq!(second_meta.last_log_id.unwrap().index, applied);
-    assert!(raft_kit::core_running(&host));
-    propose_ok(&host, &grant_command(&group, 3, 2, "carol")).await;
-    assert_eq!(raft_kit::durable_position(&host), applied + 1);
+    assert_build_goes_on(&host, dir.path(), first).await;
     std::sync::Arc::try_unwrap(host)
         .ok()
         .expect("no task holds the host")

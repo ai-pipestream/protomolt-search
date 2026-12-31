@@ -350,8 +350,9 @@ impl NodeServiceImpl {
         if physical_rows(guard) != 0 {
             return Err(Status::failed_precondition(populated_err));
         }
-        wal_append_or_degrade(&mut guard.wal, bind_record(&incoming));
+        let staged = stage(&mut guard.wal, [bind_record(&incoming)])?;
         guard.mapped_binding = Some(incoming);
+        settle(&mut guard.wal, staged, true);
         guard.advance_stats_epoch();
         Ok(())
     }

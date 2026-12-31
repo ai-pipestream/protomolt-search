@@ -68,6 +68,7 @@ impl NodeAgent {
         // would hold the port's UDP side for the life of the process.
         let signal_lane = node.spawn_floor_listener(bound);
         let restoration = node.spawn_row_restoration();
+        node.spawn_log_healing();
         eprintln!(
             "node {:?}: shard {:?} placed at {addr} ({})",
             self.inner.config.node_id,

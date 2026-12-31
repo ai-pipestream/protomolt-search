@@ -18,11 +18,9 @@ use pipestream_search::segments::{SegmentCatalog, SegmentSetManifest};
 #[path = "common/dir.rs"]
 mod dir;
 use dir::tempdir;
-
-fn is_effective_root() -> bool {
-    // SAFETY: `geteuid` is thread-safe and takes no arguments.
-    unsafe { libc::geteuid() == 0 }
-}
+#[cfg(unix)]
+#[path = "common/file_modes.rs"]
+mod file_modes;
 
 #[cfg(unix)]
 #[test]
@@ -75,9 +73,7 @@ fn segments_swap_cleanup_io_error_refuses_shard_open() {
 #[cfg(unix)]
 #[test]
 fn segments_swap_rollback_rename_error_refuses_shard_open() {
-    if is_effective_root() {
-        return;
-    }
+    let _modes = file_modes::FileModesCount::begin();
     let dir = tempdir("segments_swap_rollback_err");
     let index_path = dir.join("shard.idx");
     let root = segments_root(&index_path);
@@ -104,9 +100,13 @@ fn segments_swap_rollback_rename_error_refuses_shard_open() {
     );
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+    let refusal = opened
+        .err()
+        .expect("NodeServiceImpl::open must fail closed when segments swap rollback fails on disk")
+        .to_string();
     assert!(
-        opened.is_err(),
-        "NodeServiceImpl::open must fail closed when segments swap rollback fails on disk"
+        refusal.contains("remove incomplete segment catalog"),
+        "{refusal}"
     );
     assert!(
         SegmentCatalog::manifest_path(&old).exists(),

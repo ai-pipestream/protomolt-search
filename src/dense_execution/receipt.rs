@@ -57,6 +57,8 @@ pub(crate) struct Evidence {
     pub(crate) entry_restarts: u32,
     /// Shards whose walks could not be told to go on, though unsettled.
     pub(crate) widenings_skipped: u32,
+    /// Shards whose walks went on at once, on what each knew alone.
+    pub(crate) widenings_at_once: u32,
     pub(crate) shards_floor_pruned: u32,
     pub(crate) fp32_rows_scored: u64,
     /// Physical rows the fleet holds.
@@ -402,6 +404,7 @@ pub(crate) fn stamp(
     outcome.beam_doublings = evidence.beam_doublings;
     outcome.entry_restarts = evidence.entry_restarts;
     outcome.widenings_skipped = evidence.widenings_skipped;
+    outcome.widenings_at_once = evidence.widenings_at_once;
     outcome.shards_floor_pruned = evidence.shards_floor_pruned;
     Ok(())
 }

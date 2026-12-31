@@ -127,13 +127,6 @@ impl DocumentCatalog {
             .map(|written| written.receipt)
     }
 
-    /// Pause the next write inside its transaction, after the writer lock
-    /// and every table write, just before its final admission check.
-    #[cfg(any(test, feature = "fault-injection"))]
-    pub fn arm_precommit_pause(&self, pause: std::time::Duration) {
-        *self.precommit_pause.lock().unwrap() = Some(pause);
-    }
-
     /// Park the next write at the precommit point until the returned
     /// gate is released: the ordered form of the precommit pause.
     #[cfg(any(test, feature = "fault-injection"))]
@@ -209,10 +202,6 @@ impl DocumentCatalog {
             write_epoch,
         };
         let receipt = self.record_write(&transaction, &header, write)?;
-        #[cfg(any(test, feature = "fault-injection"))]
-        if let Some(pause) = self.precommit_pause.lock().unwrap().take() {
-            std::thread::sleep(pause);
-        }
         #[cfg(any(test, feature = "fault-injection"))]
         {
             let pause = self.precommit_gate.lock().unwrap().take();

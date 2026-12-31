@@ -38,6 +38,18 @@ pub(crate) fn nothing_stored(refusal: Status) -> Status {
     )
 }
 
+/// `error` of a later part of a call that has stored an earlier one, with `code` and
+/// `message` for the whole call and without the mark of [`nothing_stored`], which speaks of
+/// that part alone.
+pub(crate) fn a_part_is_stored(error: &Status, code: Code, message: &str) -> Status {
+    let Ok(mut envelope) = google_rpc::Status::decode(error.details()) else {
+        let details = error.details().to_vec().into();
+        return Status::with_details_and_metadata(code, message, details, error.metadata().clone());
+    };
+    envelope.details.retain(|it| it.type_url != NOTHING_STORED);
+    with_details(error, code, message, envelope.details)
+}
+
 /// Whether nothing of the call that failed with `status` is stored: its node says so, or
 /// has not taken it. `false` when that is not known.
 pub(crate) fn has_stored_nothing(status: &Status) -> bool {
@@ -150,6 +162,14 @@ mod tests {
         assert!(has_stored_nothing(&revoked));
         let disclosure = crate::error_disclosure::status_detail(&revoked);
         assert!(disclosure.is_some(), "{revoked:?}");
+
+        let of_a_part = a_part_is_stored(&revoked, Code::Aborted, "2 rows are");
+        assert!(!has_stored_nothing(&of_a_part));
+        assert_eq!(
+            (of_a_part.code(), of_a_part.message()),
+            (Code::Aborted, "2 rows are")
+        );
+        assert!(crate::error_disclosure::status_detail(&of_a_part).is_some());
 
         // Details of another kind stay as they are.
         let foreign = Status::with_details(Code::Aborted, "", vec![0xff; 4].into());

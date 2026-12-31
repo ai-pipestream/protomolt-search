@@ -27,6 +27,8 @@ pub(crate) mod cut_off_round_tests;
 mod cutover;
 #[cfg(test)]
 mod half_row_tests;
+#[cfg(test)]
+mod half_stored_calls_tests;
 mod live;
 #[cfg(test)]
 mod live_fixture;
@@ -319,7 +321,7 @@ fn from_source_model(
     Ok(batch)
 }
 
-async fn health_of(
+pub(crate) async fn health_of(
     addr: &str,
     what: &str,
     keepalive: crate::http2::Keepalive,

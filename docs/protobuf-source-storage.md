@@ -153,8 +153,8 @@ source. Snapshot installation carries source archives inside the image.
 The same paths retain logical identity while compaction renumbers physical rows.
 
 This does not change the existing acknowledgment contract: applying a row is
-volatile until Flush, and WAL failures still use the existing degraded-mode
-behavior. It does not introduce transactional writes or remote durability.
+volatile until Flush, and a write that the WAL can't take is refused with
+nothing of it stored. It does not introduce transactional writes or remote durability.
 
 ## Access and verification
 

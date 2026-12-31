@@ -3,6 +3,7 @@
 use super::recover::marker;
 use super::*;
 use crate::pb::WriteCall;
+use crate::wal::faults::{self, Step};
 
 /// Call `number` of writer 1, whose others still wait if they are `still_open`.
 fn call(number: u64, still_open: &[u64]) -> WriteCall {
@@ -147,6 +148,36 @@ fn rows_that_the_shard_makes_do_not_count() {
     assert_eq!(log.known(&again(8, &second)), rows(0, 1));
 }
 
+/// The shard could not apply the first row of a call, or the log could not take it. The rows
+/// that come next are of the call all the same, and one that was taken back does not count.
+#[test]
+fn rows_that_are_taken_back_do_not_count() {
+    let mut log = Log::new("calls_taken_back");
+    log.store(Some(&call(4, &[])), 2);
+    let first = call(5, &[]);
+    log.writer
+        .next_rows_are_of(Some(&first), CallRows::default());
+    let staged = log.writer.stage([doc_op(2), add_op(2)]).unwrap();
+    log.writer.withdraw(staged);
+    assert_eq!(log.known(&again(6, &first)), rows(0, 0));
+    faults::fail(log.writer.dir(), Step::Write, 1, 1);
+    assert!(log.writer.stage([doc_op(2), add_op(2)]).is_err());
+    assert!(!faults::clear(log.writer.dir()), "it has failed");
+    assert_eq!(log.known(&again(6, &first)), rows(0, 0));
+    for (row, is_applied) in [(2, true), (3, false), (3, true)] {
+        let staged = log.writer.stage([doc_op(row), add_op(row)]).unwrap();
+        match is_applied {
+            true => log.writer.commit(staged),
+            false => log.writer.withdraw(staged),
+        }
+    }
+    log.next = 4;
+    assert_eq!(log.known(&again(6, &first)), rows(2, 2));
+    log.seal();
+    let log = log.reopened(4);
+    assert_eq!(log.known(&again(6, &first)), rows(2, 2));
+}
+
 /// The first try has stored nothing here. The log can say so if it goes back to before that try.
 #[test]
 fn a_call_that_never_came_is_told_from_one_that_the_log_does_not_know() {
@@ -192,7 +223,7 @@ fn an_orderly_stop_keeps_the_count_of_the_rows_that_it_keeps() {
     log.store(Some(&first), 2);
     log.seal();
     log.store(Some(&again(2, &first)), 3);
-    log.writer.keep_for_the_next_start().unwrap();
+    log.writer.keep_for_the_next_start(log.next).unwrap();
     let mut log = log.reopened(2);
     assert_eq!(log.known(&again(3, &first)), rows(5, 5));
     // The shard applies them again, which counts no row twice.

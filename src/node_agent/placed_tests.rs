@@ -7,6 +7,10 @@ use crate::node::{NodeConfig, NodeServiceImpl};
 
 use super::{NodeAgent, NodeAgentConfig, PlacedShard, ServedShard};
 
+#[cfg(unix)]
+#[path = "../../tests/common/file_modes.rs"]
+mod file_modes;
+
 /// The first of 15 ports that only the calling test has.
 pub(super) fn free_port_run() -> u16 {
     crate::harness::replica_listen().port()
@@ -135,6 +139,7 @@ async fn a_port_that_the_system_chose_is_in_the_record() {
 #[tokio::test]
 async fn a_removal_that_stops_half_way_leaves_nothing_to_serve() {
     use std::os::unix::fs::PermissionsExt;
+    let _modes = file_modes::FileModesCount::begin();
     let dir = data_dir("half-removed");
     let agent = agent(&dir, 0, Vec::new());
     place(&agent, "r0").await.unwrap();
@@ -146,15 +151,13 @@ async fn a_removal_that_stops_half_way_leaves_nothing_to_serve() {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
     };
     permit(&locked, 0o500);
-    // The superuser removes such a directory all the same.
     let removed = agent.drop_placed("r0").await;
-    assert!(!place.exists(), "{removed:?}");
+    assert!(removed.is_err(), "{removed:?}");
+    assert!(!place.exists());
     let rest = dir.join("unnamed/removed-by-agent/r0");
     let next = self::agent(&dir, 0, Vec::new());
     assert_eq!(next.open_placed().await, Ok(Vec::new()));
-    if removed.is_err() {
-        permit(&rest.join("locked"), 0o700);
-    }
+    permit(&rest.join("locked"), 0o700);
     // Somebody moved this one away and may want it back.
     let by_hand = dir.join("unnamed/removed/r1");
     std::fs::create_dir_all(&by_hand).unwrap();
