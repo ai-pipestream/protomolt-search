@@ -23,11 +23,13 @@ pub(in crate::node) use self::filters::{
     filter_known_flags, prune_segments, resolve_shard_filters, ResolvedShardFilters, SegmentPrune,
     ShardFilterInputs,
 };
+#[cfg(feature = "net")]
+pub(crate) use self::state::Released;
 pub(in crate::node) use self::state::{
     active_artifact_rows, AsOf, IngestGuard, RowsRead, VectorRead,
 };
 pub(crate) use self::state::{
-    physical_rows, read_shard, write_shard, ParentMap, RowsSeen, ShardState,
+    physical_rows, read_shard, write_shard, ParentMap, RowsSeen, ShardState, SharedShard,
 };
 
 pub(in crate::node) struct DocPassSpec<'a> {

@@ -109,3 +109,30 @@ pub async fn runs_out<T>(
     assert!(after_pause <= most, "waited {after_pause:?} once asked");
     answer
 }
+
+/// Run `cell` over each of `cells`, four at a time. Each has a clock of its own, which
+/// runs only while nothing else is left to do: so a silent shard costs no time, and a
+/// busy machine makes no answer late.
+pub fn each_by_its_own_clock<C, F>(cells: &[C], cell: impl Fn(C) -> F + Sync)
+where
+    C: Copy + Sync,
+    F: Future<Output = ()> + Send + 'static,
+{
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let in_turn = || {
+        let mut failed = Vec::new();
+        while let Some(it) = cells.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            let mut clock = tokio::runtime::Builder::new_current_thread();
+            let clock = clock.enable_all().start_paused(true).build().unwrap();
+            let ran = clock.block_on(async { tokio::spawn(cell(*it)).await });
+            failed.extend(ran.err().map(|error| error.to_string()));
+        }
+        failed
+    };
+    let failed: Vec<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4).map(|_| scope.spawn(in_turn)).collect();
+        let done = threads.into_iter().map(|thread| thread.join().unwrap());
+        done.flatten().collect()
+    });
+    assert!(failed.is_empty(), "{} cells: {failed:#?}", failed.len());
+}

@@ -52,6 +52,8 @@ async fn a_late_report_does_not_end_the_move_of_a_shard_that_is_open_again() {
         collection: String::new(),
     };
     assert_eq!(late.replica.as_ref().unwrap().closed_for, action);
+    // Its node removes it once nobody holds it.
+    drop(shard);
 
     it.lose(&it.c).await;
     it.a.run_once().await.unwrap();

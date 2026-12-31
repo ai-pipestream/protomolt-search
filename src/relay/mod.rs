@@ -298,7 +298,13 @@ fn parent_waits(said_ms: Option<u32>, deadline: Option<Duration>) -> Option<Dura
 
 /// The gRPC deadline of a request, from its `grpc-timeout` header.
 pub(crate) fn grpc_timeout(metadata: &tonic::metadata::MetadataMap) -> Option<Duration> {
-    let text = metadata.get("grpc-timeout")?.to_str().ok()?;
+    metadata
+        .get("grpc-timeout")
+        .and_then(|value| parsed_timeout(value.to_str().ok()?))
+}
+
+/// What a `grpc-timeout` header says.
+pub(crate) fn parsed_timeout(text: &str) -> Option<Duration> {
     let (digits, unit) = text.split_at(text.len().checked_sub(1)?);
     let value: u64 = digits.parse().ok()?;
     let duration = match unit {

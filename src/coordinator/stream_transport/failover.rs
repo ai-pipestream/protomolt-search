@@ -91,6 +91,12 @@ impl CoordinatorServiceImpl {
 }
 
 impl StreamFanout {
+    /// Where the copy of `shard` is that is at hand to answer in its place.
+    pub(super) fn other_address(&self, shard: usize) -> Option<&str> {
+        let other = self.failovers[shard].as_ref()?;
+        Some(&other.to.addr)
+    }
+
     /// Ask `shard`'s other copy for the shard, its scan starting at `floor`
     /// (the floor the fan-out has shared, `-inf` before any). Returns false
     /// when the shard has no other copy to ask, or already asked it.
@@ -101,6 +107,7 @@ impl StreamFanout {
         if let Some(failed) = self.reader_aborts[shard].take() {
             failed.abort();
         }
+        self.addresses[shard].clone_from(&failover.to.addr);
         let replica = self.open_copy(shard, failover, floor);
         self.answer_with(replica.tag);
         self.floor_txs[shard] = Some(replica.requests);

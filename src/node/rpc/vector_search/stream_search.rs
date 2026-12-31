@@ -179,7 +179,7 @@ async fn read_validated_stream_start(
 }
 
 struct StreamDriver {
-    state: Arc<RwLock<ShardState>>,
+    state: Arc<SharedShard>,
     slot_offset: u64,
     segment_pruning: bool,
     share_floors: bool,

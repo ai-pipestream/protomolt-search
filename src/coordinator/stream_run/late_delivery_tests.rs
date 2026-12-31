@@ -128,6 +128,7 @@ async fn a_failure_read_at_the_shard_timeout_leaves_a_shard_still_scanning_marke
         collect: Collect::Rows,
     };
     let (mut run, shards) = two_shard_run(query);
+    in_the_request(&mut run, &coordinator);
     let collect = run.collect(&coordinator);
     tokio::pin!(collect);
     tokio::select! {
@@ -160,6 +161,7 @@ async fn a_shard_that_fails_on_its_stream_is_marked_when_it_is_left_out() {
         collect: Collect::Rows,
     };
     let (mut run, shards) = two_shard_run(query);
+    in_the_request(&mut run, &coordinator);
     let away = (CopyTag::first(0), Err(Status::unavailable("away")));
     shards.replies.send(away).await.unwrap();
     let done = (CopyTag::first(1), Ok(Some(certified_scan(0))));

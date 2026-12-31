@@ -286,15 +286,18 @@ The calls of one search read one copy of each shard throughout, since each copy
 numbers its versions on its own. When that copy fails in the middle, the rest
 of the search can't go on with the other one. `Search`, `Bm25Search`,
 `PhraseSearch`, `HybridSearch` and `Query` then run a second time as a whole, with the other copy of each shard
-that failed. Nothing of the first run is kept, so no answer mixes two copies.
+that failed. Nothing of an earlier run is kept, so no answer mixes two copies.
 
-- It happens once, except for two relays that both lack a shard (below). A second run that fails too ends the search: with the first
-  run's partial answer if it had one, and otherwise with its error, which names
-  both failures. When the second run hears every shard and refuses the request
+- It happens once when the search has a partial answer, except for two relays that both
+  lack a shard (below). A search without an answer goes on: a run ends with the first
+  shard that fails it, and the next one may find another shard's copy dead too. Each
+  further run reads the other copy of at least one more shard. When a run fails and
+  there is none, the search ends: with the partial answer if it had one, and otherwise
+  with its error, which names the first failure and the last. When the second run hears every shard and refuses the request
   as invalid, that is the error.
 - It happens only when a copy failed: the errors a replica may answer for,
-  listed above. That includes one that refuses because it is overloaded: the
-  other shards are then asked up to twice. A refused request, a moved version or
+  listed above. A copy that refuses because it is overloaded (`RESOURCE_EXHAUSTED`)
+  starts one more run and no others, whatever that one finds. A refused request, a moved version or
   an error of the coordinator's own ends the search at once.
 - It happens only when another copy may help. A shard that ends the search and
   has no copy left to try ends it at once, whichever other shard has one,
@@ -305,7 +308,10 @@ that failed. Nothing of the first run is kept, so no answer mixes two copies.
   calls the column misspelled.
 - A search that accepts a partial answer starts over as well, so it lacks a
   shard only when both copies failed. A shard that has no replica and was lost
-  stays out of the second run, so it is not waited for again.
+  stays out of the second run, so it is not waited for again. A second run that has no
+  more shards than the first does not replace its answer.
+- A vector search asks the other copy within its run, also between its passes. When
+  that one fails as well, no copy is left to start over with.
 - A relay that answered a scan without a shard below it counts as a copy that
   failed, when the relay has a replica. The search starts over there, and the
   answer that more shards stand behind in full is returned. Until that shard is back, every
@@ -317,8 +323,21 @@ that failed. Nothing of the first run is kept, so no answer mixes two copies.
   it could answer. One with none left gives no reason. To count them it waits for
   its other nodes as long as a version check may take. When the other copy was
   asked for a whole answer too and refused, a third run takes the part of the
-  better one, unless an earlier run's answer has it already.
-- The query timeout covers both runs. The second one gets what the first left,
+  better one, unless an earlier run's answer has it already. A relay that failed
+  because a node below it stayed silent has used up most of the shard timeout. The
+  other copy is told how little is left, so that it can still say what it lacks. If it
+  wasn't asked in that run, the next one asks it for its part at once, and a third run
+  takes the first copy's part if that has more shards.
+- When the primary relay lacks a shard and its replica refuses because of the state
+  it is in (`FAILED_PRECONDITION`, as when its shards lack rows), the answer has the
+  primary's part. The other way round the primary's refusal ends the search, as
+  everywhere. A search that wants every shard is refused, and so is one
+  whose request a copy calls invalid or forbidden.
+- Each run asks every shard again. A search whose shards fail one after the other
+  costs up to one more run for each of them, and up to one shard timeout for each
+  primary that stands still. With 16 shards that was up to 12 times the calls of a search
+  without a failure.
+- The query timeout covers all runs. Each gets what the ones before left,
   and ends early enough for a partial answer of the first to be returned.
 - The answer is WARN with one `STARTED_OVER` for each shard whose copy failed,
   beside `REPLICA_FAILOVER` when that copy was the primary: the replica can lack its

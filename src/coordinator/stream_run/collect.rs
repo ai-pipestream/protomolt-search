@@ -72,7 +72,7 @@ impl StreamRun<'_> {
             // A shard that paused has given an answer, and it stands when
             // the shard cannot go on from there.
             Inbound::Failed(shard, error) if self.together.is_paused(shard) => {
-                coordinator.shard_failed(shard, &error);
+                self.fanout.mark_failed(shard, &error);
                 self.stand(coordinator, shard)
             }
             Inbound::Closed(shard) if self.together.is_paused(shard) => {
@@ -128,6 +128,7 @@ impl StreamRun<'_> {
             (false, Inbound::Failed(_, error))
                 if crate::query_status::replica_may_answer(&error) =>
             {
+                self.fanout.copy_failed(shard, &error);
                 self.fanout.replica_won(shard);
                 self.set_rows_aside(shard, &error);
                 None
@@ -145,13 +146,15 @@ impl StreamRun<'_> {
                 Some(inbound)
             }
             (true, Inbound::Failed(_, error)) => {
+                self.fanout.racer_failed(shard, &error);
                 self.fanout.primary_won(shard);
                 self.completion.replica_error[shard] = Some(error);
                 None
             }
             (true, Inbound::Closed(_)) => {
-                self.fanout.primary_won(shard);
                 let closed = Status::internal("the replica closed its stream before answering");
+                self.fanout.racer_failed(shard, &closed);
+                self.fanout.primary_won(shard);
                 self.completion.replica_error[shard] = Some(closed);
                 None
             }
@@ -190,7 +193,7 @@ impl StreamRun<'_> {
             }
         }
         let error = self.copy_error(shard, &error);
-        coordinator.shard_failed(shard, &error);
+        self.fanout.mark_failed(shard, &error);
         self.go_on_without(coordinator, shard, error)
     }
 
@@ -198,11 +201,15 @@ impl StreamRun<'_> {
     /// scanning, as the unary fan-out does: not for a refusal, and only
     /// once. That copy starts at the floor shared so far.
     fn fail_over(&mut self, shard: usize, error: &Status) -> bool {
-        let asked = self.completion.scanning(shard)
+        let may = self.completion.scanning(shard)
             && self.completion.failed_over[shard].is_none()
             && self.completion.replica_error[shard].is_none()
-            && crate::query_status::replica_may_answer(error)
-            && self.fanout.fail_over(shard, self.completion.last_floor);
+            && crate::query_status::replica_may_answer(error);
+        if !may {
+            return false;
+        }
+        self.fanout.copy_failed(shard, error);
+        let asked = self.fanout.fail_over(shard, self.completion.last_floor);
         if asked {
             self.set_rows_aside(shard, error);
         }
@@ -284,7 +291,7 @@ impl StreamRun<'_> {
             };
             let from = delivery.1.shard();
             if let Err(status) = self.inbound(coordinator, delivery) {
-                self.mark_late(coordinator, &error, Some(from));
+                self.mark_late(&error, Some(from));
                 return Err(status);
             }
         }
@@ -292,7 +299,7 @@ impl StreamRun<'_> {
         for shard in self.together.shards() {
             self.stand(coordinator, shard)?;
         }
-        for shard in self.mark_late(coordinator, &error, None) {
+        for shard in self.mark_late(&error, None) {
             let error = self.late_error(shard, &error);
             self.go_on_without(coordinator, shard, error)?;
         }
@@ -310,17 +317,13 @@ impl StreamRun<'_> {
 
     /// Mark every shard still scanning, apart from `ended`, whose own
     /// delivery ended the query, as timed out; returns them.
-    fn mark_late(
-        &self,
-        coordinator: &CoordinatorServiceImpl,
-        error: &Status,
-        ended: Option<usize>,
-    ) -> Vec<usize> {
+    fn mark_late(&self, error: &Status, ended: Option<usize>) -> Vec<usize> {
         let late: Vec<usize> = (0..self.completion.summaries.len())
             .filter(|shard| Some(*shard) != ended && self.completion.scanning(*shard))
             .collect();
         for shard in &late {
-            coordinator.shard_failed(*shard, &self.late_error(*shard, error));
+            self.fanout
+                .mark_failed(*shard, &self.late_error(*shard, error));
         }
         late
     }

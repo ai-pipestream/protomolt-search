@@ -243,12 +243,18 @@ impl Move {
     pub(super) async fn texts_of_c(&self) -> Vec<String> {
         let addr = self.c.shard_addr("s0").unwrap();
         let mut client = NodeServiceClient::connect(addr).await.unwrap();
-        let request = GetDocumentsRequest {
-            doc_ids: (0..ROWS + *self.tried.lock().unwrap()).collect(),
-            ..Default::default()
-        };
-        let documents = client.get_documents(request).await.unwrap().into_inner();
-        documents.documents.into_iter().map(|it| it.text).collect()
+        let rows = ROWS + *self.tried.lock().unwrap();
+        let mut texts = Vec::new();
+        // An answer has to fit in one message.
+        for page in (0..rows).step_by(1_000) {
+            let request = GetDocumentsRequest {
+                doc_ids: (page..rows.min(page + 1_000)).collect(),
+                ..Default::default()
+            };
+            let answer = client.get_documents(request).await.unwrap().into_inner();
+            texts.extend(answer.documents.into_iter().map(|it| it.text));
+        }
+        texts
     }
 }
 

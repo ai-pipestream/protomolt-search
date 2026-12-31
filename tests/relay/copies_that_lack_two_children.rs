@@ -1,22 +1,31 @@
 //! Both copies of a relay lack more than one of its children.
 
-use super::placed_hybrid::{asking, over, shard};
+use super::placed_hybrid::{asking, over, shard_with_lanes};
 use super::*;
+use common::faulty_node::serve_faulty_in_process;
+use common::in_process_node::{each_by_its_own_clock, serve_in_process};
 use pipestream_search::analyzer::body_spec;
 use pipestream_search::coordinator::FanoutLimits;
 use pipestream_search::harness::TEST_MODEL;
+use pipestream_search::link::NodeLink;
 use pipestream_search::pb::{QueryCoverage, SearchRequest};
+use pipestream_search::relay::RelayService;
 use tonic::{Code, Request, Status};
 
 const SHARDS: usize = 5;
 
-/// A search for all twenty rows, by vector, by words, or by both.
+/// A search for all twenty rows: by vector, by words, by both, by vector and then
+/// scored by words, or a list of them.
 #[derive(Clone, Copy, Debug)]
 enum By {
     Vector,
     Words,
     Both,
+    Cascade,
+    Listing,
 }
+
+const SEARCHES: [By; 5] = [By::Vector, By::Words, By::Both, By::Cascade, By::Listing];
 
 impl By {
     /// The rows and the shards that answered and did not.
@@ -55,11 +64,26 @@ impl By {
                 let rows = it.hits.iter().map(|hit| hit.doc_id).collect();
                 (rows, shards(it.coverage))
             }
-            Self::Both => {
-                let mut request = asking(vectors, "", FusionMode::GlobalRank);
+            Self::Both | Self::Cascade => {
+                let mode = match self {
+                    Self::Cascade => FusionMode::Cascade,
+                    _ => FusionMode::GlobalRank,
+                };
+                let mut request = asking(vectors, "", mode);
                 request.k = k;
                 let it = over.hybrid_search(Request::new(request)).await?;
                 let it = it.into_inner();
+                let rows = it.hits.iter().map(|hit| hit.doc_id);
+                let scored = it.cascade_hits.iter().map(|hit| hit.doc_id);
+                (rows.chain(scored).collect(), shards(it.coverage))
+            }
+            Self::Listing => {
+                let request = QueryRequest {
+                    k,
+                    selection: Some(common::cel_selection("years", "year >= 2000")),
+                    ..Default::default()
+                };
+                let it = over.query(Request::new(request)).await?.into_inner();
                 let rows = it.hits.iter().map(|hit| hit.doc_id).collect();
                 (rows, shards(it.coverage))
             }
@@ -69,68 +93,202 @@ impl By {
     }
 }
 
-/// The children that the relay and its copy lack, and those that are in the answer:
-/// what the one that has more still has.
-const LOST: [(&[usize], &[usize], &[usize]); 6] = [
-    (&[2, 3], &[2, 3], &[0, 1, 4]),
-    (&[2], &[2, 3, 4], &[0, 1, 3, 4]),
-    (&[2, 3, 4], &[2], &[0, 1, 3, 4]),
-    (&[2], &[3, 4], &[0, 1, 3, 4]),
-    (&[2, 3], &[4], &[0, 1, 2, 3]),
-    (&[2], &[3], &[0, 1, 3, 4]),
+/// The children that the relay and its copy lack. The answer has what the one that has
+/// more still has, and of equals either.
+const LOST: [[&[usize]; 2]; 6] = [
+    [&[2, 3], &[2, 3]],
+    [&[2], &[2, 3, 4]],
+    [&[2, 3, 4], &[2]],
+    [&[2], &[3, 4]],
+    [&[2, 3], &[4]],
+    [&[2], &[3]],
 ];
+
+/// The relay over the first two shards and the one over the others, and then a copy of
+/// each, over other copies of the same shards.
+const RELAYS: [&str; 4] = [
+    "in-process://first",
+    "in-process://last",
+    "in-process://first-copy",
+    "in-process://last-copy",
+];
+
+/// Five shards and their relays, in this process: a test may run them on a paused clock.
+struct Fleet {
+    vectors: Vec<f32>,
+    copies: [[Faults; SHARDS]; 2],
+    relays: [NodeLink; 4],
+    limits: FanoutLimits,
+}
+
+fn fleet(limits: FanoutLimits) -> Fleet {
+    let vectors = unit_vectors(4 * SHARDS, DIM, 0x510_0399);
+    let copies: [[Faults; SHARDS]; 2] = Default::default();
+    // To wait for lanes that another test uses is to a paused clock as if nothing were
+    // left to do.
+    static FLEETS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let lanes = 100 + FLEETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nodes: Vec<_> = (0..SHARDS)
+        .map(|at| {
+            let years = [2000, 2001, 2002, 2003];
+            shard_with_lanes(lanes, 4 * at, &years, &["year"], &vectors)
+        })
+        .collect();
+    let relay = |copy: usize, shards: std::ops::Range<usize>| {
+        let name = |at: usize| format!("in-process://{copy}-{at}");
+        let below = CoordinatorServiceImpl::new(shards.clone().map(name).collect());
+        let below = shards.fold(below, |below, at| {
+            let faults = copies[copy][at].clone();
+            let (link, _) = serve_faulty_in_process(nodes[at].clone(), faults);
+            below.with_link(&name(at), link)
+        });
+        let below = below.with_limits(limits).with_allow_partial_results(true);
+        let relay = RelayService::new(std::sync::Arc::new(below));
+        serve_in_process(relay.into_server(pipestream_search::MAX_MESSAGE_BYTES)).0
+    };
+    let (first, last) = (0..2, 2..SHARDS);
+    let relays = [
+        relay(0, first.clone()),
+        relay(0, last.clone()),
+        relay(1, first),
+        relay(1, last),
+    ];
+    Fleet {
+        vectors,
+        copies,
+        relays,
+        limits,
+    }
+}
+
+impl Fleet {
+    /// A coordinator that knows the copy of the last relay and, if `both`, of the first.
+    fn over(&self, stream: bool, both: bool) -> CoordinatorServiceImpl {
+        let [first, last, first_copy, last_copy] = RELAYS.map(String::from);
+        let over = over(vec![first, last], stream)
+            .with_limits(self.limits)
+            .with_allow_partial_results(true)
+            .with_bm25_stream(stream)
+            .with_replicas(vec![both.then_some(first_copy), Some(last_copy)]);
+        let links = RELAYS.iter().zip(&self.relays);
+        links.fold(over, |over, (name, link)| {
+            over.with_link(name, link.clone())
+        })
+    }
+
+    /// What is wrong with the answer when `spoil` was done to the shards `one` of the
+    /// relay and `other` of its copy.
+    async fn wrong(
+        &self,
+        by: By,
+        (stream, heard): (bool, bool),
+        [one, other]: [&[usize]; 2],
+        spoil: fn(&Faults),
+    ) -> Option<String> {
+        let case = format!("{by:?}, stream {stream}, heard {heard}, {one:?} and {other:?}");
+        let over = self.over(stream, false);
+        if heard {
+            let whole = by.ask(&over, &self.vectors).await.expect(&case);
+            assert_eq!(whole, ((0..20).collect(), (5, 0)), "{case}");
+        }
+        for (faults, lost) in self.copies.iter().zip([one, other]) {
+            lost.iter().for_each(|shard| spoil(&faults[*shard]));
+        }
+        let answer = by.ask(&over, &self.vectors).await;
+        self.copies.iter().flatten().for_each(Faults::heal);
+        let fewest = one.len().min(other.len());
+        let right = [one, other].iter().any(|lost| {
+            let rows = (0..4 * SHARDS as u64).filter(|row| !lost.contains(&(*row as usize / 4)));
+            let shards = ((SHARDS - fewest) as u32, fewest as u32);
+            let expected = (rows.collect(), shards);
+            lost.len() == fewest && answer.as_ref().is_ok_and(|answer| *answer == expected)
+        });
+        (!right).then(|| format!("{case}: {answer:?}"))
+    }
+}
 
 /// Both copies of a relay lack children, and the answer has the rows of all that the
 /// better one has left, also when the coordinator never heard how many shards the relay
 /// stands for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn of_two_relays_that_lack_children_the_one_with_more_left_is_in_the_answer() {
-    let vectors = unit_vectors(4 * SHARDS, DIM, 0x510_0399);
-    let copies: [[Faults; SHARDS]; 2] = Default::default();
-    let mut nodes = Vec::new();
-    for index in 0..SHARDS {
-        let node = shard(4 * index, &[2000, 2001, 2002, 2003], &["year"], &vectors);
-        for faults in &copies {
-            nodes.push(serve_faulty(node.clone(), faults[index].clone()).await);
-        }
-    }
-    let addrs = |copy: usize| nodes.iter().skip(copy).step_by(2).map(|(addr, _)| addr);
-    let partial = |over: CoordinatorServiceImpl| {
-        let limits = FanoutLimits::default();
-        over.with_limits(limits).with_allow_partial_results(true)
-    };
-    let relay = |of: Vec<String>| start_relay_over(partial(CoordinatorServiceImpl::new(of)));
-    let (first, _, _first) = relay(addrs(0).take(2).cloned().collect()).await;
-    let (last, _, _last) = relay(addrs(0).skip(2).cloned().collect()).await;
-    let (copy, _, _copy) = relay(addrs(1).skip(2).cloned().collect()).await;
-    let heal = || copies.iter().flatten().for_each(Faults::heal);
+    let fleet = fleet(FanoutLimits::default());
+    let down = |faults: &Faults| faults.take_down(Code::Unavailable);
     let mut wrong = Vec::new();
-    for by in [By::Vector, By::Words, By::Both] {
-        for (stream, heard) in [(false, false), (false, true), (true, false), (true, true)] {
-            for (one, other, left) in LOST {
-                let case = format!("{by:?}, stream {stream}, heard {heard}, {one:?} and {other:?}");
-                let over = partial(over(vec![first.clone(), last.clone()], stream))
-                    .with_bm25_stream(stream)
-                    .with_replicas(vec![None, Some(copy.clone())]);
-                if heard {
-                    let whole = by.ask(&over, &vectors).await.expect(&case);
-                    assert_eq!(whole, ((0..20).collect(), (5, 0)), "{case}");
-                }
-                for (faults, lost) in copies.iter().zip([one, other]) {
-                    let lost = lost.iter().map(|shard| &faults[*shard]);
-                    lost.for_each(|faults| faults.take_down(Code::Unavailable));
-                }
-                let answer = by.ask(&over, &vectors).await;
-                heal();
-                let rows = left.iter().map(|shard| 4 * *shard as u64);
-                let rows = rows.flat_map(|first| first..first + 4).collect();
-                let count = left.len() as u32;
-                let expected = (rows, (count, SHARDS as u32 - count));
-                if !answer.as_ref().is_ok_and(|answer| *answer == expected) {
-                    wrong.push(format!("{case}: {answer:?}"));
-                }
+    for by in SEARCHES {
+        for way in [(false, false), (false, true), (true, false), (true, true)] {
+            for lost in LOST {
+                wrong.extend(fleet.wrong(by, way, lost, down).await);
             }
         }
     }
+    // The scan has every row by then.
+    let not_scored = |faults: &Faults| faults.refuse("Bm25Rescore", Code::Unavailable);
+    for lost in LOST {
+        let cascade = fleet.wrong(By::Cascade, (true, true), lost, not_scored);
+        wrong.extend(cascade.await);
+    }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// The same with children that say nothing. The relay asked first waits for one, and its
+/// copy still says in time what it has. When that is less, the first one is asked again.
+///
+/// The copy has an eighth of the shard timeout for that. The clock is paused, so it is
+/// late only when it waits longer than it was told to, however slow the machine is.
+#[test]
+fn of_two_relays_with_silent_children_the_one_with_more_left_is_in_the_answer() {
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    let cells = SEARCHES.map(|by| ways.map(|way| LOST.map(|lost| (by, way, lost))));
+    let cells = cells.as_flattened().as_flattened();
+    each_by_its_own_clock(cells, |(by, way, lost)| async move {
+        let limits = FanoutLimits {
+            shard_timeout: std::time::Duration::from_secs(2),
+            ..Default::default()
+        };
+        let fleet = fleet(limits);
+        let wrong = fleet.wrong(by, way, lost, Faults::freeze).await;
+        assert!(wrong.is_none(), "{wrong:?}");
+    });
+}
+
+/// Shard 1 is silent in both copies of its relay, and shard 2 only at the relay that is
+/// asked first. The other copies are asked for what they have, not for a whole answer
+/// first, so there is one wait at each copy and no more. Some searches ask the relay for
+/// its state and then scan it, and wait for shard 2 both times in their first run.
+#[test]
+fn a_shard_silent_in_both_copies_is_waited_for_once_at_each_beside_another_relay() {
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    let cells = SEARCHES.map(|by| ways.map(|way| (by, way)));
+    each_by_its_own_clock(cells.as_flattened(), |(by, (stream, heard))| async move {
+        let case = format!("{by:?}, stream {stream}, heard {heard}");
+        let shard_timeout = std::time::Duration::from_secs(2);
+        let fleet = fleet(FanoutLimits {
+            shard_timeout,
+            ..Default::default()
+        });
+        let over = fleet.over(stream, true);
+        if heard {
+            by.ask(&over, &fleet.vectors).await.expect(&case);
+        }
+        for silent in [
+            &fleet.copies[0][1],
+            &fleet.copies[1][1],
+            &fleet.copies[0][2],
+        ] {
+            silent.freeze();
+        }
+        let began = tokio::time::Instant::now();
+        let answer = by.ask(&over, &fleet.vectors).await.expect(&case);
+        let waited = began.elapsed();
+        let without_it = (0..4).chain(8..20).collect::<Vec<u64>>();
+        assert_eq!(answer, (without_it, (4, 1)), "{case}");
+        let asks_first = match by {
+            By::Vector | By::Both => !heard,
+            By::Words => stream && heard,
+            By::Cascade | By::Listing => false,
+        };
+        let waits = if asks_first { 12 } else { 9 };
+        assert!(waited < shard_timeout * waits / 4, "{case}: {waited:?}");
+    });
 }

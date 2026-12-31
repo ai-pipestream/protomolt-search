@@ -41,6 +41,7 @@ fn request_with_a_shard_left_out(coordinator: &CoordinatorServiceImpl) -> Coordi
         }],
         rows: 1,
         elapsed: ELAPSED,
+        by_replica: false,
     };
     assert!(request.lose_shard_keeping(1, QueryStage::Dense, &slow, kept));
     request

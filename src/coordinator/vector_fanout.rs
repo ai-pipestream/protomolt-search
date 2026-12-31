@@ -103,6 +103,8 @@ pub(super) struct ShardQueryCtx {
     /// The clock every wait on a shard runs on, and whether the request
     /// goes on without a shard that fails.
     pub(super) terms: super::request_entry::FanoutTerms,
+    /// When the clock that the two copies of the shard have together runs out.
+    pub(super) until: Option<tokio::time::Instant>,
 }
 
 pub(super) fn floor_message(floor: f32) -> SearchShardRequest {
@@ -156,7 +158,10 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
             max_opportunistic_hops: ctx.filters.max_opportunistic_hops,
             include_rerank_candidate: ctx.filters.include_rerank_candidate,
             allow_partial_results: ctx.terms.allows_partial(),
-            caller_timeout_ms: Some(ctx.terms.wait_ms()),
+            caller_timeout_ms: Some(match ctx.until {
+                Some(until) => super::request_entry::ms_until(until),
+                None => ctx.terms.wait_ms(),
+            }),
             exact_fp32_scan: ctx.filters.exact_fp32_scan,
             shard_beam: shard_beam(shard, ctx),
             ask_every_child: ctx.every_child,
