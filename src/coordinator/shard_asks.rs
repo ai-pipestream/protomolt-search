@@ -197,10 +197,10 @@ impl CoordinatorServiceImpl {
         }
     }
 
-    /// As [`Self::every_shard_answered`], for a relay's first read: every child
-    /// that was not lost to it answered.
-    pub(crate) fn every_child_answered(&self) {
-        self.every_shard_answered(None);
+    /// As [`Self::every_shard_answered`], for a relay: every child that `mask` does
+    /// not rule out and that was not lost to it answered.
+    pub(crate) fn children_answered(&self, mask: Option<&crate::placement::ShardMask>) {
+        self.every_shard_answered(mask);
     }
 
     /// The issues recorded so far, for a relay to say which children failed it.

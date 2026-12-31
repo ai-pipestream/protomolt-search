@@ -268,8 +268,11 @@ impl RelayService {
         let claims = self.child_claims(claim, &children, left_out)?;
         let left_out: Vec<bool> = children.iter().map(|c| left_out.contains(c)).collect();
         if left_out.iter().all(|left_out| *left_out) {
-            return Err(Status::invalid_argument(format!(
-                "relay: {route} leaves out every child, so there is nothing to answer from"
+            // Each may have been lost to another call. The parent goes on without
+            // this relay, as when none of its children answers.
+            return Err(Status::unavailable(format!(
+                "relay: {route} leaves out every child, so there is nothing to answer from: {}",
+                children.join(", ")
             )));
         }
         Ok(Opened {
@@ -397,7 +400,7 @@ impl RelayService {
 
     /// The receipt over one share per child, `None` for a child left out:
     /// it stands under its expected claim, or its mark that it has none.
-    fn receipt_over<R: crate::visibility::ScopedReadResponse>(
+    pub(super) fn receipt_over<R: crate::visibility::ScopedReadResponse>(
         &self,
         pinned: &MapSnapshot,
         children: Vec<String>,

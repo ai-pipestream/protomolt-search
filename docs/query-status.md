@@ -800,11 +800,12 @@ itself refuses only a scan whose parent refuses a partial answer. For every
 other route the parent decides.
 
 A relay sends its coverage with a vector search (`SearchShard` and
-`StreamSearch`), with a search for words, with a listing (`BrowseShard`) and with
+`StreamSearch`), with a search for words, with the legs of a hybrid search
+(`ShardLegs`), with a listing (`BrowseShard`) and with
 the reads a request begins with (`TermStats` and `GetVectorBackend`). A relay the
 parent loses as a whole sends none, and neither does one that answers any other
-route, such as a hybrid or boolean query, so the parent counts such a relay as the leaf shards
-it last reported with one of those reads:
+route, such as a boolean query, so the parent counts such a relay as the leaf shards
+it last reported with one of those reads, or with a search for words or a listing:
 `GetVectorBackendResponse.leaf_shards` is 1 from a node and the children's sum
 from a relay, through relays of relays, and a relay refuses a child that
 reports 0. The parent keeps the count by the shard's primary address and takes
@@ -832,6 +833,11 @@ is away, too busy or silent:
   Once candidates or a floor of the child went up in a stream, other shards may
   have been pruned by them. The relay then ends the stream with WARN, no rows and
   an issue that names the child, and the parent runs the round again without it;
+- in the legs of a rank or blend hybrid, on `ShardLegs`. Where the vector leg
+  streams beside that call, each of the two may lose another child. The parent then
+  runs both again without either of them, as it does for a shard of its own. With a
+  clustered vector backend, whose rows are of every shard, the relay is lost as a
+  whole;
 - in a vector search, on `SearchShard` unless the child's floor had counted (see
   the unary vector route above), and on a `StreamSearch` that asks for no
   identities: a relay asked for identities holds its children to the exchange, so
@@ -843,8 +849,7 @@ need every child again: some of those rows may be the child's, and only the rela
 knows which. A listing that adds rows to scored ones, as for a text that filters
 stand for in part, may lose a child, and the text is then scored again without it.
 
-The hybrid legs do not go on without a child yet: there the parent loses the relay
-as a whole, also when only its first reads lack the child. When every child of a relay failed, its error names them all, and the
+A decomposed hybrid needs every shard, over a relay too. When every child of a relay failed, its error names them all, and the
 parent goes on without the relay. A shard whose copies are two relays is read
 whole or not at all in the first reads: the other relay may have what the first
 one lacks.
@@ -858,8 +863,8 @@ child that stands still is given up while the parent still listens. For a
 relay reads its children's deliveries before it checks the time, so a child
 that keeps sending can hold it past it. A relay of an older version does not
 know the field: a silent child there costs the parent the whole relay, and the
-answer says so. A relay that reads past the names in a keyword call's `left_out`
-could give rows of a child that is back. An answer therefore states
+answer says so. A relay that reads past the names in the `left_out` of a keyword or
+`ShardLegs` call could give rows of a child that is back. An answer therefore states
 `left_out_heeded`, and the parent loses a relay whose answer does not.
 
 Before any shard is searched the coordinator asks each for its vector
@@ -904,10 +909,12 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   its arms accept.
 - `tests/query_api/behind_relays.rs`: a shard that is down, frozen, or fails or
   hangs only for the scan, behind no relay, one, two, and one beside a plain
-  shard: the same rows, coverage and named shard every way, for vector searches
-  and listings, on a coordinator that has heard of its shards and one that has not;
+  shard: the same rows, coverage and named shard every way, for vector searches,
+  listings, searches for words and hybrid ones, on a coordinator that has heard of its shards and one that has not;
   a shard that is back in the middle; an older relay.
-  `tests/relay/first_reads_without_a_child.rs`: what the version of such a read
+  `tests/relay/hybrid_without_a_child.rs`: the two calls of a hybrid search that
+  lose two children, a child that the filter rules out, and what a relay answers
+  for both legs. `tests/relay/first_reads_without_a_child.rs`: what the version of such a read
   stands for, and that a relay answers before its parent stops waiting.
 - `tests/query_api/listing_loss.rs`: a browse, by id and sorted, that loses a
   shard minting no cursor, the page after a cursor failing, an aggregation

@@ -5949,6 +5949,10 @@ message ShardLegsRequest {
   optional uint32 caller_timeout_ms = 32;
   // As `StartShardSearch.ask_every_child`.
   bool ask_every_child = 33;
+  // As `Bm25QueryRequest.left_out`, for both legs.
+  repeated string left_out = 34;
+  // As `Bm25QueryRequest.allow_partial_results`.
+  bool allow_partial_results = 35;
 }
 
 // One raw leg hit.
@@ -5983,11 +5987,17 @@ message ShardLegsResponse {
   // Names the shard copy that answered and the state of its data, read under
   // the same lock as the legs. Two answers with equal, nonempty values came
   // from one copy in one lifetime, and nothing was written to it in between,
-  // appended rows included. Opaque. A relay combines its children's, and
-  // leaves it empty when any child it asked gave none or was left out. Empty
+  // appended rows included. Opaque. A relay combines those of the children that
+  // answered with which ones they are, so equal values of a relay also came from
+  // the same children, and leaves it empty when any of them gave none. Empty
   // proves nothing. A coordinator that asks a shard for its two legs in two
   // calls fuses them only when their versions are equal.
   bytes data_version = 7;
+  // As `Bm25QueryResponse.coverage` and `issues`.
+  QueryCoverage coverage = 8;
+  repeated QueryIssue issues = 9;
+  // As `Bm25QueryResponse.left_out_heeded`.
+  bool left_out_heeded = 10;
 }
 
 message BroadcastVectorBackendRequest {

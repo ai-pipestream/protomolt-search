@@ -281,7 +281,7 @@ impl CoordinatorServiceImpl {
                 self.pinned_rows(shard),
                 token,
                 ShardAsk {
-                    left_out: self.known_left_out(shard),
+                    left_out: self.scan_left_out(shard),
                     every_child: self.asks_every_shard,
                     filter: Self::shard_filter_tree(query.filters, open.mask, shard),
                     floor_share_ppm: open.floor_shares.get(shard).copied().flatten(),
