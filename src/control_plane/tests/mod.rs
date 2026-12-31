@@ -6,6 +6,7 @@ mod balance;
 mod closed;
 mod compacted;
 mod first_ids;
+mod forced_replaced;
 mod former_primaries;
 mod given_up;
 mod grants;

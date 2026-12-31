@@ -142,8 +142,7 @@ impl Cluster {
                 && refused.reason.contains("give-up-copy")
         });
         let kept = self.nodes.iter().any(|node| {
-            node.lease.node_id == *node_id
-                && node.writes.get(shard_id).is_some_and(|it| it.kept)
+            node.lease.node_id == *node_id && node.writes.get(shard_id).is_some_and(|it| it.kept)
         });
         let told = &self.told;
         match mine.is_subset(&theirs) {

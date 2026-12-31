@@ -26,7 +26,6 @@ pub(in crate::control_plane) fn holds_given_up_records(
         && state.forced_promotions.iter().any(|forced| {
             forced.shard_id == copy.shard_id
                 && forced.replaced_node_id == copy.node_id
-                && forced.records_given_up != Some(0)
                 && forced.replaced_position.as_ref().is_some_and(gave_up)
         })
 }

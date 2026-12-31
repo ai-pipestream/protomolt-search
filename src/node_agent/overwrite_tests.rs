@@ -252,3 +252,33 @@ fn a_follower_takes_the_lenient_way_only_in_a_named_log() {
     let empty = HealthResponse::default();
     assert_eq!(why(&full(None), None, &empty), None);
 }
+
+/// A copy that led (a former primary, which has no source it follows) and stands
+/// past its source in one log has records the source lacks: it takes the strict
+/// way, and an image goes over it only when it lacks nothing.
+#[test]
+fn a_copy_that_led_past_its_source_keeps_its_rows() {
+    use crate::pb::{HealthResponse, LogPosition};
+    let placed = super::PlacedShard {
+        installed: true,
+        leads: true,
+        ..Default::default()
+    };
+    let at = |clock| LogPosition {
+        log_id: "x".into(),
+        clock,
+        ..Default::default()
+    };
+    let rows = HealthResponse {
+        document_slots: 3,
+        ..Default::default()
+    };
+    let why = |of_source: &LogPosition, here: LogPosition| {
+        super::overwrite::why_it_keeps_its_rows(&placed, "a", Some(here), &rows, of_source)
+    };
+    assert!(
+        why(&at(15), at(20)).is_some(),
+        "an image went over records of its own"
+    );
+    assert_eq!(why(&at(20), at(15)), None);
+}
