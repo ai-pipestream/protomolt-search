@@ -59,6 +59,7 @@ impl NodeServiceImpl {
     ) -> Result<(), Status> {
         let req = DocumentCommit::new(document, added, first_id);
         let outcome = self.commit_document(guard, req);
+        guard.note_waiting_rows();
         guard.count_unsealed(&self.config.write_memory);
         outcome
     }

@@ -1,7 +1,7 @@
 //! Two equivalences. A chunked scan under a word-packed bitmap allowlist
 //! is the scan under the same allowlist as one flag per row. A replica
-//! caught up through coalesced append streams holds, byte for byte, the log
-//! a record-at-a-time catch-up writes: keyed rows keep their key each, and
+//! caught up through coalesced append streams holds, byte for byte, the
+//! documents and the vectors a record-at-a-time catch-up writes: keyed rows keep their key each, and
 //! logged derived values replay without being derived again.
 
 mod common;

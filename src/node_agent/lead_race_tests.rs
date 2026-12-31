@@ -220,7 +220,8 @@ async fn a_primary_brings_its_own_rows_back_and_leads_again() {
         embedding_model: crate::harness::TEST_MODEL.into(),
         ..Default::default()
     };
-    client.add_vectors(keyed(vec![vector], &key)).await.unwrap();
+    let vector = crate::harness::beside(&client, keyed(vec![vector], &key)).await;
+    client.add_vectors(vector).await.unwrap();
     let request = crate::pb::GetDocumentsRequest {
         doc_ids: vec![ROWS],
         ..Default::default()

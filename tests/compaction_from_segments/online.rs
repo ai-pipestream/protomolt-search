@@ -7,6 +7,7 @@
 use super::*;
 use pipestream_search::compaction::default_work_dir;
 use pipestream_search::harness::TEST_MODEL;
+use pipestream_search::pb::RowRef;
 
 /// The seeded corpus.
 const N: usize = 3_000;
@@ -18,17 +19,16 @@ const ATTEMPTS: usize = 8;
 
 type Run = tokio::task::JoinHandle<Result<CompactShardResponse, tonic::Status>>;
 
-async fn add_document(node: &mut NodeServiceClient<Channel>, i: usize) {
-    node.add_documents(Request::new(tokio_stream::iter([doc_of(i)])))
-        .await
-        .unwrap();
+/// The name of the row that the document got.
+async fn add_document(node: &mut NodeServiceClient<Channel>, i: usize) -> Option<RowRef> {
+    let added = node.add_documents(tokio_stream::iter([doc_of(i)])).await;
+    added.unwrap().into_inner().first_row
 }
 
-async fn add_vector(node: &mut NodeServiceClient<Channel>, i: usize) {
+async fn add_vector(node: &mut NodeServiceClient<Channel>, i: usize, named: Option<RowRef>) {
     let vectors = AddVectorsRequest::vectors_only(row(i).vector, DIM as u32, TEST_MODEL);
-    node.add_vectors(Request::new(tokio_stream::iter([vectors])))
-        .await
-        .unwrap();
+    let vectors = tokio_stream::iter([vectors.beside(named)]);
+    node.add_vectors(vectors).await.unwrap();
 }
 
 fn start_compaction(addr: &str) -> Run {
@@ -83,8 +83,8 @@ async fn compact_beside_writes(addr: &str, index_path: &Path) -> (CompactShardRe
         assert!(pinned, "run {attempt} ended before its cutoff was seen");
         let first = N + attempt * BATCH;
         for i in first..first + BATCH {
-            add_document(&mut node, i).await;
-            add_vector(&mut node, i).await;
+            let named = add_document(&mut node, i).await;
+            add_vector(&mut node, i, named).await;
         }
         match run.await.unwrap() {
             Ok(response) => return (response, first + BATCH - N),
@@ -238,7 +238,7 @@ async fn a_half_written_row_refuses_the_walless_cut_until_its_vector_lands() {
     let (index_path, addr, handle) = serve_fixture(&dir, "shard.tv", &analysis, rows).await;
     let manifest = read_manifest(&index_path);
     let mut node = client(&addr).await;
-    add_document(&mut node, rows).await;
+    let named = add_document(&mut node, rows).await;
 
     let status = compact(&addr, partition_request()).await.unwrap_err();
     assert!(is_half_written_row(&status), "{status}");
@@ -251,7 +251,7 @@ async fn a_half_written_row_refuses_the_walless_cut_until_its_vector_lands() {
     assert!(!default_work_dir(&index_path).exists());
     assert_eq!(read_manifest(&index_path), manifest);
 
-    add_vector(&mut node, rows).await;
+    add_vector(&mut node, rows, named).await;
     let done = compact(&addr, partition_request()).await.unwrap();
     assert_eq!(
         (done.rows_before, done.rows_after),

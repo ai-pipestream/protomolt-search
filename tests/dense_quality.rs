@@ -11,7 +11,7 @@
 
 mod common;
 
-use pipestream_search::harness::TEST_MODEL;
+use pipestream_search::harness::{add_vectors, TEST_MODEL};
 use std::path::PathBuf;
 
 use common::{fit_calibration, start_empty_node, start_opened_node, unit_vectors};
@@ -94,13 +94,11 @@ async fn start_fixture(tag: &str, rows_per_shard: &[usize]) -> Fixture {
         ))
         .await
         .unwrap();
-        node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-            fixture.corpus[start * DIM..(start + rows) * DIM].to_vec(),
-            DIM as u32,
-            TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        let vectors = fixture.corpus[start * DIM..(start + rows) * DIM].to_vec();
+        let batch = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
+        add_vectors(&node, tokio_stream::iter([batch]))
+            .await
+            .unwrap();
         node.flush(FlushRequest {}).await.unwrap();
         fixture.shards.push((index_path, start as u64));
         fixture.addrs.push(addr);

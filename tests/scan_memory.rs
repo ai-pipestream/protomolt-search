@@ -53,8 +53,7 @@ async fn seal_files(path: &Path) -> Vec<f32> {
             DIM as u32,
             pipestream_search::harness::TEST_MODEL,
         );
-        client
-            .add_vectors(tokio_stream::iter(vec![batch]))
+        pipestream_search::harness::add_vectors(&client, tokio_stream::iter(vec![batch]))
             .await
             .unwrap();
         assert!(

@@ -64,7 +64,9 @@ async fn node_with(
     if vectors > 0 {
         let rows = unit_vectors(vectors, DIM, 60 + offset);
         let rows = AddVectorsRequest::vectors_only(rows, DIM as u32, TEST_MODEL);
-        link.add_vectors(tokio_stream::iter([rows])).await.unwrap();
+        pipestream_search::harness::add_vectors(&link, tokio_stream::iter([rows]))
+            .await
+            .unwrap();
     }
     node
 }
@@ -359,7 +361,8 @@ async fn a_shard_that_lost_its_vectors_fails_no_search() {
         let text = node(&dir, ROWS as u64, 5, 5).await;
         seal(&text).await;
         add_documents(&text, ROWS - 5).await;
-        seal(&text).await;
+        // Earlier versions sealed documents alone for a client.
+        text.flush_index().unwrap();
         let over = coordinator(tree, &vectors, &text);
         ask(tree, over.clone()).await;
         let mut link = NodeLink::local(text.clone());
@@ -397,8 +400,10 @@ async fn a_vector_that_comes_later_is_found() {
         let over = coordinator(tree, &vectors, &text);
         ask(tree, over.clone()).await;
         let row = AddVectorsRequest::vectors_only(target(), DIM as u32, TEST_MODEL);
-        let mut link = NodeLink::local(text.clone());
-        link.add_vectors(tokio_stream::iter([row])).await.unwrap();
+        let link = NodeLink::local(text.clone());
+        pipestream_search::harness::add_vectors(&link, tokio_stream::iter([row]))
+            .await
+            .unwrap();
         let first = search(&over).await.unwrap()[0].0;
         assert_eq!(first, ROWS as u64, "{tree:?}");
         let new = ask(tree, coordinator(tree, &vectors, &text)).await;

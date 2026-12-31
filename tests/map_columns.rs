@@ -64,24 +64,7 @@ async fn add_documents_mapped(
     let (tx, rx) = mpsc::channel(8);
     for (text, strs, nums) in docs {
         tx.send(AddDocumentsRequest {
-            nlp_materialization: String::new(),
-            unsigned_integers: Vec::new(),
-            map_integers: Vec::new(),
-            map_unsigned_integers: Vec::new(),
-            derived_fingerprint: String::new(),
-            original_source: None,
-            source_chunk_ordinal: None,
-            identity: None,
-            collection: String::new(),
-            cased_field: String::new(),
-            sentence_fields: Vec::new(),
-            materialize: None,
             text: text.to_string(),
-            analysis: None,
-            lineage: None,
-            fields: Vec::new(),
-            facets: Vec::new(),
-            numerics: Vec::new(),
             map_facets: strs
                 .iter()
                 .map(|(key, value)| MapFacetEntry {
@@ -98,16 +81,7 @@ async fn add_documents_mapped(
                     value: *value,
                 })
                 .collect(),
-            integers: Vec::new(),
-            timestamps: Vec::new(),
-            geo_points: Vec::new(),
-            quality: None,
-            geography: None,
-            phrases: Vec::new(),
-            phrase_fingerprint: 0,
-            phrase_field: String::new(),
-            position_fields: Vec::new(),
-            bigram_fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -526,9 +500,9 @@ fn build_map_chain_store(path: &std::path::Path) -> CorpusStats {
 }
 
 /// Distributed map-keyed stages: bitwise equal to the monolith, absent
-/// entries identity, and the key-level refusals fire.
+/// entries identity, and an unknown key is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn distributed_map_stages_and_ingest_refusals() {
+async fn distributed_map_stages_equal_the_monolith() {
     let (analysis, mock) = start_mock_analysis().await;
     let (addrs, handles) = start_mapped_shards(&analysis).await;
     let distributed = CoordinatorServiceImpl::new(addrs.clone())
@@ -594,43 +568,27 @@ async fn distributed_map_stages_and_ingest_refusals() {
         err.message()
     );
 
-    // Ingest refusals: repeated (column, key), unknown
-    // column, non-finite numeric value. Empty string values are present.
+    for h in handles {
+        h.abort();
+    }
+    mono.abort();
+    mock.abort();
+}
+
+/// Ingest refusals: repeated (column, key), unknown column, non-finite
+/// numeric value. Empty string values are present.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn map_ingest_refusals_are_loud() {
+    let (analysis, mock) = start_mock_analysis().await;
+    let (addrs, handles) = start_mapped_shards(&analysis).await;
     let bad_facet = |field: &str, key: &str, value: &str| AddDocumentsRequest {
-        nlp_materialization: String::new(),
-        unsigned_integers: Vec::new(),
-        map_integers: Vec::new(),
-        map_unsigned_integers: Vec::new(),
-        derived_fingerprint: String::new(),
-        original_source: None,
-        source_chunk_ordinal: None,
-        identity: None,
-        collection: String::new(),
-        cased_field: String::new(),
-        sentence_fields: Vec::new(),
-        materialize: None,
         text: "some text".to_string(),
-        analysis: None,
-        lineage: None,
-        fields: Vec::new(),
-        facets: Vec::new(),
-        numerics: Vec::new(),
         map_facets: vec![MapFacetEntry {
             field: field.to_string(),
             key: key.to_string(),
             value: value.to_string(),
         }],
-        map_numerics: Vec::new(),
-        integers: Vec::new(),
-        timestamps: Vec::new(),
-        geo_points: Vec::new(),
-        quality: None,
-        geography: None,
-        phrases: Vec::new(),
-        phrase_fingerprint: 0,
-        phrase_field: String::new(),
-        position_fields: Vec::new(),
-        bigram_fields: Vec::new(),
+        ..Default::default()
     };
     let send = |addr: String, req: AddDocumentsRequest| async move {
         let mut client = NodeServiceClient::connect(addr).await.unwrap();
@@ -672,6 +630,5 @@ async fn distributed_map_stages_and_ingest_refusals() {
     for h in handles {
         h.abort();
     }
-    mono.abort();
     mock.abort();
 }

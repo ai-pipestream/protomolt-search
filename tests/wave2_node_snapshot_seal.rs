@@ -90,14 +90,16 @@ impl Node {
         vectors[0] = value;
         vectors[DIM] = -value;
         assert_eq!(
-            client
-                .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            pipestream_search::harness::add_vectors(
+                &client,
+                tokio_stream::iter([AddVectorsRequest::vectors_only(
                     vectors, DIM as u32, TEST_MODEL
-                )]))
-                .await
-                .unwrap()
-                .into_inner()
-                .added,
+                )])
+            )
+            .await
+            .unwrap()
+            .into_inner()
+            .added,
             2
         );
         assert_eq!(

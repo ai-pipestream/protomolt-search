@@ -99,7 +99,12 @@ fn replay_file(file: BucketFile<'_>, out: &mut Replay) -> Result<(), String> {
             Some(wal_record::Op::Replacement(replacement)) => {
                 replay_delete(file, replacement.old_doc_id, "replacement old id", out)?;
             }
-            Some(wal_record::Op::Flush(_)) | Some(wal_record::Op::Snapshot(_)) | None => {}
+            Some(
+                wal_record::Op::Flush(_)
+                | wal_record::Op::Snapshot(_)
+                | wal_record::Op::WriteCall(_),
+            )
+            | None => {}
         }
     }
     Ok(())

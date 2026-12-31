@@ -111,7 +111,10 @@ impl Service<Request<Body>> for Channel {
     fn call(&mut self, request: Request<Body>) -> Self::Future {
         let (mut head, body) = request.into_parts();
         let ends = end_of(&head);
-        let write = self.writer.name(&mut head);
+        let write = match self.writer.name(&mut head) {
+            Ok(write) => write,
+            Err(refused) => return Box::pin(std::future::ready(Err(refused.into()))),
+        };
         let mut calls = self.calls.clone();
         let dials = Arc::clone(&self.dials);
         Box::pin(async move {
@@ -131,7 +134,7 @@ impl Service<Request<Body>> for Channel {
                 // Nobody notices at once that a connection is closing, so it can get the request
                 // again. A try that began after a new dial can't have gone to it, and is the last.
                 if first.is_some_and(|first| since > first || !back.is_closing) {
-                    return Err(back.why);
+                    return Err(never_taken(back.why));
                 }
                 first.get_or_insert_with(|| waiting.seat.dials.last());
                 body = back.body;
@@ -199,7 +202,7 @@ impl Waiting {
                 Ok(answer) => return Ended::Done(Ok(answer)),
                 Err(error) => error,
             },
-            why = self.failed_dial() => return Ended::Done(Err(why.into())),
+            why = self.failed_dial() => return Ended::Done(Err(never_taken(why))),
         };
         let refusal = Refusal::of(&error);
         let back = if refusal.is_some() {
@@ -231,7 +234,7 @@ impl Waiting {
             }
             is_later
         });
-        Ended::Done(Err(error.into()))
+        Ended::Done(Err(never_taken(error)))
     }
 
     /// Waits until a dial has failed for which the request waited.
@@ -249,6 +252,10 @@ impl Drop for Waiting {
     fn drop(&mut self) {
         self.seat.leave();
     }
+}
+
+fn never_taken(why: impl Into<StdError>) -> StdError {
+    super::NeverTaken(why.into()).into()
 }
 
 /// When a call ends by its own time limit.

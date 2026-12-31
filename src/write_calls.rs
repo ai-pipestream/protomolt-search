@@ -21,15 +21,15 @@ use crate::pb::WriteCall;
 #[cfg(feature = "net")]
 mod sent;
 #[cfg(feature = "net")]
-pub(crate) use sent::Writer;
+pub(crate) use sent::{Tries, Writer};
 
 /// Binary metadata entry with the [`WriteCall`] that a call is.
 pub const WRITE_CALL_METADATA: &str = "x-protomolt-write-call-bin";
 
 impl WriteCall {
-    /// Whether its sender says that it no longer waits for `other`, a call of the same one.
-    fn says_is_over(&self, other: &Self) -> bool {
-        other.number <= self.number && !self.still_open.contains(&other.number)
+    /// Whether its sender says that it no longer waits for its call `number`.
+    pub(crate) fn says_is_over(&self, number: u64) -> bool {
+        number <= self.number && !self.still_open.contains(&number)
     }
 }
 
@@ -98,7 +98,7 @@ impl OpenWrites {
             open: Vec::new(),
         });
         writer.seen = now;
-        if writer.latest.number > name.number && writer.latest.says_is_over(&name) {
+        if writer.latest.number > name.number && writer.latest.says_is_over(name.number) {
             // It was on its way for longer than the one after it.
             return Err(over());
         }
@@ -109,7 +109,7 @@ impl OpenWrites {
             .open
             .iter()
             .filter_map(Weak::upgrade)
-            .filter(|call| name.says_is_over(&call.name))
+            .filter(|call| name.says_is_over(call.name.number))
             .map(|call| {
                 call.is_over.send_replace(true);
                 call.is_over.subscribe()
@@ -127,6 +127,10 @@ impl OpenWrites {
 type Entered = (Arc<OpenWrite>, Vec<watch::Receiver<bool>>);
 
 impl OpenWrite {
+    pub(crate) fn name(&self) -> &WriteCall {
+        &self.name
+    }
+
     /// The refusal of this call, once its sender says that it is over.
     pub(crate) async fn end(&self) -> Status {
         let mut is_over = self.is_over.subscribe();
@@ -136,7 +140,7 @@ impl OpenWrite {
     }
 }
 
-fn over() -> Status {
+pub(crate) fn over() -> Status {
     Status::aborted("the writer has begun another call and says that this one is over")
 }
 

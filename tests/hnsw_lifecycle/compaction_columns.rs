@@ -73,13 +73,15 @@ async fn write_four_segments_and_a_tail(addr: &str) -> BTreeMap<u64, TypedRow> {
             .await
             .unwrap()
             .into_inner();
-        let v_res = cli
-            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+        let v_res = pipestream_search::harness::add_vectors(
+            &cli,
+            tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
                 vecs, DIM as u32, TEST_MODEL,
-            )]))
-            .await
-            .unwrap()
-            .into_inner();
+            )]),
+        )
+        .await
+        .unwrap()
+        .into_inner();
         assert_eq!(d_res.first_id, v_res.first_id);
         for (off, r) in batch_rows.into_iter().enumerate() {
             live.insert(d_res.first_id + off as u64, r);

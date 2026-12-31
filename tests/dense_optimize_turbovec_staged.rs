@@ -30,13 +30,12 @@ const TV_DIM: usize = 128;
 const ROWS: usize = 34_000;
 
 async fn send_vectors(addr: &str, vectors: Vec<f32>) {
-    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let batches: Vec<AddVectorsRequest> = vectors
         .chunks(10_000 * TV_DIM)
         .map(|chunk| AddVectorsRequest::vectors_only(chunk.to_vec(), TV_DIM as u32, TEST_MODEL))
         .collect();
-    client
-        .add_vectors(tokio_stream::iter(batches))
+    pipestream_search::harness::add_vectors(&client, tokio_stream::iter(batches))
         .await
         .unwrap();
 }

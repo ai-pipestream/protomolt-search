@@ -21,6 +21,8 @@ mod connections;
 mod control;
 mod copy;
 #[cfg(test)]
+mod cut_off_round_tests;
+#[cfg(test)]
 mod cut_off_tests;
 #[cfg(test)]
 mod empty_start_tests;
@@ -38,6 +40,7 @@ mod layout;
 mod layout_tests;
 #[cfg(test)]
 mod lead_race_tests;
+mod leading;
 mod leaving;
 #[cfg(test)]
 mod leaving_tests;

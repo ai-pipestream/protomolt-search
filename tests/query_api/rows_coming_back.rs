@@ -79,7 +79,9 @@ impl Restarted {
             DIM as u32,
             pipestream_search::harness::TEST_MODEL,
         );
-        link.add_vectors(tokio_stream::iter([near])).await.unwrap();
+        pipestream_search::harness::add_vectors(&link, tokio_stream::iter([near]))
+            .await
+            .unwrap();
         let last = node.flush_before_exit().await;
         last.flushed.unwrap();
         last.kept.unwrap();

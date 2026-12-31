@@ -132,7 +132,7 @@ async fn a_mid_row_append_refuses_the_cut_until_the_row_completes() {
         append(&mut client, &row(i, false)).await;
     }
     let half = row(2, false);
-    add_document(&mut client, &half).await;
+    let added = add_document(&mut client, &half).await;
 
     expect_refusal(
         compact(&addr, CompactShardRequest::default()).await,
@@ -141,7 +141,7 @@ async fn a_mid_row_append_refuses_the_cut_until_the_row_completes() {
     )
     .await;
 
-    add_vector(&mut client, &half).await;
+    add_vector(&mut client, &half, added.first_row).await;
     let done = compact(&addr, CompactShardRequest::default())
         .await
         .unwrap();

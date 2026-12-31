@@ -443,8 +443,7 @@ async fn logged_shard(dir: &Path, analysis_addr: &str, corpus: &[f32]) -> (PathB
             tx.send(batch).await.unwrap();
         }
     });
-    let added = client
-        .add_vectors(ReceiverStream::new(rx))
+    let added = pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
         .await
         .unwrap()
         .into_inner()

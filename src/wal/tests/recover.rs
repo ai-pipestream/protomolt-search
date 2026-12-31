@@ -86,6 +86,7 @@ fn the_cut_keeps_every_file_through_the_marker_for_the_sealed_rows() {
             fence_clock: 13,
             dropped: 2,
             tombstones: vec![1, 2, 3],
+            calls: WriteCalls::default(),
         }
     );
     assert_eq!(clocks(&generation), (1..=13).collect::<Vec<_>>());
@@ -116,6 +117,7 @@ fn the_cut_is_at_the_last_marker_for_the_sealed_rows() {
             fence_clock: 7,
             dropped: 1,
             tombstones: vec![1],
+            calls: WriteCalls::default(),
         }
     );
     assert_eq!(clocks(&generation), (1..=7).collect::<Vec<_>>());
@@ -134,6 +136,7 @@ fn a_cut_log_is_cut_no_further_by_a_second_open() {
             fence_clock: 13,
             dropped: 0,
             tombstones: vec![1, 2, 3],
+            calls: WriteCalls::default(),
         }
     );
     assert_eq!(bytes_of(&generation), kept);
@@ -197,6 +200,7 @@ fn a_log_with_no_marker_is_cut_whole_over_the_rows_it_started_over() {
             fence_clock: 0,
             dropped: 3,
             tombstones: Vec::new(),
+            calls: WriteCalls::default(),
         }
     );
     assert_eq!(clocks(&generation), Vec::<u64>::new());
@@ -268,6 +272,7 @@ fn a_row_that_would_strand_a_delete_is_preceded_by_a_marker() {
             fence_clock: 2,
             dropped: 3,
             tombstones: vec![2],
+            calls: WriteCalls::default(),
         }
     );
     std::fs::remove_dir_all(&dir).ok();
@@ -315,6 +320,7 @@ fn a_bind_is_a_durable_point_of_a_shard_with_no_row() {
             fence_clock: 1,
             dropped: 2,
             tombstones: Vec::new(),
+            calls: WriteCalls::default(),
         }
     );
     assert!(matches!(

@@ -218,7 +218,9 @@ async fn seed_segmented_node(addr: &str, placement_code: Option<i64>) {
         client.add_documents(stream_iter(docs)).await.unwrap();
         let vectors = vectors[start * DIM..end * DIM].to_vec();
         let vreq = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
-        client.add_vectors(stream_iter([vreq])).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, stream_iter([vreq]))
+            .await
+            .unwrap();
     }
     client.flush(FlushRequest {}).await.unwrap();
 }

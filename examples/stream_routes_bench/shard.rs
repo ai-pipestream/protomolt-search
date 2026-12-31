@@ -238,7 +238,7 @@ async fn load(
         let rows = &vectors[start..vectors.len().min(start + batch)];
         AddVectorsRequest::vectors_only(rows.to_vec(), dim as u32, TEST_MODEL)
     });
-    let added = client.add_vectors(tokio_stream::iter(batches)).await;
+    let added = pipestream_search::harness::add_vectors(&client, tokio_stream::iter(batches)).await;
     added.map_err(|e| e.to_string())?;
     let flushed = client.flush(FlushRequest {}).await;
     flushed.map(drop).map_err(|e| e.to_string())
