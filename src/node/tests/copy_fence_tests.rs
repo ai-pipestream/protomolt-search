@@ -208,7 +208,7 @@ fn a_copy_that_is_closed_for_a_move_is_not_compacted() {
 /// Who takes the write lock of a shard without asking for the fence on the
 /// way, how often, and what keeps the write of a client out there. Everything
 /// else goes through `write_unfenced` or `write_in_stream`.
-const OTHER_WAYS: [(&str, usize, &str); 19] = [
+const OTHER_WAYS: [(&str, usize, &str); 18] = [
     ("compaction/cutover.rs", 1, "asks right before it installs"),
     (
         "compaction/from_segments.rs",
@@ -226,11 +226,6 @@ const OTHER_WAYS: [(&str, usize, &str); 19] = [
         "node/snapshot/export.rs",
         1,
         "notes the logs a new primary has taken in, and no row",
-    ),
-    (
-        "node/storage/cut_off_rows.rs",
-        1,
-        "notes what a round says, and changes no row",
     ),
     (
         "node/storage/kept_rows.rs",
