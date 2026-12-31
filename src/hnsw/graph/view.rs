@@ -178,7 +178,7 @@ impl<'a, L: LinkCells + ?Sized> View<'a, L> {
     /// True when `node`'s exact scalar score is provably strictly below `floor`
     /// under Higham proportional error plus subnormal gradual-underflow slack.
     #[inline]
-    pub(super) fn below_floor(
+    pub(in crate::hnsw) fn below_floor(
         &self,
         node: u32,
         kernel_score: f32,

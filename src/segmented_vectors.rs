@@ -11,6 +11,8 @@
 //! each batch's slots. Nothing is approximated: every part is scanned
 //! exhaustively under the same options.
 
+mod opportunistic;
+mod pausing;
 mod search;
 
 use std::path::Path;
@@ -22,9 +24,8 @@ use crate::vector::{
     VectorSearchOptions, VectorSearchResults, VectorStreamBatch, VectorStreamControl,
     VectorStreamSummary,
 };
-use search::{
-    collect_part_hits, refuse_opportunistic, segment_options, stream_segmented_parts, UnaryAccum,
-};
+pub(crate) use pausing::{FirstPass, PausedScan};
+use search::{collect_part_hits, segment_options, stream_segmented_parts, UnaryAccum};
 
 /// One sealed part's rows, with its image when it has vectors.
 struct Part {
@@ -258,6 +259,24 @@ impl SegmentedProvider {
         out
     }
 
+    /// The image of the part at `base`, shared, when it is a graph that no
+    /// write changes: a sealed one, or the frozen one. A walk may then go on
+    /// in it long after the shard's lock is let go.
+    fn shared_graph(&self, base: usize, image: &VectorIndex) -> Option<Arc<VectorIndex>> {
+        if !image.is_graph_linked() || image.as_hnsw().is_none() {
+            return None;
+        }
+        let frozen = self
+            .frozen
+            .as_ref()
+            .filter(|f| f.base == base && f.rows > 0);
+        if let Some(frozen) = frozen {
+            return Some(Arc::clone(&frozen.image));
+        }
+        let sealed = self.parts.iter().position(|part| part.base == base)?;
+        self.set.vector_arc(sealed).cloned()
+    }
+
     /// The row ranges that hold vectors, `(base, rows)` in row order: the
     /// parts with an image, the frozen image, and the tail. A sealed
     /// document-only segment's rows are not in the list, and neither are
@@ -327,7 +346,6 @@ impl VectorProvider for SegmentedProvider {
         k: usize,
         options: VectorSearchOptions<'_>,
     ) -> Result<VectorSearchResults, VectorError> {
-        refuse_opportunistic(&options)?;
         let dim = self
             .dimension()
             .ok_or_else(|| VectorError::new("segmented index has no dimension yet"))?;
@@ -367,6 +385,7 @@ impl VectorProvider for SegmentedProvider {
             );
             let results = image.try_search(queries, k.min(rows), part_options)?;
             acc.absorb(&results);
+            acc.absorb_opportunistic(&results, base);
             collect_part_hits(&results, base, k, &mut running_floor, &mut per_query);
         }
         Ok(acc.finish(per_query, k, options.minimum_score))
@@ -379,7 +398,7 @@ impl VectorProvider for SegmentedProvider {
         sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &mut dyn FnMut() -> VectorStreamControl,
     ) -> Result<VectorStreamSummary, VectorError> {
-        stream_segmented_parts((self, None), queries, options, sink, control)
+        stream_segmented_parts((self, None), queries, options, None, sink, control)
     }
 
     fn search_streaming_chunked_controlled(
@@ -390,7 +409,8 @@ impl VectorProvider for SegmentedProvider {
         sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &mut dyn FnMut() -> VectorStreamControl,
     ) -> Result<VectorStreamSummary, VectorError> {
-        stream_segmented_parts((self, Some(chunk_rows)), queries, options, sink, control)
+        let how = (self, Some(chunk_rows));
+        stream_segmented_parts(how, queries, options, None, sink, control)
     }
 
     fn as_segmented_mut(&mut self) -> Option<&mut SegmentedProvider> {

@@ -149,8 +149,9 @@ has stored any of it, so the same call can be sent again. After every other
 error, send again only the documents of the shards that have stored nothing.
 Look first for the ones of which it is not known. The error stays below the 8 KiB of
 headers that gRPC for Java takes by default. So with many shards it leaves out their
-messages, then their addresses, and with some hundred the whole `RoutedWriteFailure`;
-its text then says how many shards have stored their part.
+messages, then their addresses, and above roughly 300 shards the whole
+`RoutedWriteFailure`. The error then says only how many shards have stored their part,
+not which. So look up all documents of the call before you send any of them again.
 
 A write that ends with an error because its connection was lost can have been
 stored all the same: only the answer is missing. Sending the rows again adds them

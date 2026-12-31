@@ -65,7 +65,7 @@ pub(crate) struct ShardState {
     /// at 1 (`0` means no claim).
     pub(crate) stats_epoch: u64,
     /// The changes that removed rows or numbered them anew; see
-    /// [`ShardState::rows_version`].
+    /// [`ShardState::rows_version`] and [`ShardState::rows_read`].
     pub(crate) rows_history: RowsHistory,
     /// True only after Flush persisted the current mutation state.
     pub(crate) files_current: bool,
@@ -84,6 +84,16 @@ pub(crate) struct ShardState {
     pub(crate) waiting: crate::node::WaitingRows,
     /// How the last compaction numbered the rows that waited for their vectors.
     pub(crate) renumbered: Option<crate::node::Renumbered>,
+}
+
+/// What an answer says of the rows it was read from: as
+/// `SearchShardDone.rows_version`, this copy's lifetime, whose identity is
+/// random, with the changes to its rows other than appends, and as
+/// `rows_retired`, the rows gone since a version the start named.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RowsSeen {
+    pub(crate) version: Vec<u8>,
+    pub(crate) retired: Option<crate::pb::RowsRetired>,
 }
 
 impl ShardState {
@@ -167,13 +177,22 @@ impl ShardState {
         self.rows_history = RowsHistory::default();
     }
 
-    /// What a scan under this guard reads, as `SearchShardDone.rows_version`
-    /// states it: this copy's lifetime, whose identity is random, and the
-    /// changes to its rows other than appends.
-    pub(crate) fn rows_version(&self) -> Result<Vec<u8>, Status> {
-        let mut version = self.stats_incarnation.bytes()?;
+    /// The rows a scan under this guard reads, and which of the rows a scan
+    /// read at `since`, an earlier answer's version, have gone. The version
+    /// is `SearchShardDone.rows_version`: this copy's lifetime, whose identity
+    /// is random, and the changes to its rows other than appends.
+    pub(crate) fn rows_read(&self, since: &[u8]) -> Result<RowsSeen, Status> {
+        let lifetime = self.stats_incarnation.bytes()?;
+        let retired = since
+            .strip_prefix(lifetime.as_slice())
+            .and_then(|revision| Some(u64::from_le_bytes(revision.try_into().ok()?)))
+            .and_then(|revision| self.rows_history.retired_since(revision))
+            .map(|ids| crate::pb::RowsRetired {
+                vector_ids: ids.collect(),
+            });
+        let mut version = lifetime;
         version.extend_from_slice(&self.rows_history.revision().to_le_bytes());
-        Ok(version)
+        Ok(RowsSeen { version, retired })
     }
 
     /// The state of everything a read under this guard sees, appended rows
