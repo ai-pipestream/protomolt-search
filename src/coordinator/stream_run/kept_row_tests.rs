@@ -27,6 +27,10 @@ mod race_exchange_tests;
 mod result_memory_tests;
 #[path = "stale_copy_tests.rs"]
 mod stale_copy_tests;
+#[path = "tagged_row_tests.rs"]
+mod tagged_row_tests;
+#[path = "widen_tests.rs"]
+mod widen_tests;
 
 const SHARD_A: &str = "http://shard-a";
 const SHARD_B: &str = "http://shard-b";
@@ -79,6 +83,7 @@ fn two_shard_run_over(query: StreamQuery<'_>, lane: usize) -> (StreamRun<'_>, Sh
         fanout,
         collector: StreamCollector::new(query.k, query.collect),
         completion: StreamCompletion::new(2, |_| None, None),
+        together: Together::new(2, query.widens_together(2)),
         known: CoordinatorServiceImpl::filter_known(query.filters, None),
         identity_limits: None,
         scoring_fingerprint: None,
@@ -102,6 +107,7 @@ fn one_row(id: u64, score: f32, key: &[u8]) -> StreamSearchResponse {
         payload: Some(stream_search_response::Payload::Batch(StreamSearchBatch {
             hits,
             identities: vec![identity(key)],
+            ..Default::default()
         })),
     }
 }
@@ -224,6 +230,7 @@ async fn a_shard_that_times_out_after_pruning_another_keeps_its_row_in_a_warn_an
             parent_id: 0,
             identity: Some(identity(b"doc-7")),
             rerank_candidate: None,
+            ..Default::default()
         }],
         "the row that pruned shard B stays in the answer"
     );

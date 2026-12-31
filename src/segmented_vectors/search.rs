@@ -2,10 +2,11 @@
 
 use std::cell::Cell;
 
+use super::opportunistic::{forward, stream_image, PendingPart};
+use super::pausing::Pausing;
 use crate::vector::{
-    FilterRegimeCounts, Mask, PartCounts, VectorError, VectorIndex, VectorSearchOptions,
-    VectorSearchResults, VectorStreamBatch, VectorStreamControl, VectorStreamEndReason,
-    VectorStreamSummary,
+    FilterRegimeCounts, Mask, PartCounts, VectorError, VectorSearchOptions, VectorSearchResults,
+    VectorStreamBatch, VectorStreamControl, VectorStreamEndReason, VectorStreamSummary,
 };
 
 /// Build per-segment [`VectorSearchOptions`] by exhaustively destructuring the
@@ -29,7 +30,10 @@ pub(super) fn segment_options<'a>(
         patience,
         floor_prune,
         opportunistic_hops,
+        top_rows,
         staged,
+        share_first,
+        beam,
     } = *options;
     let floor_prune = floor_prune.map(|fp| {
         let seg_eligible = part_allow.map_or(part_rows, |m| m.count());
@@ -46,21 +50,10 @@ pub(super) fn segment_options<'a>(
         patience,
         floor_prune,
         opportunistic_hops,
+        top_rows,
         staged,
-    }
-}
-
-/// Refuse an opportunistic bound. A segment's opportunistic phase would run
-/// before the later segments' deterministic walks, so a stop during it
-/// could cost their deterministic rows; segments take the bound once every
-/// segment's deterministic rows are sent before any opportunistic work.
-pub(super) fn refuse_opportunistic(options: &VectorSearchOptions<'_>) -> Result<(), VectorError> {
-    match options.opportunistic_hops {
-        Some(_) => Err(VectorError::new(
-            "a segmented index refuses opportunistic_hops: a segment's opportunistic phase \
-             would run before later segments' deterministic walks",
-        )),
-        None => Ok(()),
+        share_first,
+        beam,
     }
 }
 
@@ -71,6 +64,9 @@ pub(super) struct UnaryAccum {
     tail_enumerated_rows: u64,
     patience_stopped: u32,
     floor_pruned: u32,
+    graph_rows_scored: u64,
+    /// Every part's opportunistic rows, per query, as `(score, slot)`.
+    opportunistic: Vec<Vec<(f32, i64)>>,
 }
 
 impl UnaryAccum {
@@ -89,11 +85,27 @@ impl UnaryAccum {
             .patience_stopped
             .saturating_add(results.patience_stopped);
         self.floor_pruned = self.floor_pruned.saturating_add(results.floor_pruned);
+        self.graph_rows_scored = self
+            .graph_rows_scored
+            .saturating_add(results.graph_rows_scored);
+    }
+
+    /// Keep the opportunistic rows of the part at `base`. They stay apart
+    /// from the deterministic rows and never raise a later part's floor.
+    pub(super) fn absorb_opportunistic(&mut self, results: &VectorSearchResults, base: usize) {
+        self.opportunistic
+            .resize_with(results.opportunistic.len(), Vec::new);
+        for (kept, rows) in self.opportunistic.iter_mut().zip(&results.opportunistic) {
+            kept.extend(
+                rows.iter()
+                    .map(|&(slot, score)| (score, slot + base as i64)),
+            );
+        }
     }
 
     /// The top `k` of each query at or above `minimum_score`, padded.
     pub(super) fn finish(
-        self,
+        mut self,
         mut per_query: Vec<Vec<(f32, i64)>>,
         k: usize,
         minimum_score: Option<f32>,
@@ -116,8 +128,22 @@ impl UnaryAccum {
                 slots.push(-1);
             }
         }
+        self.opportunistic.resize_with(nq, Vec::new);
+        let opportunistic = self
+            .opportunistic
+            .into_iter()
+            .map(|mut rows| {
+                if let Some(minimum) = minimum_score {
+                    rows.retain(|&(score, _)| score >= minimum);
+                }
+                rows.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+                rows.into_iter()
+                    .map(|(score, slot)| (slot, score))
+                    .collect()
+            })
+            .collect();
         VectorSearchResults {
-            opportunistic: vec![Vec::new(); nq],
+            opportunistic,
             scores,
             slots,
             query_count: nq,
@@ -127,6 +153,7 @@ impl UnaryAccum {
             tail_enumerated_rows: self.tail_enumerated_rows,
             patience_stopped: self.patience_stopped,
             floor_pruned: self.floor_pruned,
+            graph_rows_scored: self.graph_rows_scored,
         }
     }
 }
@@ -212,7 +239,7 @@ impl StreamState {
         (self.floor.get(), self.prune)
     }
 
-    fn note(&self, verdict: VectorStreamControl) {
+    pub(super) fn note(&self, verdict: VectorStreamControl) {
         match verdict {
             VectorStreamControl::RaiseFloor(f) => {
                 self.floor
@@ -226,34 +253,23 @@ impl StreamState {
         }
     }
 
-    pub(super) fn run_part(
+    /// Run `stream`, the scan of the part at `base`, with its rows sent on
+    /// in shard space, and count what it did. What it left comes back.
+    pub(super) fn run_part<T>(
         &mut self,
-        (base, image): (usize, &VectorIndex),
-        queries: &[f32],
-        part_options: VectorSearchOptions<'_>,
-        chunk_rows: Option<usize>,
+        base: usize,
         sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &mut dyn FnMut() -> VectorStreamControl,
-    ) -> Result<(), VectorError> {
-        let summary = {
+        stream: impl FnOnce(
+            &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
+            &mut dyn FnMut() -> VectorStreamControl,
+        ) -> Result<(VectorStreamSummary, T), VectorError>,
+    ) -> Result<T, VectorError> {
+        let (summary, left) = {
             let state = &*self;
             let mut remapped: Vec<i64> = Vec::new();
             let mut part_sink = |batch: &VectorStreamBatch<'_>| -> VectorStreamControl {
-                remapped.clear();
-                remapped.extend(
-                    batch
-                        .slots
-                        .iter()
-                        .map(|&s| if s < 0 { s } else { s + base as i64 }),
-                );
-                let outward = VectorStreamBatch {
-                    query_index: batch.query_index,
-                    block_base: base + batch.block_base,
-                    scores: batch.scores,
-                    slots: &remapped,
-                    opportunistic: batch.opportunistic,
-                };
-                let verdict = sink(&outward);
+                let verdict = forward(base, batch, &mut remapped, sink);
                 state.note(verdict);
                 verdict
             };
@@ -262,24 +278,16 @@ impl StreamState {
                 state.note(verdict);
                 verdict
             };
-            match chunk_rows {
-                Some(rows) => image.try_search_streaming_chunked_controlled(
-                    queries,
-                    part_options,
-                    rows,
-                    &mut part_sink,
-                    &mut part_control,
-                )?,
-                None => image.try_search_streaming_controlled(
-                    queries,
-                    part_options,
-                    &mut part_sink,
-                    &mut part_control,
-                )?,
-            }
+            stream(&mut part_sink, &mut part_control)?
         };
         self.absorb_part(&summary);
-        Ok(())
+        Ok(left)
+    }
+
+    /// Count the rows a resumed opportunistic phase emitted and scored.
+    pub(super) fn add_resumed(&mut self, emitted: usize, scored: usize) {
+        self.emitted += emitted;
+        self.units += scored;
     }
 
     /// Fold one part's summary into the scan's; an incomplete part
@@ -296,6 +304,12 @@ impl StreamState {
             .saturating_add(summary.parts.enumerated);
         self.parts.scanned = self.parts.scanned.saturating_add(summary.parts.scanned);
         self.parts.staged = self.parts.staged.saturating_add(summary.parts.staged);
+        self.parts.widest_beam = self.parts.widest_beam.max(summary.parts.widest_beam);
+        self.parts.beam_doublings = self.parts.beam_doublings.max(summary.parts.beam_doublings);
+        self.parts.entry_restarts = self
+            .parts
+            .entry_restarts
+            .saturating_add(summary.parts.entry_restarts);
         self.regimes.add(summary.regimes);
         self.tail_enumerated_rows = self
             .tail_enumerated_rows
@@ -348,11 +362,11 @@ pub(super) fn stream_segmented_parts(
     (provider, chunk_rows): (&super::SegmentedProvider, Option<usize>),
     queries: &[f32],
     options: VectorSearchOptions<'_>,
+    mut pausing: Option<&mut Pausing>,
     sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
     control: &mut dyn FnMut() -> VectorStreamControl,
 ) -> Result<VectorStreamSummary, VectorError> {
     use crate::vector::VectorProvider;
-    refuse_opportunistic(&options)?;
     let dim = provider
         .dimension()
         .ok_or_else(|| VectorError::new("segmented index has no dimension yet"))?;
@@ -364,7 +378,8 @@ pub(super) fn stream_segmented_parts(
     } else {
         0
     };
-    for (base, rows, image) in search_images {
+    let mut pending = Vec::new();
+    for &(base, rows, image) in &search_images {
         let allow = match options.allow {
             Some(allow) => match allow.slice(base, base + rows) {
                 Some(part) => Some(part),
@@ -385,14 +400,38 @@ pub(super) fn stream_segmented_parts(
             rows,
             shard_eligible,
         );
-        state.run_part(
-            (base, image),
-            queries,
-            part_options,
-            chunk_rows,
-            sink,
-            control,
-        )?;
+        if let Some((pausing, graph)) = pausing.as_deref_mut().zip(image.as_hnsw()) {
+            let out = (sink as &mut _, control as &mut _);
+            match provider.shared_graph(base, image) {
+                Some(image) => {
+                    let part = (base, rows, image);
+                    pausing.run_part(&mut state, part, queries, part_options, out)?;
+                }
+                None => {
+                    let part = (base, graph);
+                    pausing.run_unshared(&mut state, part, queries, part_options, out)?;
+                }
+            }
+            continue;
+        }
+        let deferred = state.run_part(base, sink, control, |sink, control| {
+            stream_image(image, queries, (part_options, chunk_rows), sink, control)
+        })?;
+        if let Some(deferred) = deferred {
+            let prune = part_options.prune_floor;
+            pending.push(PendingPart {
+                base,
+                rows,
+                image,
+                allow,
+                prune,
+                deferred,
+            });
+        }
+    }
+    if !state.is_stopped() {
+        let scope = (&options, shard_eligible);
+        state.resume_parts(pending, queries, scope, sink, control)?;
     }
     Ok(state.into_summary(nq))
 }

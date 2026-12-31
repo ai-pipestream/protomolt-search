@@ -107,6 +107,10 @@ fn redact_dense_execution(execution: &mut DenseExecutionOutcome) {
         filter_regimes,
         tail_enumerated_rows,
         patience_stopped,
+        widest_beam,
+        beam_doublings,
+        entry_restarts,
+        widenings_skipped,
         shards_floor_pruned,
         requested_precision: _,
         selection_precision: _,
@@ -131,11 +135,21 @@ fn redact_dense_execution(execution: &mut DenseExecutionOutcome) {
     *filter_regimes = None;
     *tail_enumerated_rows = 0;
     *patience_stopped = 0;
+    *widest_beam = 0;
+    *beam_doublings = 0;
+    *entry_restarts = 0;
+    *widenings_skipped = 0;
     *shards_floor_pruned = 0;
     planner_reason.clear();
     policy_id.clear();
     *filter_selectivity_ppm = 0;
-    if let Some(DensePolicyPoint {
+    if let Some(point) = policy_point {
+        redact_policy_point(point);
+    }
+}
+
+fn redact_policy_point(point: &mut DensePolicyPoint) {
+    let DensePolicyPoint {
         k: _,
         filter_selectivity_ppm_min,
         filter_selectivity_ppm_max,
@@ -156,13 +170,11 @@ fn redact_dense_execution(execution: &mut DenseExecutionOutcome) {
         exhaustive_p99_us: _,
         approximate_qps: _,
         exhaustive_qps: _,
-    }) = policy_point
-    {
-        *filter_selectivity_ppm_min = 0;
-        *filter_selectivity_ppm_max = 0;
-        // Rows a segment: the physical layout's scale.
-        *enumerate_max_rows = None;
-    }
+    } = point;
+    *filter_selectivity_ppm_min = 0;
+    *filter_selectivity_ppm_max = 0;
+    // Rows a segment: the physical layout's scale.
+    *enumerate_max_rows = None;
 }
 
 #[cfg(test)]
@@ -248,6 +260,10 @@ mod tests {
             }),
             tail_enumerated_rows: 42,
             patience_stopped: 7,
+            widest_beam: 500,
+            beam_doublings: 2,
+            entry_restarts: 3,
+            widenings_skipped: 1,
             shards_floor_pruned: 4,
             ..Default::default()
         }
@@ -303,6 +319,10 @@ mod tests {
         assert_eq!(execution.filter_regimes, None);
         assert_eq!(execution.tail_enumerated_rows, 0);
         assert_eq!(execution.patience_stopped, 0);
+        assert_eq!(execution.widest_beam, 0);
+        assert_eq!(execution.beam_doublings, 0);
+        assert_eq!(execution.entry_restarts, 0);
+        assert_eq!(execution.widenings_skipped, 0);
         assert_eq!(execution.shards_floor_pruned, 0);
         assert_eq!(execution.policy_fingerprint, "b".repeat(64));
         assert_eq!(

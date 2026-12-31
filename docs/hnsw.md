@@ -74,7 +74,8 @@ walks):
   without walking the graph, and reports `resolved_mode = EXHAUSTIVE` with
   `coverage = EXHAUSTIVE_CERTIFIED` (`Fp32Scan` over every active part).
 - `BALANCED` walks the graph under `hnsw-balanced-v1` (beam
-  `max(k, selection_k, 16)`, `ENUMERATE_SMALL` filter routing by default) and
+  `max(k, selection_k) + 0.4 · sqrt(rows)`, at least 16, `ENUMERATE_SMALL`
+  filter routing by default) and
   reports `resolved_mode = BALANCED` with `coverage = CANDIDATE_SET`.
 - `FAST` walks the graph under `hnsw-fast-v1` (patience `0.99` over `15` hops,
   `SPEED` filter routing by default) and reports `resolved_mode = FAST` with
@@ -97,11 +98,56 @@ The query beam (`ef`) is deliberately not configuration: it is the request's
 candidate depth, the number of candidates the planner asked the shard to
 consider.
 
-- `search(queries, k, options)` walks at `max(k, candidate_depth, 16)`:
-  `options.candidate_depth` when the request names one, else `k`, never below
-  16. Sixteen is the smallest breadth in the harness's sweep, so a product
-  query never runs a beam narrower than one the harness measured; below it
-  the walk degenerates toward a greedy descent.
+- `search(queries, k, options)` walks at the larger of `k` and
+  `options.candidate_depth`, plus a **spare** of `0.4 · sqrt(rows)`
+  candidates, where `rows` is what this graph holds: 126 on 100,000 rows, 400
+  on 1,000,000. The beam is never below 16, the smallest breadth in the
+  harness's sweep. A shard of several segments keeps the spare in each graph
+  it walks.
+- The spare is there because a beam only as wide as a small `k` settles on the
+  first good rows it meets, and the larger the graph, the more of the best
+  ones it misses. Rows found of the exact best `k`, on one shard of court
+  vectors (256 dims, 200 queries):
+
+  | rows, graph | `k` | beam `k` | with the spare | time per walk |
+  |---|---|---|---|---|
+  | 1,000,000, `M` 16, build beam 200 | 10 | 65.0% | 98.6% | 0.13 to 1.43 ms |
+  | | 100 | 81.0% | 96.3% | 0.41 to 1.69 ms |
+  | | 1,000 | 92.2% | 94.7% | 3.3 to 4.6 ms |
+  | 1,000,000, `M` 32, build beam 400 | 10 | 72.8% | 99.8% | 0.40 to 2.08 ms |
+  | | 100 | 88.6% | 98.8% | 0.71 to 2.68 ms |
+  | | 1,000 | 97.2% | 98.3% | 4.5 to 5.9 ms |
+
+  At `k = 10` the first beam is 16. The factor was chosen on 100,000 and
+  1,000,000 rows with other queries; at 300,000 rows (`M` 16) it finds about
+  97% at `k = 10` and 95% at `k = 100`.
+- A named depth (`selection_k`, a policy point's `candidates`) is a number of
+  rows to hand on, not a beam, and gets the spare too. Only
+  `search_with_stats`, the harness's entry, takes a beam, and walks at exactly
+  that.
+- **A walk that has not settled widens.** A query unlike the indexed rows has
+  its best rows far from each other, and a beam that is wide enough for other
+  queries finds few of them. The walk can tell: it is still finding many of its
+  best rows when it stops. So at its end, when more than 8% of its best rows
+  (as many as the depth, at least 100) were found in the second half of its
+  expansions, it doubles the beam and goes on from where it is, at most four
+  times. It ends with the rows a walk with the wider beam from the start would
+  have found, and scores none twice. A walk that patience or the floor ended
+  does not widen, nor does a filter-aware one; a plain walk under a filter
+  does. In a streamed search of several shards the shards decide this together
+  ([Widening together](#widening-together)).
+- The widest beam any shard walked with is reported:
+  `ShardScanStats.widest_beam`, `StreamSearchSummary.widest_beam`,
+  `SearchResponse.widest_beam` and `DenseExecutionOutcome.widest_beam`
+  (withheld on document-scoped responses). It is 0 when no graph was walked.
+  `beam_doublings` beside it is how often that walk doubled its beam: the most
+  over the shards, 0 when none widened.
+- Links are one-way, so a group of rows can link only to each other. A plain
+  walk that runs out of links, or goes a while without finding new ones,
+  before it has reached the graph's entry sets out again from the entry,
+  once, keeping the rows it found and skipping those it has scored.
+  `entry_restarts`, beside `beam_doublings` in the same messages, is how often
+  that happened, summed over the queries, parts and shards.
 - Streaming (`search_streaming_controlled`) has no `k`, so the depth must
   arrive in `VectorSearchOptions::candidate_depth`. The coordinator sends
   the request's depth in `StartStreamSearch.candidate_depth`, the node
@@ -634,6 +680,108 @@ The control callback is polled after every expansion:
   its later segments' prune floor with it. While it is kept, an enumerate
   pass prefilters against the prune floor rather than the live one, so that
   the local `k`-th never depends on floor timing either.
+- A coordinator that keeps the best `k` rows says so in
+  `StartStreamSearch.keep_rows`. A graph stream then leaves out a row that
+  scores under `keep_rows` others it has scored itself, since these rank ahead
+  of it in any answer; a row that ties is sent, because the coordinator orders
+  ties. A segmented shard counts for each segment on its own. The walk is the
+  same, and so is `local_kth`. Opportunistic rows are held to the floors
+  alone. A search for parents names no `keep_rows`: a row under the best `k`
+  may be the only one of its parent.
+
+- A stream scores a row again with the scalar scorer only when the kernel's
+  score leaves it a chance to be sent or to count for the local floor. The
+  bound on the kernel's error is one for the whole index, taken from its
+  longest row, because reading each row's own norm costs a cache miss.
+  Batches grow from 64 rows to 1,024 as a stream goes on.
+
+### Widening together
+
+A shard that decides alone whether to widen also widens for rows that are
+only good on that shard. When the shards hold different topics, most of that
+work can never reach the answer. So the shards of a streamed search first all
+finish their normal beam, and then only those widen that found a row late
+that could still matter:
+
+1. The coordinator offers it: `StartStreamSearch.widen_together`.
+2. A shard with an unsettled walk sets the walk aside and says `Unsettled`,
+   with its answer up to there. It holds no lock and no thread while it waits.
+3. Once every shard has settled, failed or paused, the coordinator sends the
+   paused ones a bar, `StreamWidenBar`: the score at place `2k` among all the
+   rows found, but at place 100 when `2k` is deeper than that, and at place
+   `k` when `k` is. When
+   there are fewer rows than that, it sends none and every paused walk goes
+   on.
+4. A walk goes on when a row it found in the second half of its expansions
+   scores at least the bar. From there it is the walk of a shard alone: the
+   same rows, none scored twice. The shard sends what is new and scores at
+   least the bar, and its summary: at least `k` rows of the shards score at
+   or above the bar, so a row under it cannot be in the answer.
+
+For a small `k` the coordinator does not have the scores it needs, because
+the live floor keeps rows from being sent. Each shard then reports its best
+`k` scores itself (`best_scores`), so that the bar never depends on when a
+floor arrived. The answer is the same whatever order the shards finish in.
+A relay passes its children's `Unsettled` up as one and the bar down.
+
+A walk goes on over the graph, the live rows and the identities it began
+with. What a write or a compaction does meanwhile changes nothing for it, as
+it changes nothing for the rows already sent: a shard's whole answer is of
+the moment the scan read it.
+
+A paused walk ends without going on in these cases. The shard's first answer
+then stands, certified as it was, and `SearchResponse.widenings_skipped`
+counts the shard:
+
+- the wait ended: `max_wait_ms` (the request's shard timeout) passed, the
+  coordinator closed its side, or walks have paused on two newer sets of the
+  shard's segments since. A waiting walk keeps the images it goes on over when
+  a flush or a compaction replaces them; the last rule limits what all of them
+  keep to the images of two sets, however many wait;
+- the shard failed or timed out after it paused.
+
+When the caller goes away or sends `Stop`, the walk is dropped. A walk that
+goes on never waits for its reader: what the reader has not taken waits in
+the process's stream backlog, as for every streamed scan.
+A node process keeps at most 64 MiB of paused walks, over all the shards it
+serves. One that does not fit widens at once, on what its shard knows alone,
+as does the walk of an unsealed tail, which writes may change.
+`StreamSearchSummary.widening` counts each of these.
+
+`SearchRequest.widen_alone` has each shard decide alone in a streamed search
+too. That finds slightly more: on 8 shards of 250,000 court rows split by topic
+99.42% against 99.15% at `k = 10`, for 77,000 scored rows against 54,000, and
+the same at `k = 1,000`. The hard queries show it most: in a rerun at
+`k = 10` the worst tenth found 0.935 of the true rows when shards widened
+together against 0.960 when each decided alone, and the worst single query
+0.30 against 0.60.
+
+Each shard still decides alone in a unary search, a hybrid one, a search of a
+single shard, and a streamed one that collapses parents, asks for rerank
+candidates, prunes with the shared floor, walks share-first, asks for
+opportunistic rows or scans exact vectors. A streamed and a unary search can
+therefore differ in a few rows.
+
+Deciding alone costs a unary search time. Its unsettled walks all widen at
+once, on every shard, while in a streamed search most paused walks find no
+row at the bar and end there. On 8 shards of 1,000,000 court rows placed
+evenly, 200 queries, one machine under other load, against the same walk
+without widening at the same first beam:
+
+| `k` | rows scored, unary | rows, streamed together | rows, no widening | mean time, unary | no widening |
+|---|---|---|---|---|---|
+| 100 | 133,131 | 115,983 | 111,059 | 4.5 to 4.7 ms | 3.8 to 4.0 ms |
+| 1,000 | 303,913 | 267,545 | 251,504 | 9.5 to 9.9 ms | 8.2 ms |
+| 10,000 | 1,087,951 | 1,064,294 | 1,054,999 | 38.4 to 41.3 ms | 37.5 to 38.2 ms |
+
+The unary time follows its rows: about 20% more of both at `k = 100` and
+`k = 1,000`, and little at `k = 10,000`, where few walks are unsettled. What
+the widening buys is the hard queries: the worst tenth of queries finds 0.936
+against 0.857 of the true rows at `k = 100`, 0.959 against 0.886 at `k =
+1,000`, and the worst single query 0.86 against 0.20. Streaming, the default,
+gets nearly the same for 4.4% more rows than no widening at `k = 100` and 6.4%
+more at `k = 1,000`: at `k = 100` its worst tenth finds 0.9335 and its worst
+single query 0.82.
 
 ### How a streamed scan ends
 
@@ -673,8 +821,8 @@ prunes a walk; it only filters which rows a shard sends back. A walk that
 pruned against the broadcast floor reached different rows depending on when
 that floor arrived, so results changed from run to run with CPU speed and
 network timing. Rows a walk reaches only because it is allowed to read the
-live floor are the opportunistic rows of issue #252, tagged so that the
-deterministic answer can always be recovered from a response.
+live floor are opportunistic rows, tagged so that the deterministic answer can
+always be recovered from a response (`BOUNDED_SHARED` below).
 
 - **Kernel-vs-exact numerical slack.** HNSW traverses with SIMD `dot` kernels
   whose lane association differs from `exact_vectors::dot`. Before comparing any
@@ -704,8 +852,11 @@ deterministic answer can always be recovered from a response.
   search computes it from every part's hits before any live floor filters
   them, and a stream from each walk's `local_kth`; the live floor filters
   once, at the shard's edge.
-- **Seeded cap across shards (`floor_prune_mode = SEEDED_CAP`).** By default
-  (`LOCAL_ONLY`) a shard's walk prunes only on what the shard itself found,
+- **Seeded cap across shards (`floor_prune_mode = SEEDED_CAP`).** A request
+  that turns pruning on without naming a mode runs `SEEDED_CAP`, or
+  `LOCAL_ONLY` where a seeded cap cannot run; the answer names the mode and
+  why (`floor_prune_mode_choice`, table below). Under `LOCAL_ONLY` a shard's
+  walk prunes only on what the shard itself found,
   so a shard whose rows all score below the global `k`-th still walks to its
   own end. `SEEDED_CAP` first asks every shard for its best `gateK(k, p)` rows
   (`p` the largest share any shard holds) with floor pruning off and no floor
@@ -716,35 +867,126 @@ deterministic answer can always be recovered from a response.
   the cap was measured from. A seed with fewer than `k` rows proves no cap
   and the main pass runs as `LOCAL_ONLY`. The seed reports under
   `QUERY_STAGE_DENSE_SEED`, so a shard lost during it is named with that
-  stage. The seed's rows and its cap hold for the shard copies and the rows
-  they were read from. Every shard answer names both in `rows_version`, read
+  stage. A seed's rows are numbered as the shard copy that gave them numbers
+  them, and some may go away before the main pass. Every shard answer
+  therefore names the copy and the state of its rows in `rows_version`, read
   under the scan's own lock: the copy's lifetime, whose identity is random,
-  and a count of the changes to its rows other than appends. A relay combines
-  its children's, and names none when a child gave none or was left out. The
-  main pass, unary or streamed, asks the copy that answered the seed first,
-  since each copy numbers its rows on its own and may be behind or ahead of
-  the other. When a
-  shard's `rows_version` in the main pass is not the seed's (another copy
-  answered after a failover or a hedge, or rows were deleted, replaced or
-  compacted in between, or the shard restarted), when its seed rows were
-  dropped for a replica that won a race and then broke, or when a shard is
-  lost between the passes, nothing of the seed is used: the main pass runs
-  again as `LOCAL_ONLY`, a stream with a fresh collector, within the request's one
-  deadline, and the response says so (`SearchResponse.seeded_cap_dropped`,
-  with `floor_prune_mode = LOCAL_ONLY`). Appended rows do not end the seed:
-  the rows it found still stand, so its cap does too. The answer is the same
-  on every run only while every shard answers both passes over the same rows:
-  a cap measured without a lost shard's rows can differ, and the request then
-  answers with a WARN status (or fails when partial results are not allowed)
-  rather than claiming the same answer. The cap is a row
-  floor: `SEEDED_CAP` needs `floor_prune = true` and refuses
-  `collapse_parents` and an exact fp32 scan. The cap costs a little recall:
-  on the four-shard, 3,000-rows-per-shard test fleet at `k = 200`, forty
-  queries held 7,992 of the 8,000 true top rows with the cap against 7,999
-  without it, and eight 25,000-row shards at `k = 1000` measured recall
-  0.9946 against 0.9999.
-  A second run costs the time of both passes, which matters where rows
-  change often.
+  and a count of the changes to its rows other than appends. The main pass,
+  unary or streamed, asks the copy that answered the seed first, and sends it
+  the seed's version as `rows_since`. A copy keeps up to 4 MiB of the rows
+  that were deleted or replaced (262,144 rows deleted one at a time, or far
+  more in large deletes), and answers which went since that version
+  (`rows_retired`). Those leave the seed; the rest are rows the main pass read
+  too, under the same ids. A relay's version holds its children's, so that it
+  can ask each about its own; it accounts for its rows when the same children
+  answer both passes and each does.
+
+  When `k` rows of the main pass and the seed score at or over the cap, ties
+  included, a row the cap filtered out scores under all `k` and cannot be in
+  the answer, whatever rows the cap was first measured on. A stream also needs
+  them at or over the highest floor its run shared. What a walk that ended at
+  the cap did not reach is a matter of recall, as under any floor. With fewer
+  than `k` such rows the main pass runs a second time under a cap measured on
+  the seed rows that are left (`SearchResponse.seeded_cap_lowered`). The main
+  pass runs without a cap, as `LOCAL_ONLY` with nothing of the seed
+  (`seeded_cap_dropped`), when the second cap does not hold either, or when a
+  shard cannot account for its rows: another copy answered after a failover
+  or a hedge, its replica won a race and then broke, the shard restarted, was compacted, lost more rows than it
+  remembers, or is gone. Every pass runs within the request's one deadline.
+  Appended rows change nothing: the seed's rows still stand.
+
+  The answer is the same on every run only while every shard answers both
+  passes over the same rows: a cap measured without a lost shard's rows can
+  differ, and the request then answers with a WARN status (or fails when
+  partial results are not allowed) rather than claiming the same answer. The
+  cap is a row floor: named, `SEEDED_CAP` needs `floor_prune = true` and
+  refuses `collapse_parents` and an exact fp32 scan.
+
+  | The `Search` request | Runs | `floor_prune_mode_choice` |
+  |---|---|---|
+  | no `floor_prune`, greediness or clamp, or `floor_prune = false` | no pruning | `UNSPECIFIED` |
+  | `floor_prune = true`, or a greediness or clamp with `floor_prune` absent, no mode | `SEEDED_CAP` | `DEFAULT` |
+  | the same with `collapse_parents` | `LOCAL_ONLY` | `LOCAL_FOR_COLLAPSE` |
+  | the same on an exact fp32 scan | `LOCAL_ONLY` | `LOCAL_FOR_EXACT_SCAN` |
+  | a named mode | that mode, with its refusals | `NAMED` |
+  | a `HybridSearch` with `floor_prune = true` (no mode field) | `LOCAL_ONLY` on its dense leg | not reported |
+
+  A seeded cap that is dropped reports `LOCAL_ONLY` with
+  `seeded_cap_dropped` and keeps its choice.
+
+  **The seed's depth decides the recall.** The cap lies above most of what
+  the seed looked at, so the main pass adds few rows where the shards hold
+  similar shares of the answer, and the seed finds what a graph walk of its
+  width finds. `SearchRequest.seed_depth_percent` multiplies the depth, up to
+  `k`, where the seed is as deep as `LOCAL_ONLY` and finds what it finds.
+
+  The two tables below were measured before walks kept spare candidates
+  ("The beam") and before a streamed walk sent only its own best rows, so
+  today's searches find more at a small `k` and stream faster.
+
+  Best rows found, and mean time, on eight shards in one process on four
+  cores, three sets of queries, streamed unless it says unary
+  (`LOCAL_ONLY` finds the same on both routes; full depth finds what it finds):
+
+  | rows per shard, data | `k` | `LOCAL_ONLY`, unary | streamed | full depth | 2x | 1x |
+  |---|---|---|---|---|---|---|
+  | 1,000,000 evenly spread, 32 dims | 1,000 | 99.2%, 10 ms | 32 ms | 15 ms | 97.4%, 12 ms | 91.3%, 9 ms |
+  | | 10,000 | 99.97%, 60 ms | 191 ms | 94 ms | 99.6%, 53 ms | 97.7%, 42 ms |
+  | the same, one shard 8 times slower | 10,000 | 99.97%, 335 ms | 820 ms | 488 ms | 99.6%, 280 ms | 97.7%, 232 ms |
+  | 1,000,000 clustered, 32 dims | 1,000 | 99.94%, 8 ms | 17 ms | 12 ms | 99.8%, 10 ms | 99.6%, 8 ms |
+  | | 10,000 | 100%, 47 ms | 107 ms | 72 ms | 99.92%, 34 ms | 99.5%, 27 ms |
+  | 100,000 evenly spread, 256 dims | 10,000 | 95.6%, 72 ms | 182 ms | 113 ms | 87.4%, 67 ms | 77.9%, 55 ms |
+  | 100,000 clustered, 256 dims | 10,000 | 99.8%, 68 ms | 134 ms | 99 ms | 97.6%, 52 ms | 92.6%, 39 ms |
+
+  So `SEEDED_CAP` saves time for a caller who can do with fewer of the best
+  rows, most on clustered data. For the same rows the unary `LOCAL_ONLY` route
+  is the faster one nearly always. The same depth finds fewer rows the more a
+  shard holds and the larger `k` is: on shards of 25,000 rows 1x found 99.5% at
+  `k = 1,000`. Every value and the cases left out here are in the measurement
+  on `#251`.
+- **A bounded look past the cap (`floor_prune_mode = BOUNDED_SHARED`).** A
+  `SEEDED_CAP` search that then has every shard of its main pass walk on past
+  its deterministic end, for at most `SearchRequest.max_opportunistic_hops`
+  expansions per walk. The bound is required; there is no default.
+  `SearchResponse.hits` is one list by score. The rows without a tag are the
+  `SEEDED_CAP` answer and carry their place in it as `baseline_rank`, from 1.
+  Rows the extra work found are added when they score at or over the last of
+  those, each with `opportunistic = true` and rank 0, so the list can hold
+  more than `k` rows. A caller who wants the best `k` takes the first `k` of
+  the list; one who compares runs drops the tagged rows, because which of them
+  arrive can depend on when the live floor reached a shard.
+
+  Tagged rows travel apart from the others: `SearchShardDone.opportunistic_hits`,
+  and stream batches marked `StreamSearchBatch.opportunistic`. They take no
+  place in the coordinator's top `k`, raise no floor and prove no cap. A row
+  the answer already holds, from the seed or another walk, is not listed
+  again. The tagged rows of a shard that failed, or whose replica took over,
+  leave with the copy that sent them. When a cap is lowered or dropped, only
+  the last run's tagged rows count; after a dropped cap they are the ones past
+  the end of `LOCAL_ONLY` walks. It is refused where `SEEDED_CAP` is, and with
+  `include_rerank_candidate`, whose payload tagged rows do not carry.
+
+  What the extra rows are worth: best rows found counting the tagged ones, and
+  mean time, unary, on eight shards in one process on four cores, one set of
+  queries (60, 40 and 20 by `k`), seed depth 1x:
+
+  | rows per shard, data | `k` | `LOCAL_ONLY` | `SEEDED_CAP` | 512 hops | 4,096 hops |
+  |---|---|---|---|---|---|
+  | 1,000,000 evenly spread, 32 dims | 100 | 87.5%, 3 ms | 80.4%, 3 ms | 99.3%, 13 ms | 100%, 51 ms |
+  | | 1,000 | 99.2%, 8 ms | 91.4%, 7 ms | 97.5%, 15 ms | 99.97%, 49 ms |
+  | | 10,000 | 99.98%, 54 ms | 98.0%, 29 ms | 98.0%, 38 ms | 99.9%, 66 ms |
+  | the same, one shard 8 times slower | 100 | 87.5%, 8 ms | 80.4%, 11 ms | 99.3%, 63 ms | 100%, 286 ms |
+  | 1,000,000 clustered, 32 dims | 100 | 99.7%, 3 ms | 98.5%, 4 ms | 99.98%, 9 ms | 100%, 23 ms |
+  | | 10,000 | 100%, 48 ms | 99.7%, 22 ms | 99.7%, 23 ms | 99.98%, 36 ms |
+  | 100,000 evenly spread, 256 dims | 100 | 43.9%, 5 ms | 35.2%, 5 ms | 78.1%, 32 ms | 96.7%, 96 ms |
+  | | 1,000 | 79.4%, 15 ms | 55.8%, 10 ms | 68.8%, 33 ms | 94.3%, 94 ms |
+  | | 10,000 | 95.7%, 72 ms | 78.0%, 44 ms | 78.0%, 54 ms | 91.3%, 102 ms |
+
+  The gain is at small `k`, where a walk is short and stops before it has seen
+  the best rows. 64 hops found next to nothing in every case. At `k = 10,000`
+  `LOCAL_ONLY` finds as many or more in less time, except on clustered data.
+  The bound is spent by every walk of every shard, so a slow shard pays for
+  all of it.
 - **Opportunistic rows past the deterministic end
   (`VectorSearchOptions::opportunistic_hops`).** A pruning walk normally
   stops where its prune floor leaves nothing to expand. With a bound of
@@ -760,13 +1002,14 @@ deterministic answer can always be recovered from a response.
   exactly the deterministic answer, whatever the live floor did. Neither a full beam nor patience ends this
   phase, since the beam is the deterministic answer and every candidate in it
   is one the deterministic walk would not expand; `h`, a candidate below the
-  candidate floor, or a stop does. Every deterministic row is sent before
-  the phase starts, and a stop past the last walk's deterministic end leaves
-  the stream completed. The bound needs enabled floor pruning, `0` is
-  refused, and `search_with_stats`, which has no place for the extra rows,
-  refuses it. A segmented index refuses it too: one segment's phase would
-  run before the later segments' deterministic walks, so a stop during it
-  could cost their deterministic rows. No request field sets the bound yet.
+  candidate floor, or a stop does. A stream runs every deterministic walk
+  first, of every query and every segment, each suspending its phase where
+  it ends (the candidates it kept and the rows it reached); the phases
+  resume once every deterministic row is out, so a stop during them leaves
+  the stream completed and costs no deterministic row. The bound needs
+  enabled floor pruning, `0` is refused, `search_with_stats`, which has no
+  place for the extra rows, refuses it, and so does `embedded-turbovec`,
+  whose full scan has no walk to go on past its end.
   On one 25,000-row shard of eight under the fleet's cap, a bound of 8 adds
   8 expansions per walk: at most 0.1 ms, for 0.4 opportunistic rows per
   query at `k = 10` (where the cap leaves the shard nothing to walk, so the
@@ -785,6 +1028,20 @@ comparison (`#101`) were taken while walks pruned against the broadcast
 floor, so they no longer describe this pruning, and the straggler speedups
 were produced by an injected delay. Issue #252 re-measures on clean shards
 without injected delays.
+
+### Replicas build separate graphs (#609)
+
+Each copy of a shard builds its HNSW graph by itself: `BuildMode::Parallel`
+is the default, every node seals its segments, and every copy numbers its
+rows independently. Copies share one graph only at a snapshot base
+installed from the repository; segments sealed later are built per copy.
+A replica that answers for a shard, after a hedge or a failover, therefore
+walks a different graph from the primary's and can return slightly
+different rows near the `k`-th score. That is accepted on two conditions.
+The shard's rows come from one copy: the copy whose first message was
+taken gets the shard's bar, the other copy is cancelled, and nothing it
+sent reaches the collector, the shared floor or the cutoff. And the
+replica's answer meets the same recall bar as the primary's.
 
 ## Rows and their identity
 
