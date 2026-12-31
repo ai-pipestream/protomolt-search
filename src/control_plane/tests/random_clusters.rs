@@ -436,6 +436,16 @@ fn no_listed_removal_takes_the_last_copy_of_a_row() {
     panic!("{all:?}");
 }
 
+/// Seed 309: a node is emptied and another takes its shard over; that one and the
+/// third copy are lost, and the former primary has every write. It stays a
+/// candidate (`ready` is "has its data, may be chosen or forced", not "is
+/// searched"), takes the shard over, and serves. A former primary that said
+/// ready=false until its image would leave the shard with no primary.
+#[test]
+fn a_former_primary_with_every_write_takes_the_shard_over_again() {
+    play(309);
+}
+
 /// What the cluster with this seed goes through.
 fn play(seed: u64) -> Tally {
     let mut dice = Dice(seed);
@@ -449,6 +459,7 @@ fn play(seed: u64) -> Tally {
     }
     cluster.settle(&mut dice);
     cluster.assert_refused_copies_lack_writes();
+    cluster.assert_no_copy_waits_for_a_person();
     cluster.assert_served();
     cluster.assert_all_open();
     cluster.assert_writes_go_on();

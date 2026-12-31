@@ -54,7 +54,9 @@ pub(super) fn unless_held_back<'a>(
     // A copy of another shard of the same name is never placed in the log of the
     // primary, so `further` leaves it out. One without a name may be a real copy
     // (made by a node of a version before the names) and holds the takeover back.
-    let copies = copies.filter(|it| can_hold_back(it, shard));
+    let copies = copies
+        .filter(|it| can_hold_back(it, shard))
+        .filter(|it| !super::old_copies::holds_given_up_records(state, it));
     let held: Vec<&'a StoredReplica> = copies.filter(further).collect();
     if held.is_empty() {
         return Ok(chosen);

@@ -587,9 +587,15 @@ plane has given it a lease that names the shard ("When a node takes writes" belo
 A copy that has led can have rows that no other copy has, and lack some that the
 next primary took under the same ids. So when it is a replica again, the log of the
 primary does not make it whole. A copy action for it installs another image first,
-whatever the counts say. Until then it gets no further rows, and the log of its
-node says why. The plane still lists it as ready and does not plan that action for
-its own sake (see the end of "Shard split" for how to install an image by hand).
+whatever the counts say. Until then it gets no further rows, its node reports it as
+not ready, and it states the tip of its own log, as a primary does. When the new
+primary read all of that log before it took over (its log names that one up to the
+tip), the plane plans the image and the copy is ready again with no step by an
+operator. A copy past that tip has records the new primary lacks: no image is
+planned for it, the plan names it with the `give-up-copy` way out, and it takes over
+only by the rules for any copy, which compare logs and never clocks of two logs.
+Nodes of releases before this one state no position for such a copy, so with those
+the plane waits for an operator: upgrade the nodes first.
 
 ### Roles and turns
 

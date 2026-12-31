@@ -9,6 +9,28 @@ use crate::control_plane::state::{StoredLogPosition, StoredReplica, StoredState}
 use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
 
+/// Whether a forced promotion gave up records of `copy`: the copy was the primary
+/// it replaced, still stands in that log, and has had no image since. Its tip can
+/// show all that a primary has and more, but the more is what the operator gave up,
+/// so it neither takes over nor holds a takeover back until an image replaces it.
+/// An operator can still force it.
+pub(in crate::control_plane) fn holds_given_up_records(
+    state: &StoredState,
+    copy: &StoredReplica,
+) -> bool {
+    let Some(position) = copy.log_position.as_ref() else {
+        return false;
+    };
+    let gave_up = |given: &StoredLogPosition| position.names_the_log_of(given);
+    copy.is_of_an_earlier_primary
+        && state.forced_promotions.iter().any(|forced| {
+            forced.shard_id == copy.shard_id
+                && forced.replaced_node_id == copy.node_id
+                && forced.records_given_up != Some(0)
+                && forced.replaced_position.as_ref().is_some_and(gave_up)
+        })
+}
+
 /// The primary's last report, when it says something of now: a position stated
 /// before a node was lost or signed on again does not.
 fn confirmed_position(copy: &StoredReplica) -> Option<&StoredLogPosition> {

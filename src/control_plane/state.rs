@@ -138,6 +138,10 @@ pub(super) struct StoredReplica {
     pub(super) rows: u64,
     pub(super) bytes: u64,
     pub(super) role: StoredRole,
+    /// The copy has its data and may be chosen to take over or be forced: not
+    /// that searches go to it. A copy of an earlier primary stays ready, since it
+    /// can hold the only copy of a row, while routes and the count of copies leave
+    /// it out until it has the new primary's image (`is_of_an_earlier_primary`).
     pub(super) ready: bool,
     pub(super) scoring_fingerprint: String,
     pub(super) analysis_fingerprint: String,

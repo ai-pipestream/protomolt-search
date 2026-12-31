@@ -8338,6 +8338,10 @@ message ShardReplicaState {
   uint64 rows = 8;
   uint64 bytes = 9;
   ShardReplicaRole role = 10;
+  // The copy has its data and may be chosen to take over or be forced; it does
+  // not say that searches go to it (the published routes say that). A copy made
+  // before another one took over stays ready while it lacks the new primary's
+  // rows, because it can hold the only copy of a row.
   bool ready = 11;
   string scoring_fingerprint = 12;
   string analysis_fingerprint = 13;

@@ -252,6 +252,7 @@ impl DurableControlPlane {
             .filter(|copy| copy.role == StoredRole::Replica && copy.is_sure())
             .filter(|copy| Self::active_node(state, &copy.node_id))
             .filter(|copy| Self::is_a_copy(state, copy))
+            .filter(|copy| !super::old_copies::holds_given_up_records(state, copy))
             .filter(move |copy| !Self::moves_to(state, shard_id, &copy.node_id))
     }
 

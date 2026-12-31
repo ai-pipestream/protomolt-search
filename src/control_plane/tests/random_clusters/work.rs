@@ -24,8 +24,12 @@ impl Cluster {
                 one.shard_id == held.shard_id && one.node_id == lease.node_id
             };
             let role = plan.replicas.iter().find(is_it).map(|one| one.role);
+            let role = role.unwrap_or(held.role);
+            let writes = node.writes.get(&held.shard_id);
+            let may_be_ready = writes.is_none_or(moves::Writes::may_be_ready);
             replicas.push(ShardReplicaState {
-                role: role.unwrap_or(held.role),
+                role,
+                ready: held.ready && may_be_ready,
                 ..held.clone()
             });
         }

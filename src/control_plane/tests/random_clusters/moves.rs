@@ -19,6 +19,17 @@ pub(super) struct Writes {
     /// Its node knows that another one has the primary, and takes nothing from
     /// clients.
     pub(super) follows: bool,
+    /// Its node turned an image down for rows that the source lacks
+    /// (`PlacedShard::keeps_its_rows`), until one goes in.
+    pub(super) kept: bool,
+}
+
+impl Writes {
+    /// Whether the node reports the copy as ready, as `replica_state` does: not
+    /// one that its node keeps from an image.
+    pub(super) fn may_be_ready(&self) -> bool {
+        !self.kept
+    }
 }
 
 impl Writes {
@@ -139,6 +150,10 @@ impl Cluster {
         node.writes.entry(shard_id.clone()).or_default().log = self.named;
         let held = node.disk.get_mut(&shard_id).unwrap();
         if let Some(position) = held.log_position.as_mut().filter(|_| leads) {
+            let compacted = crate::pb::LogEnd {
+                log_id: position.log_id.clone(),
+                end_clock: position.clock,
+            };
             // One that has taken nothing since the last one keeps where that is
             // from, as `WalWriter::origin_at` does.
             let unchanged = position.made_from.clone();
@@ -150,6 +165,10 @@ impl Cluster {
                 clock: Some(0),
                 earlier: Vec::new(),
             }));
+            // It names the logs it took in and the one it compacted, as
+            // `shadow::tail` does, so a copy from before an earlier compaction
+            // stays comparable after the next one.
+            position.took_in.push(compacted);
             (position.log_id, position.clock) = (format!("log-{shard_id}-{}", self.named), 0);
         }
         let told = format!("{} compacts {shard_id},", node.lease.node_id);
@@ -322,6 +341,8 @@ impl Cluster {
                 !here.leads && here.from.as_ref().is_some_and(|it| it.0 == *from);
             if !follows_the_source && here.all.iter().any(|row| !source.all.contains(row)) {
                 self.tally.kept_by_the_node += 1;
+                let node = &mut self.nodes[at];
+                node.writes.entry(shard_id.clone()).or_default().kept = true;
                 return None;
             }
             self.assert_no_image_replaces_the_only_copy(at, shard_id, &source);
@@ -340,7 +361,7 @@ impl Cluster {
         }
         self.had.note(&node.lease.node_id, shard_id, &writes.all);
         writes.from = Some((from.clone(), source.log, source.all.len()));
-        (writes.leads, writes.follows) = (false, true);
+        (writes.leads, writes.follows, writes.kept) = (false, true, false);
         (writes.all.len() == source.all.len()).then_some(copied)
     }
 

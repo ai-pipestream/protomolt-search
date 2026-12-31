@@ -26,6 +26,15 @@ impl NodeAgent {
         let Ok(live) = node_health(&source.addr, self.keepalive()).await else {
             return Ok(None);
         };
+        // A source that began anew has none of the copy's rows; the image check says the
+        // same, and this says it before the transfer, and before the logs are compared.
+        if self
+            .placed(&source.shard_id)
+            .is_some_and(|placed| placed.installed)
+        {
+            let first_log = &live.wal_first_log_id;
+            super::began_anew::check_same_shard(&source.shard_id, node, first_log)?;
+        }
         let of_source = LogPosition {
             wal_generation: live.wal_generation,
             clock: live.wal_high_watermark,
@@ -140,9 +149,10 @@ pub(super) fn why_it_keeps_its_rows(
     }
     let how = match follows {
         true => format!(
-            "follows node {node_id:?}, whose log no longer names the log this copy stands in \
-             (it keeps its latest {} identities before restarts and {} other logs, and one \
-             restored from an older image never had it),",
+            "follows node {node_id:?}, whose log no longer names the log this copy stands in: \
+             most likely node {node_id:?} was restored from a backup or an older image, which \
+             can lack what this copy has, or its log dropped the name (it keeps its latest {} \
+             identities before restarts and {} other logs),",
             crate::wal::EARLIER_LOGS,
             crate::wal::REMEMBERED
         ),

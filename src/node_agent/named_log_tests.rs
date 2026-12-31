@@ -187,9 +187,10 @@ async fn a_follower_in_a_log_no_longer_named_keeps_its_rows_until_given_up() {
     c.register().await.unwrap();
     rounds(&it.a, &c).await;
     let whole = has(&c, "on a after the give-up").await;
+    let moved = away.join("placed.toml").is_file();
     c.stop();
     it.a.stop();
     it.ended();
-    assert!(away.join("placed.toml").is_file(), "the files moved away");
+    assert!(moved, "the files moved away");
     assert!(whole, "the given-up copy did not take an image");
 }

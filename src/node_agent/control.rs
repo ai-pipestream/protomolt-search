@@ -232,15 +232,17 @@ fn first_log_id_of(shard: &ServedShard, health: &HealthResponse) -> Option<Strin
 /// How far the copy's log reaches. A primary states its own log tip; a
 /// placed replica the primary position its catch-up has applied through. A
 /// configured copy the plane made a replica follows no primary yet, so it
-/// states none, and neither does a copy that has led since its image: it can
-/// lack rows that came after its cursor, so that cursor says nothing of what
-/// it has, until another image replaces its rows (`PlacedShard::leads`).
+/// states none. A copy that has led since its image (`PlacedShard::leads`)
+/// states its own log tip as a primary does: its cursor says nothing of what
+/// it has, but its log has every record it took, and names the logs it read
+/// before, so the plane can see whether the new primary has all of them.
 pub(super) fn log_position_of(
     role: i32,
     health: &HealthResponse,
     placed: Option<&PlacedShard>,
 ) -> Option<LogPosition> {
-    if role == ShardReplicaRole::Primary as i32 {
+    let led = placed.is_some_and(|placed| placed.leads);
+    if role == ShardReplicaRole::Primary as i32 || led {
         return health.wal_clocked.then(|| LogPosition {
             wal_generation: health.wal_generation,
             clock: health.wal_high_watermark,
