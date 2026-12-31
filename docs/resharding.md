@@ -132,6 +132,8 @@ once a `Flush` call has sealed the document without one.
 After an orderly stop the clients do not send again what the stop could not
 seal. The stop therefore syncs the whole log and writes `kept-rows.toml`
 beside it, with the clock of the last record and the checksum of its frame.
+The room for that note is taken when the log is opened (`kept-rows.toml.room`,
+4 KiB), so a full disk does not keep a stop from writing it.
 The next open cuts the log behind that record and not at the marker, and the
 node applies the records in between once more before the log takes a new one.
 They stay behind the durable point until a flush seals them: a reader of the
@@ -148,10 +150,36 @@ log of a shard reopened with logging switched back on after rows were
 written without it, an older generation found after the current one was
 retired as `.broken`, or the old generation after a snapshot install
 that crashed before it rotated the log. Move the stale log aside to
-start a new one over the rows the shard holds. If an append fails at runtime, the
-shard degrades loudly to unlogged: the generation is renamed `.broken`
-and serving continues (an unlogged shard serves fine; it just can only
-be rebuilt, never resharded).
+start a new one over the rows the shard holds. (Versions before this one
+retired a log as `.broken` when an append failed.)
+
+**A log that can't be written.** Under the shard's lock, a write goes to the
+log first, all its records at once, and then to the shard. If a record can't
+be written (the disk is full, no file can be opened, a write fails), the
+records of that write are taken back, the shard applies nothing, and the
+client gets `UNAVAILABLE`: nothing of the write is stored, and it can be sent
+again. The same holds the other way round: a write that the shard can't apply
+leaves no record. Nobody reads the log between the two steps, because readers
+of the live log take the shard's lock for its position and go no further. A crash
+between them leaves records behind the last flush marker, which the next open
+cuts, like every write that no flush has confirmed.
+
+The log stays, and the searches go on. `HealthResponse.log_trouble` and the
+gauge `turbovec_shard_cannot_log_seconds` say since when and why the shard
+takes no write. Once a second the node tries whether the disk takes a file
+again; a write that goes through ends the trouble as well.
+
+After a sync that failed the kernel may have dropped what it could not write,
+and it can call the next sync of the same file a success. So neither a flush
+nor a write is confirmed until each file whose sync failed is written anew:
+copied, compared with the number and the length of the records its writer
+wrote and with their checksums, synced, and moved to the place of the old one,
+with the folder synced too. If records can't be read back they are lost;
+`log_trouble` says that, and the shard takes no write until it is started
+again. It then goes on from its last flush.
+
+An orderly stop on a full disk keeps the rows for the next start: the note
+goes into a file whose room the log took when it was opened.
 
 ### Split and merge (replay)
 
@@ -512,8 +540,8 @@ Built and tested:
   server-streamed exact prefix reads.
 - Crash reconciliation (cut by clock at the last flush marker for the
   catalog's sealed rows on open), log-before-images fsync ordering at
-  seal and Flush, apply-then-log under the
-  shard lock, degrade-to-unlogged on append failure, and the
+  seal and Flush, log-then-apply under the
+  shard lock, refusal of writes while the log can't be written, and the
   full-history guard (`preexisting_*` manifest fields, refused by the
   reshard tool).
 - Offline `reshard` tool: cheap split by bucket range, fallback

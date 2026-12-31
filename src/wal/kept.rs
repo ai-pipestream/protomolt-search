@@ -54,13 +54,35 @@ fn read_note(gen_dir: &Path) -> io::Result<Option<Note>> {
     }
 }
 
+/// What a note takes on the disk at most.
+const NOTE_ROOM: usize = 4 << 10;
+
+fn next_note_path(gen_dir: &Path) -> PathBuf {
+    note_path(gen_dir).with_extension("toml.room")
+}
+
+/// Take the room of a note now: a shard on a full disk can be stopped as well, and its rows
+/// are gone without the note. Without room now, the stop has to find some.
+pub(super) fn reserve_note(gen_dir: &Path) {
+    let next = next_note_path(gen_dir);
+    if std::fs::write(&next, [b'\n'; NOTE_ROOM]).is_err() {
+        let _ = std::fs::remove_file(&next);
+    }
+}
+
 /// Durable when this returns, and never half of a note.
 fn write_note(gen_dir: &Path, note: &Note) -> io::Result<()> {
     let path = note_path(gen_dir);
-    let next = path.with_extension("toml.tmp");
+    let next = next_note_path(gen_dir);
     let text = toml::to_string(note).map_err(io::Error::other)?;
-    let mut file = std::fs::File::create(&next)?;
+    // Over the bytes that are there, which need no new room.
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&next)?;
     file.write_all(text.as_bytes())?;
+    file.set_len(text.len() as u64)?;
     file.sync_all()?;
     std::fs::rename(&next, &path)?;
     crate::postings::fsync_parent(&path)
@@ -247,7 +269,8 @@ impl WalWriter {
             clock: self.high_watermark(),
             crc32: self.last_crc,
         };
-        write_note(&self.dir, &note)
+        let noted = write_note(&self.dir, &note);
+        noted.inspect_err(|error| self.trouble.began(&self.dir, "leave a note in", error))
     }
 
     /// The rows of the last stop that the shard has not applied again yet.

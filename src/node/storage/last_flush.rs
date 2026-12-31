@@ -3,8 +3,14 @@
 
 use tokio::sync::OwnedRwLockWriteGuard;
 
+use super::log_healing::look_after;
 use super::seal::{keep_state_of_unsealed_vectors, TailSeal};
 use crate::node::*;
+
+/// How often a stop tries again to keep the rows in a log that can't be written: what closes
+/// with the process gives files back, and an operator can make room.
+const TRIES_TO_KEEP: u32 = 3;
+const BETWEEN_TRIES: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How a shard is left by the last flush of its process.
 ///
@@ -56,7 +62,31 @@ impl NodeServiceImpl {
     }
 
     fn flush_last(&self, writes: Option<OwnedRwLockWriteGuard<()>>) -> LastFlush {
+        // The last chance of a log that takes no record at the moment.
+        look_after(&self.state);
         let flushed = self.flush_index_with(self.mode_of_the_last_flush());
+        let mut last = self.keep_the_rest(flushed);
+        for _ in 0..TRIES_TO_KEEP {
+            if last.kept.is_ok() || !self.cannot_log() {
+                break;
+            }
+            std::thread::sleep(BETWEEN_TRIES);
+            look_after(&self.state);
+            last = self.keep_the_rest(last.flushed);
+        }
+        last._writes = writes;
+        last
+    }
+
+    fn cannot_log(&self) -> bool {
+        let guard = read_shard(&self.state);
+        guard
+            .wal
+            .as_ref()
+            .is_some_and(|it| it.cannot_log().is_some())
+    }
+
+    fn keep_the_rest(&self, flushed: Result<FlushResponse, Status>) -> LastFlush {
         let mut guard = write_shard(&self.state);
         // A shard that lives in memory alone has no next start.
         let unsealed = match self.config.index_path {
@@ -71,7 +101,7 @@ impl NodeServiceImpl {
             flushed,
             unsealed,
             kept,
-            _writes: writes,
+            _writes: None,
         }
     }
 

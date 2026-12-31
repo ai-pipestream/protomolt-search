@@ -376,6 +376,9 @@ Series: `turbovec_requests_total{rpc}`, `turbovec_requests_in_flight{rpc}`,
 `turbovec_request_duration_seconds` as bucket, sum, and count with `{rpc}` and,
 on streaming routes, `{phase}`, `turbovec_request_errors_total{rpc,code}`, the
 scan counters, the ingest counters, and per-shard gauges labeled by slot offset.
+Alert on `turbovec_shard_cannot_log_seconds` above 0: the shard refuses every
+write until its log can be written again, most often for want of disk space or
+of free files.
 
 Requests count at arrival, so a shard erroring under load shows as traffic
 and not as silence. One arrival is one count however many layers it passes

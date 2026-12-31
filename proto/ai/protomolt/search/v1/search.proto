@@ -1579,6 +1579,28 @@ message HealthResponse {
   // one began anew and has none of those rows. Empty when the shard had rows
   // before its first log, as one that was built from files has.
   string wal_first_log_id = 35;
+  // Set while the shard's log takes no record. The shard refuses every write
+  // then, and goes on with its searches. Of a relay: that of the first child
+  // with one.
+  LogTrouble log_trouble = 40;
+}
+
+// What keeps a shard from logging, and so from taking writes.
+message LogTrouble {
+  LogState state = 1;
+  uint64 since_unix_ms = 2;
+  // The step that failed, with the error of the operating system.
+  string cause = 3;
+}
+
+enum LogState {
+  LOG_STATE_UNSPECIFIED = 0;
+  // The disk is full, no file can be opened, or a write or a sync failed. The
+  // shard tries by itself, and takes writes again once the cause is gone.
+  LOG_STATE_CANNOT_WRITE = 1;
+  // Records did not reach the disk and can't be read back. The shard has to
+  // be started again, and goes on from its last flush then.
+  LOG_STATE_LOST = 2;
 }
 
 // Where a compaction took a log over. It gives the rows that it keeps new

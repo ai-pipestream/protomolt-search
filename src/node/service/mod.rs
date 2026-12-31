@@ -182,6 +182,7 @@ impl NodeServiceImpl {
             })),
             config: config.clone(),
             seal_lock: Arc::default(),
+            retry: Default::default(),
         });
         config.write_memory.cover(&sealer);
         Ok(Self {
@@ -343,6 +344,11 @@ impl NodeServiceImpl {
                 vectors: guard.index.as_ref().map_or(0, |i| i.len() as u64),
                 documents: guard.bm25.as_ref().map_or(0, |b| b.doc_count()),
                 stats_epoch: guard.stats_epoch,
+                cannot_log_seconds: guard
+                    .wal
+                    .as_ref()
+                    .and_then(WalWriter::cannot_log)
+                    .map_or(0, |trouble| trouble.seconds()),
             }
         })
     }

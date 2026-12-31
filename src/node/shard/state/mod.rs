@@ -130,6 +130,17 @@ impl ShardState {
         Ok(())
     }
 
+    /// Take back the empty vector stores that a refused write has made, where the shard
+    /// `had` none (index, exact vectors): a vector of another dimension can still be its first.
+    pub(in crate::node) fn drop_stores_beyond(&mut self, had: (bool, bool)) {
+        if !had.0 {
+            self.index = None;
+        }
+        if !had.1 {
+            self.exact_vectors = None;
+        }
+    }
+
     /// Never wrap a mutation version into one a coordinator may still hold.
     /// For a change that may remove rows or number them anew.
     pub(crate) fn advance_stats_epoch(&mut self) {

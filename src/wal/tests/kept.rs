@@ -179,7 +179,8 @@ fn a_stop_keeps_rows_that_are_not_back_yet() {
     let (dir, generation) = stopped("kept-again");
     let before = bytes_of(&generation);
     let mut writer = open(&dir, 2).unwrap();
-    let blocked = note_path(&generation).with_extension("toml.tmp");
+    let blocked = note_path(&generation).with_extension("toml.room");
+    std::fs::remove_file(&blocked).unwrap();
     std::fs::create_dir(&blocked).unwrap();
     assert!(writer.leave_rows_for_the_next_start());
     writer.keep_for_the_next_start().unwrap();

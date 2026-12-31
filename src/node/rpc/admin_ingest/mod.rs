@@ -109,6 +109,7 @@ impl NodeServiceImpl {
             live_docs: physical_docs - deleted_docs,
             deleted_docs,
             live_revision: guard.live_docs.revision(),
+            log_trouble: wal.and_then(WalWriter::cannot_log).map(Into::into),
             wal_generation: wal.map_or(0, |wal| wal.generation()),
             wal_high_watermark: wal.map_or(0, |wal| wal.high_watermark()),
             wal_clocked: wal.is_some(),
@@ -235,30 +236,39 @@ impl NodeServiceImpl {
             let mut inbound = request.into_inner();
             let mut added = 0u64;
             let mut first_id = 0u64;
-            while let Some(mut batch) = inbound.message().await? {
-                if !batch.vectors.is_empty() {
-                    read_shard(&self.state).check_write_model(&batch.embedding_model)?;
+            let stored: Result<(), Status> = async {
+                while let Some(mut batch) = inbound.message().await? {
+                    if !batch.vectors.is_empty() {
+                        read_shard(&self.state).check_write_model(&batch.embedding_model)?;
+                    }
+                    batch.embedding_model.clear();
+                    let service = self.clone();
+                    let key = keys.next_row("vector")?;
+                    let _in_flight = self.vector_room(&batch).await?;
+                    let mutation = self.mutation_gate.clone().read_owned().await;
+                    let (batch_added, batch_first_id) = tokio::task::spawn_blocking(move || {
+                        let _mutation = mutation;
+                        let applied = service.apply_batch(batch, key)?;
+                        let memory = &service.config.write_memory;
+                        memory.vectors_landed(&service.sealer);
+                        Ok::<_, Status>(applied)
+                    })
+                    .await
+                    .map_err(|e| Status::internal(format!("add task failed: {e}")))??;
+                    if added == 0 && batch_added > 0 {
+                        first_id = batch_first_id;
+                    }
+                    added += batch_added;
+                    self.seal_if_due().await?;
                 }
-                batch.embedding_model.clear();
-                let service = self.clone();
-                let key = keys.next_row("vector")?;
-                let _in_flight = self.vector_room(&batch).await?;
-                let mutation = self.mutation_gate.clone().read_owned().await;
-                let (batch_added, batch_first_id) = tokio::task::spawn_blocking(move || {
-                    let _mutation = mutation;
-                    let applied = service.apply_batch(batch, key)?;
-                    let memory = &service.config.write_memory;
-                    memory.vectors_landed(&service.sealer);
-                    Ok::<_, Status>(applied)
-                })
-                .await
-                .map_err(|e| Status::internal(format!("add task failed: {e}")))??;
-                if added == 0 && batch_added > 0 {
-                    first_id = batch_first_id;
-                }
-                added += batch_added;
-                self.seal_if_due().await?;
+                Ok(())
             }
+            .await;
+            let follows_a_log = matches!(self.stream_brings, Brings::Replay(_));
+            stored.map_err(|error| match follows_a_log {
+                true => error,
+                false => stored_a_part(error, added, first_id),
+            })?;
             keys.finish("vector")?;
             let (total, wal_generation) = {
                 let guard = read_shard(&self.state);

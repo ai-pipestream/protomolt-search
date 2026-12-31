@@ -149,6 +149,7 @@ pub(crate) struct TailSealer {
     pub(in crate::node) config: NodeConfig,
     /// Serializes tail seals on this shard while a frozen part is in flight.
     pub(crate) seal_lock: Arc<std::sync::Mutex<()>>,
+    pub(in crate::node) retry: super::seal_retry::Retry,
 }
 
 impl NodeServiceImpl {
@@ -164,6 +165,7 @@ impl NodeServiceImpl {
             state: Arc::clone(&state),
             config: self.config.clone(),
             seal_lock: Arc::default(),
+            retry: Default::default(),
         };
         let sealed = sealer.seal_tail_with(TailSeal::Deferred);
         drop(sealer);
@@ -430,15 +432,16 @@ impl TailSealer {
                 };
                 let fresh = heap_store(&self.config).map_err(Status::failed_precondition)?;
                 shard.tail_mut().set_binding(mapped_binding.clone());
-                let store = shard
-                    .freeze_tail(fresh, rows as u32)
-                    .map_err(Status::internal)?;
-                seal_fence::log_flush_marker(wal, (base + rows) as u64);
-                (base, rows, store)
+                let staged = seal_fence::stage_flush_marker(wal, (base + rows) as u64)?;
+                let frozen = shard.freeze_tail(fresh, rows as u32);
+                settle(wal, staged, frozen.is_ok());
+                (base, rows, frozen.map_err(Status::internal)?)
             }
         };
-        let log = seal_fence::begin_log_sync(wal)?;
+        // Both parts of the rows are frozen before the log can refuse: later vectors would
+        // join the ones of a tail that has lost its documents.
         let image = freeze_vector_image(provider, rows)?;
+        let log = seal_fence::begin_log_sync(wal)?;
         let backend_kind = image
             .as_ref()
             .map(|i| i.descriptor().backend_kind)
@@ -495,15 +498,28 @@ impl NodeServiceImpl {
     }
 
     /// Seal the tail when it reached the configured size, so a long
-    /// ingest stays bounded without a flush. Blocking; the ingest loops
-    /// call it through [`Self::seal_if_due`].
+    /// ingest stays bounded without a flush; whether it did. Blocking; the
+    /// ingest loops call it through [`Self::seal_if_due`].
+    ///
+    /// The rows are in the log and in the shard, so a seal that fails says nothing of the
+    /// write that was the last before it. It is tried again a little later, and past the
+    /// node's write memory a write waits for it, or is refused before anything is stored.
     ///
     /// A document that arrives once the tail was found full may have no
     /// vector yet. Such a tail waits for the call that completes it.
-    pub(in crate::node) fn seal_if_due_blocking(&self) -> Result<bool, Status> {
-        if !self.tail_full() {
-            return Ok(false);
+    pub(in crate::node) fn seal_if_due_blocking(&self) -> bool {
+        if !self.tail_full() || !self.sealer.retry.is_due() {
+            return false;
         }
+        let sealed = self.seal_full_tail();
+        self.sealer.retry.note(sealed.is_ok());
+        sealed.unwrap_or_else(|status| {
+            eprintln!("cannot write out {} yet: {status}", self.sealer.name());
+            false
+        })
+    }
+
+    fn seal_full_tail(&self) -> Result<bool, Status> {
         #[cfg(test)]
         if let Some(index_path) = self.config.index_path.as_ref() {
             segment_staging_hook::run_in_call(Point::SealDue, self, index_path)?;
@@ -514,12 +530,12 @@ impl NodeServiceImpl {
     /// The async face of the due-check for the ingest loops: the seal
     /// itself runs on a blocking thread, with the shard lock free.
     pub(in crate::node) async fn seal_if_due(&self) -> Result<bool, Status> {
-        if !self.tail_full() {
+        if !self.tail_full() || !self.sealer.retry.is_due() {
             return Ok(false);
         }
         let service = self.clone();
         tokio::task::spawn_blocking(move || service.seal_if_due_blocking())
             .await
-            .map_err(|e| Status::internal(format!("seal task failed: {e}")))?
+            .map_err(|e| Status::internal(format!("seal task failed: {e}")))
     }
 }

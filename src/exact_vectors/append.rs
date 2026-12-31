@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// The end of a store, to go back to it when a batch could be stored here and not in the
+/// provider.
+pub struct End {
+    rows: usize,
+    digest: Option<turbo_sha256::Sha256>,
+}
+
 impl ExactVectorStore {
     /// Refuse a batch that is misshapen, non-finite, of another dimension,
     /// or that would overflow the store's byte size.
@@ -109,5 +116,34 @@ impl ExactVectorStore {
             }
         }
         Ok(())
+    }
+
+    /// Where the store ends now.
+    pub fn end(&self) -> End {
+        let digest = match &self.storage {
+            Storage::Spilled { digest, .. } => Some(digest.clone()),
+            Storage::Appended { delta, .. } => delta.end().digest,
+            _ => None,
+        };
+        End {
+            rows: self.len(),
+            digest,
+        }
+    }
+
+    /// Forget the rows behind `end`, which this store gave before they came.
+    pub fn go_back(&mut self, end: End) {
+        match &mut self.storage {
+            Storage::Building { dim, values } => values.truncate(end.rows * dim.unwrap_or(0)),
+            Storage::Spilled { rows, digest, .. } => {
+                *rows = end.rows;
+                *digest = end.digest.unwrap_or_default();
+            }
+            Storage::Appended { base, delta } => {
+                let rows = end.rows - base.len();
+                delta.go_back(End { rows, ..end });
+            }
+            Storage::Mapped { .. } | Storage::Segmented(_) => {}
+        }
     }
 }

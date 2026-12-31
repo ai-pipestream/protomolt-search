@@ -89,8 +89,13 @@ impl NodeServiceImpl {
             let session = self
                 .open_analysis_stream_or_refuse(addr, &first.req)
                 .await?;
+            let follows_a_log = matches!(self.stream_brings, Brings::Replay(_));
             self.ingest_streamed(session, first, source, addr, &mut added, &mut first_id)
-                .await?;
+                .await
+                .map_err(|error| match follows_a_log {
+                    true => error,
+                    false => stored_a_part(error, added, first_id),
+                })?;
         }
         let guard = read_shard(&self.state);
         let total = guard.bm25.as_ref().map_or(0, |b| b.doc_count());

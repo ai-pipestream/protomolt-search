@@ -1,16 +1,15 @@
 //! The generation writer: creation, resume, and manifest maintenance.
 
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use prost::Message;
-
+use super::bucket::BucketWriter;
 use super::fence::FenceLedger;
-use super::frames::{scan_records, write_frame, RecordScan};
-use super::kept::{remove_note, KeptRows};
+use super::frames::scan_records;
+use super::kept::{remove_note, reserve_note, KeptRows};
 use super::layout::{
     bucket_path, gen_dir, latest_gen, markers_path, parse_bucket_name, FORMAT_VERSION,
 };
@@ -20,7 +19,9 @@ use super::manifest::{
 };
 use super::recover::cut_to_durable_point;
 use super::sources;
-use crate::pb::wal::{wal_record, WalRecord};
+use super::stage::Touched;
+use super::trouble::Trouble;
+use crate::vector::VectorBackendConfig;
 
 /// How long a first-open waits for a concurrent creator's manifest to
 /// appear before giving up. The winning create is a directory create
@@ -119,69 +120,6 @@ fn resume_at_durable_point(
     Ok(writer)
 }
 
-/// One open bucket file: buffered appends plus its own seq counter.
-pub(super) struct BucketWriter {
-    pub(super) file: BufWriter<File>,
-    next_seq: u64,
-}
-
-impl BucketWriter {
-    pub(super) fn create(path: &Path) -> io::Result<Self> {
-        Ok(Self {
-            file: BufWriter::new(File::create(path)?),
-            next_seq: 1,
-        })
-    }
-
-    pub(super) fn open_append(path: &Path, scan: &RecordScan) -> io::Result<Self> {
-        let file = OpenOptions::new().read(true).write(true).open(path)?;
-        file.set_len(scan.valid_len)?;
-        let mut file = file;
-        file.seek(SeekFrom::Start(scan.valid_len))?;
-        Ok(Self {
-            file: BufWriter::new(file),
-            next_seq: scan.last_seq + 1,
-        })
-    }
-
-    /// Returns the checksum in the record's frame.
-    pub(super) fn append(&mut self, clock: u64, op: &wal_record::Op) -> io::Result<u32> {
-        let record = WalRecord {
-            seq: self.next_seq,
-            clock,
-            op: Some(op.clone()),
-        };
-        let crc = write_frame(&mut self.file, &record.encode_to_vec())?;
-        self.next_seq += 1;
-        Ok(crc)
-    }
-
-    pub(super) fn sync(&mut self) -> io::Result<()> {
-        self.file.flush()?;
-        self.file.get_ref().sync_all()
-    }
-
-    /// Hand the buffered frames to the kernel and return a handle whose
-    /// fsync makes them durable.
-    pub(super) fn handle(&mut self) -> io::Result<File> {
-        self.file.flush()?;
-        self.file.get_ref().try_clone()
-    }
-
-    /// Hand the buffered frames to the kernel and return the file's length.
-    pub(super) fn written_len(&mut self) -> io::Result<u64> {
-        self.file.flush()?;
-        Ok(self.file.get_ref().metadata()?.len())
-    }
-
-    /// Cut the file back to `len` bytes, without the frames still buffered.
-    pub(super) fn cut_back(self, len: u64) -> io::Result<()> {
-        // Dropping the `BufWriter` instead would write them out.
-        let (file, _unwritten) = self.file.into_parts();
-        file.set_len(len)
-    }
-}
-
 /// Buffered writer for one generation directory. Bucket files open lazily
 /// on the first record that routes to them; the manifest is on disk from
 /// creation and atomically rewritten by [`WalWriter::update_manifest`]
@@ -208,6 +146,13 @@ pub struct WalWriter {
     pub(super) reopened: bool,
     /// Records behind the durable point that the shard has yet to apply.
     pub(super) kept: Option<KeptRows>,
+    /// The files that the write being staged has gone to, and where they ended before.
+    pub(super) touched: Option<Touched>,
+    /// Whether a file still has records that were taken back.
+    pub(super) owes_cut: bool,
+    /// How the vectors of the log are stored, while the manifest can't say it.
+    pub(super) owed_state: Option<(u32, VectorBackendConfig)>,
+    pub(super) trouble: Arc<Trouble>,
 }
 
 impl WalWriter {
@@ -232,6 +177,7 @@ impl WalWriter {
         let dir = gen_dir(wal_dir, manifest.generation);
         std::fs::create_dir_all(&dir)?;
         write_manifest(&dir, &manifest)?;
+        reserve_note(&dir);
         Ok(Self {
             markers: BucketWriter::create(&markers_path(&dir))?,
             fence: FenceLedger::starting_over(manifest.started_over()),
@@ -247,6 +193,10 @@ impl WalWriter {
             sources: None,
             reopened: false,
             kept: None,
+            touched: None,
+            owes_cut: false,
+            owed_state: None,
+            trouble: Arc::default(),
         })
     }
 
@@ -295,6 +245,7 @@ impl WalWriter {
                     }
                     manifest.begins(new_log_id()?);
                     write_manifest(&dir, &manifest)?;
+                    reserve_note(&dir);
                     return Ok(Self {
                         markers: BucketWriter::create(&markers_path(&dir))?,
                         fence: FenceLedger::starting_over(manifest.started_over()),
@@ -310,6 +261,10 @@ impl WalWriter {
                         sources: None,
                         reopened: false,
                         kept: None,
+                        touched: None,
+                        owes_cut: false,
+                        owed_state: None,
+                        trouble: Arc::default(),
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match read_manifest(&dir) {
@@ -357,7 +312,8 @@ impl WalWriter {
             }
             Err(e) => return Err(e),
         };
-        let records_appended = buckets.values().map(|b| b.next_seq - 1).sum();
+        let records_appended = buckets.values().map(BucketWriter::records).sum();
+        reserve_note(gen_dir);
         Ok(Self {
             dir: gen_dir.to_path_buf(),
             manifest,
@@ -373,6 +329,10 @@ impl WalWriter {
             fence: FenceLedger::default(),
             reopened: true,
             kept: None,
+            touched: None,
+            owes_cut: false,
+            owed_state: None,
+            trouble: Arc::default(),
         })
     }
 

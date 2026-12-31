@@ -72,22 +72,34 @@ struct TailPosition {
     ahead: Option<WalRecord>,
 }
 
+/// What a pass reads: the records after `applied`, up to `upto`.
+#[derive(Clone, Copy)]
+struct Window {
+    applied: u64,
+    upto: u64,
+}
+
 impl TailPosition {
-    /// Read the next record after clock `applied` into `ahead`, unless one
-    /// is there. At the end of the file, or at a frame still being written,
-    /// there is none, and the next pass looks again from there.
-    fn advance(&mut self, reader: &mut RecordReader, applied: u64) -> io::Result<()> {
+    /// Read the next record of the window into `ahead`, unless one is there.
+    /// At the end of the file, or behind the window, there is none, and the
+    /// next pass looks again from there: what is there now may be half
+    /// written, or a write that the shard is about to take back. The error
+    /// of such a frame is returned; it counts only if the window lacks a
+    /// clock.
+    fn advance(&mut self, reader: &mut RecordReader, window: Window) -> Option<io::Error> {
         while self.ahead.is_none() {
-            let Some(record) = reader.next_record()? else {
-                return Ok(());
+            let record = match reader.next_record() {
+                Ok(Some(record)) if record.clock <= window.upto => record,
+                Ok(_) => return None,
+                Err(error) => return Some(error),
             };
             self.offset = reader.offset();
             self.next_seq = record.seq + 1;
-            if record.clock > applied {
+            if record.clock > window.applied {
                 self.ahead = Some(record);
             }
         }
-        Ok(())
+        None
     }
 }
 
@@ -170,9 +182,11 @@ impl ClockedTail {
         self.refresh_files()?;
         let mut readers = Vec::with_capacity(self.files.len());
         let mut next = std::collections::BTreeMap::new();
+        let mut unread = None;
+        let window = |applied| Window { applied, upto };
         for (file, held) in self.files.iter_mut().enumerate() {
             let mut reader = RecordReader::open_at(&held.path, held.offset, held.next_seq)?;
-            held.advance(&mut reader, self.applied)?;
+            unread = held.advance(&mut reader, window(self.applied)).or(unread);
             if let Some(record) = &held.ahead {
                 next.insert(record.clock, file);
             }
@@ -183,21 +197,23 @@ impl ClockedTail {
         while self.applied < upto && taken < bytes {
             let clock = self.applied + 1;
             let file = next.remove(&clock).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "WAL generation clock gap while tailing {}: clock {clock} is missing \
+                unread.take().unwrap_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "WAL generation clock gap while tailing {}: clock {clock} is missing \
                          below the flushed watermark {upto}",
-                        self.gen_dir.display()
-                    ),
-                )
+                            self.gen_dir.display()
+                        ),
+                    )
+                })
             })?;
             let held = &mut self.files[file];
             let record = held.ahead.take().expect("listed above");
             self.applied = clock;
             taken = taken.saturating_add(record.encoded_len() as u64);
             out.push(record);
-            held.advance(&mut readers[file], clock)?;
+            unread = held.advance(&mut readers[file], window(clock)).or(unread);
             if let Some(record) = &held.ahead {
                 next.insert(record.clock, file);
             }

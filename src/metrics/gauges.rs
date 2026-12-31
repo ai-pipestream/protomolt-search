@@ -17,6 +17,8 @@ pub struct ShardGauges {
     pub documents: u64,
     /// The BM25 statistics epoch (advances on every mutation).
     pub stats_epoch: u64,
+    /// For how long the shard's log has taken no record.
+    pub cannot_log_seconds: u64,
 }
 
 /// A live-state gauge sampler for one shard. Returns VALUES rather
@@ -163,7 +165,7 @@ pub type MemberGaugeProvider = Box<dyn Fn() -> MemberGauges + Send + Sync>;
 type ShardGaugeSeries = (&'static str, &'static str, fn(&ShardGauges) -> u64);
 
 /// The per-shard gauge series in page order.
-pub(super) const SHARD_GAUGES: [ShardGaugeSeries; 3] = [
+pub(super) const SHARD_GAUGES: [ShardGaugeSeries; 4] = [
     (
         "turbovec_shard_vectors",
         "Vectors in the shard's index.",
@@ -178,6 +180,12 @@ pub(super) const SHARD_GAUGES: [ShardGaugeSeries; 3] = [
         "turbovec_shard_stats_epoch",
         "BM25 statistics epoch (advances on every mutation).",
         |s| s.stats_epoch,
+    ),
+    (
+        "turbovec_shard_cannot_log_seconds",
+        "Seconds since the shard's log stopped taking records, and the shard writes; 0 while \
+         it takes them.",
+        |s| s.cannot_log_seconds,
     ),
 ];
 

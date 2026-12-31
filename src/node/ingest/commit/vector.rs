@@ -1,7 +1,7 @@
-//! Mapped-vector validation, provider commit, and WAL append.
+//! Mapped-vector validation, provider commit, and its log record.
 
+use crate::exact_vectors::End;
 use crate::multi_res::RetainedVector;
-use crate::node::storage::vector_state::settle_log_or_degrade;
 use crate::node::vectors::check_sealed_rows_have_vectors;
 use crate::node::*;
 
@@ -10,13 +10,6 @@ pub(super) struct PreparedVector {
     values: Vec<f32>,
     dim: usize,
     multi_rows: Vec<(u32, RetainedVector)>,
-    multi_log: Vec<Vec<u8>>,
-}
-
-/// Vector record payload ready for WAL append after provider state is locked.
-pub(super) struct LoggedVector {
-    values: Vec<f32>,
-    dim: usize,
     multi_log: Vec<Vec<u8>>,
 }
 
@@ -39,6 +32,7 @@ impl NodeServiceImpl {
             return Ok(None);
         };
         let projected = self.project_mapped_vector(raw, vector_tip)?;
+        check_log_takes_dimension(guard, projected.dim)?;
         self.ensure_mapped_vector_stores(guard, projected.dim, vector_tip)?;
         let multi_log = self.encode_multi_res_rows(&projected.multi_rows)?;
         Ok(Some(PreparedVector {
@@ -168,87 +162,49 @@ pub(super) fn check_legs_are_level(guard: &ShardState, vector_tip: u32) -> Resul
     Ok(())
 }
 
-/// Commit a prepared mapped vector to the provider and sidecar stores, and
-/// have the log say how it is stored before a record of it is logged.
-pub(super) fn apply_and_lock_mapped_vector(
-    guard: &mut ShardState,
-    prepared: Option<PreparedVector>,
-) -> Result<Option<LoggedVector>, Status> {
-    let Some(prepared) = prepared else {
-        return Ok(None);
-    };
-    let dim = prepared.dim;
-    let index = guard.index.as_mut().expect("ensured during validation");
-    index.add(&prepared.values, dim).map_err(|e| {
-        Status::internal(format!(
-            "vector apply failed after validation: {e}; the shard's legs may have \
-             diverged — the next mapped document will refuse if so"
-        ))
-    })?;
-    guard
-        .exact_vectors
-        .as_mut()
-        .expect("validated alongside provider index")
-        .append(&prepared.values, dim)
-        .map_err(|e| {
-            Status::internal(format!(
-                "exact-vector append failed after provider commit: {e}; refuse further \
-                 ingest and rebuild this generation"
-            ))
-        })?;
-    for (slot, out) in prepared.multi_rows {
-        guard.multi_res_vectors.insert(slot, out);
+impl PreparedVector {
+    pub(super) fn dim(&self) -> usize {
+        self.dim
     }
-    let committed_config = guard
-        .index
-        .as_ref()
-        .expect("provider index remains present")
-        .backend_config()
-        .map_err(|e| {
+
+    /// Its record in the log, for the row `global_id`.
+    pub(super) fn record(&self, global_id: u64, routing_key: Option<&Vec<u8>>) -> wal_record::Op {
+        wal_record::Op::AddVectors(LoggedAddVectors {
+            first_id: global_id,
+            batch: Some(AddVectorsRequest {
+                materialized_rows: self.multi_log.clone(),
+                vectors: self.values.clone(),
+                dim: self.dim as u32,
+                source_spans: Vec::new(),
+                embedding_model: String::new(),
+            }),
+            stable_routing_keys: routing_key.cloned().into_iter().collect(),
+        })
+    }
+
+    /// Append to the exact store, which can go back to the returned end.
+    pub(super) fn keep_exact(&self, guard: &mut ShardState) -> Result<End, Status> {
+        let exact = guard.exact_vectors.as_mut();
+        let exact = exact.expect("ensured during validation");
+        let end = exact.end();
+        exact
+            .append(&self.values, self.dim)
+            .map_err(|error| refuse_unstored("keep the exact vector", &error))?;
+        Ok(end)
+    }
+
+    /// Commit to the provider, once the exact store and the document's row are in.
+    pub(super) fn commit(self, guard: &mut ShardState) -> Result<(), Status> {
+        let index = guard.index.as_mut().expect("ensured during validation");
+        index.add(&self.values, self.dim).map_err(|e| {
             Status::internal(format!(
-                "read vector backend config after mapped ingest: {e}"
+                "the document is stored, and its vector is not: {e}; the shard takes no mapped \
+                 document before AddVectors has brought the vector"
             ))
         })?;
-    settle_log_or_degrade(&mut guard.wal, dim, &committed_config);
-    Ok(Some(LoggedVector {
-        values: prepared.values,
-        dim,
-        multi_log: prepared.multi_log,
-    }))
-}
-
-/// Append `LoggedAddDocuments` and, when present, `LoggedAddVectors` in clock
-/// order after both in-memory legs and the WAL manifest have settled.
-pub(super) fn append_committed_wal_ops(
-    wal_slot: &mut Option<WalWriter>,
-    global_id: u64,
-    doc: AddDocumentsRequest,
-    stable_routing_key: Option<Vec<u8>>,
-    logged_vector: Option<LoggedVector>,
-) {
-    wal_append_or_degrade(
-        wal_slot,
-        wal_record::Op::AddDocuments(LoggedAddDocuments {
-            first_id: global_id,
-            documents: vec![doc],
-            stable_routing_keys: stable_routing_key.clone().into_iter().collect(),
-            source_references: Vec::new(),
-        }),
-    );
-    if let Some(vec_op) = logged_vector {
-        wal_append_or_degrade(
-            wal_slot,
-            wal_record::Op::AddVectors(LoggedAddVectors {
-                first_id: global_id,
-                batch: Some(AddVectorsRequest {
-                    materialized_rows: vec_op.multi_log,
-                    vectors: vec_op.values,
-                    dim: vec_op.dim as u32,
-                    source_spans: Vec::new(),
-                    embedding_model: String::new(),
-                }),
-                stable_routing_keys: stable_routing_key.into_iter().collect(),
-            }),
-        );
+        for (slot, out) in self.multi_rows {
+            guard.multi_res_vectors.insert(slot, out);
+        }
+        Ok(())
     }
 }

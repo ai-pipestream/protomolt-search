@@ -302,8 +302,7 @@ impl NodeServiceImpl {
         let Some(wal) = guard.wal.as_mut() else {
             return Ok((None, 0));
         };
-        wal.flush()
-            .map_err(|e| Status::internal(format!("wal fsync {}: {e}", wal.dir().display())))?;
+        super::seal_fence::sync_log(wal)?;
         Ok((Some(wal.generation()), wal.high_watermark()))
     }
 
