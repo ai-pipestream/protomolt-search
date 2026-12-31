@@ -77,7 +77,9 @@ impl DurableControlPlane {
             reason += &format!(
                 "; the one on node {node_id:?} {how} and can have records that the primary \
                  lacks, so no image replaces it: if they are not needed, move its files away and \
-                 run give-up-copy for it there"
+                 run `pipestream-search give-up-copy --data-dir=DIR --collection={} \
+                 --shard={shard_id}` on node {node_id:?}, with its data directory",
+                state.collection
             );
         }
         Some(StoredRefusal {

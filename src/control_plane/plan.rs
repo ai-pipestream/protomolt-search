@@ -159,7 +159,7 @@ impl DurableControlPlane {
             .collect()
     }
 
-    fn plan_actions(state: &StoredState) -> Vec<PlacementAction> {
+    pub(super) fn plan_actions(state: &StoredState) -> Vec<PlacementAction> {
         state
             .actions
             .iter()

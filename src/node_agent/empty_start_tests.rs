@@ -229,11 +229,23 @@ async fn a_copy_refuses_the_image_of_a_shard_that_began_anew() {
     control.report_shard(report).await.unwrap();
     let request = ReconcileClusterRequest::default();
     control.reconcile_cluster(request).await.unwrap();
+    // Its log does not place that of `c` behind it, nor the other way round, so the
+    // plane lays no image over `c` and names the way out; `c` takes nothing.
     for _ in 0..2 {
-        let refused = it.c.run_once().await.unwrap_err();
-        assert!(refused.contains("began anew without the rows"), "{refused}");
+        let _ = it.c.run_once().await;
         assert_eq!(it.rows_of_c().await, ROWS);
     }
+    let plan = it.c.plan().await.unwrap();
+    let mut refused = plan.refused_actions.iter();
+    let names_c = |it: &crate::pb::RefusedPlacementAction| {
+        it.reason.contains("node \"c\"") && it.reason.contains("give-up-copy")
+    };
+    assert!(refused.any(names_c), "{:?}", plan.refused_actions);
+    // An image that came all the same goes in no more than before.
+    let began_anew = empty.node.first_log_id();
+    let here = it.c.served("s0").unwrap().node;
+    let refused = super::began_anew::check_same_shard("s0", &here, &began_anew).unwrap_err();
+    assert!(refused.contains("began anew without the rows"), "{refused}");
     it.end();
 }
 

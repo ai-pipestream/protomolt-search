@@ -288,7 +288,9 @@ fn every_way_to_a_new_primary_leaves_old_copies_behind() {
     complete(&it.plane, &it.first, promotion.action_id, vec![], BACK).unwrap();
     assert_eq!(route(&it.plan(BACK)), ("a", ""));
 
-    let it = Cluster::new("a", Some("log-b"), None);
+    // The move goes to a copy that `b` has every record of: no image goes over one
+    // that can have records of its own.
+    let it = Cluster::new("a", Some("log-b"), Some("log-a"));
     it.copied(&it.ordered(CopyReplica, "c", MISSING), BACK);
     assert_eq!(route(&it.plan(BACK)), ("b", "c"));
     let copy = it.ordered(CopyReplica, "a", MOVES);
@@ -478,6 +480,13 @@ fn an_old_copy_is_not_replaced_while_the_new_primary_is_away() {
 /// `log-a`: it followed `a` further than `b` did, so it has records that `b` lacks.
 /// `d` is free.
 fn c_has_more_than_b(plane: &DurableControlPlane) -> NodeLease {
+    let b = c_has_more_than_b_and_no_node_is_free(plane);
+    join(plane, "d", BACK + 1);
+    b
+}
+
+/// [`c_has_more_than_b`] without `d`.
+fn c_has_more_than_b_and_no_node_is_free(plane: &DurableControlPlane) -> NodeLease {
     let [a, b, c] = ["a", "b", "c"].map(|id| join(plane, id, 0));
     report_replica(plane, &a, copy_of(Primary, 100, Some("log-a")), 1);
     report_replica(plane, &b, copy_of(Replica, 100, Some("log-a")), 1);
@@ -491,7 +500,6 @@ fn c_has_more_than_b(plane: &DurableControlPlane) -> NodeLease {
     report_replica(plane, &b, b_leads, BACK);
     let c = join(plane, "c", BACK);
     report_replica(plane, &c, copy_of(Replica, 110, Some("log-a")), BACK + 1);
-    join(plane, "d", BACK + 1);
     b
 }
 
@@ -513,6 +521,24 @@ fn the_copy_goes_to_a_free_node_before_an_old_copy_with_records_of_its_own() {
                 .collect();
             assert_eq!(targets, ["d"], "{drains}, round {round}");
         }
+    }
+}
+
+/// `b` is emptied and no other node is free: the drain waits for an operator rather
+/// than lay an image over `c`, whose node would turn it down, and the plan names `c`
+/// and the way out.
+#[test]
+fn a_drain_lays_no_image_over_an_old_copy_with_records_of_its_own() {
+    let plane = DurableControlPlane::in_memory(policy());
+    let b = c_has_more_than_b_and_no_node_is_free(&plane);
+    drain(&plane, &b);
+    for round in 0..2 {
+        let plan = plane.reconcile(false, BACK + 2 + round).unwrap().0;
+        assert!(copies_planned(&plan).is_empty(), "round {round}: {plan:?}");
+        let mut refused = plan.refused_actions.iter();
+        let names_c = refused
+            .any(|it| it.reason.contains("node \"c\"") && it.reason.contains("give-up-copy"));
+        assert!(names_c, "round {round}: {:?}", plan.refused_actions);
     }
 }
 
@@ -600,5 +626,34 @@ fn a_copy_in_a_log_apart_from_the_primary_is_neither_counted_nor_replaced() {
                 );
             }
         }
+    }
+}
+
+/// `c` comes back at the start of a log that names no record. With no row it has
+/// nothing of its own and stands apart from nothing; with rows (files of an older
+/// version, or a lost state file) it is kept like any copy apart from `b`: no image
+/// is planned over it, and the plan names it.
+#[test]
+fn a_copy_at_the_start_of_a_log_is_empty_only_without_rows() {
+    for rows in [0, 80] {
+        let plane = DurableControlPlane::in_memory(policy());
+        let [b, c] = ["b", "c"].map(|id| join(&plane, id, 0));
+        report_replica(&plane, &b, copy_of(Primary, 100, Some("log-a")), 1);
+        report_replica(&plane, &c, copy_of(Replica, 100, Some("log-a")), 1);
+        plane.reconcile(false, 2).unwrap();
+        let mut start = copy_of(Replica, rows, Some("log-new"));
+        start.log_position.as_mut().unwrap().clock = 0;
+        report_replica(&plane, &c, start, 3);
+        let plan = plane.reconcile(false, 4).unwrap().0;
+        let targets: Vec<_> = copies_planned(&plan)
+            .into_iter()
+            .map(|it| it.target_node_id)
+            .collect();
+        if rows > 0 {
+            assert!(targets.is_empty(), "{rows} rows: {plan:?}");
+        }
+        let mut refused = plan.refused_actions.iter();
+        let names_c = refused.any(|it| it.reason.contains("node \"c\""));
+        assert_eq!(names_c, rows > 0, "{rows} rows: {:?}", plan.refused_actions);
     }
 }

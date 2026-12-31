@@ -302,13 +302,11 @@ impl DurableControlPlane {
             .map(|replica| replica.node_id.clone())
             .collect();
         let kept = Self::takes_no_copy(state, primary);
-        // No image replaces records that only an old copy can have; a node that is
-        // emptied takes one there only when no other node can.
+        // No image replaces records that only an old copy can have, also when the
+        // primary's node is emptied: the node of that copy turns the image down, and
+        // only an operator who gives the copy up lets one go over it.
         let own = Self::with_records_of_its_own(state, primary);
-        let is_emptied = primary_state == StoredNodeState::Draining;
-        if !is_emptied {
-            Self::call_off_copies_to(state, primary, &own);
-        }
+        Self::call_off_copies_to(state, primary, &own);
         let under_way = Self::copies_under_way(state, primary, &copy_nodes);
         let need_copy = copy_nodes.len() + under_way < self.policy.replication_factor
             || primary_state != StoredNodeState::Active;
@@ -334,11 +332,6 @@ impl DurableControlPlane {
         let is_free = |id: &str| !has_one(id) && !kept.contains(id);
         let is_spared = |id: &str| is_free(id) && !own.contains(id);
         let target = target.or_else(|| Self::choose_target(state, is_spared, source_domain));
-        let target = target.or_else(|| {
-            let can_take = |id: &str| is_emptied && is_free(id);
-            Self::choose_target(state, can_take, source_domain)
-        });
-        let own = if is_emptied { BTreeSet::new() } else { own };
         let Some(target) = target else {
             let refusal = Self::no_target(state, primary, &kept, &own);
             state.refused.extend(refusal);

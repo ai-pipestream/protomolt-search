@@ -737,6 +737,20 @@ now is refused, because it has a lower number than the one with 0. No row can co
 to the old copy after the target has read the last one, in whatever order the
 reports arrive and however old the plan is that a node goes by.
 
+No image goes over a copy that can have records the primary lacks: one made before
+the primary took over, unless confirmed reports of both show that the primary has
+every record of it, and one in a log that the primary's does not place behind it (as
+after a restore of the primary from an older image). A copy with no row, in a log
+that names no record, has none of its own. The plane plans no copy onto such a node
+and calls off one planned earlier; the node checks again, with the source's answer
+from before the fetch and the image's own log, and turns the image down when it
+cannot show that the image has every record of the copy. This holds for a drain
+too: with no other node free, the node stays undrained, and `refused_actions` and
+the plane's log name the copy with the command that lets it go,
+`pipestream-search give-up-copy --data-dir=DIR --collection=NAME --shard=ID`, to run
+on that copy's node once its files are moved away. The node's own refusal names the
+command with its data directory and collection.
+
 A refused call gets `UNAVAILABLE`, which says that nothing of it was stored and that
 it can be sent again. A delete or a replacement that names a log generation
 (`expected_wal_generation`) needs the one of the new node then, whose log counts for

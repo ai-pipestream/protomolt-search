@@ -15,13 +15,16 @@ use super::{NodeAgent, PlacedShard};
 impl NodeAgent {
     /// Why no image of `source` may go over the copy here, by where `source` stands
     /// now: asked before the image is fetched, so a copy that keeps its rows costs no
-    /// transfer.
+    /// transfer. What `source` answers is kept for the check of the image; a source
+    /// that does not answer sends no image either, and the fetch says so.
     pub(super) async fn lacks_rows_of_source(
         &self,
         node: &NodeServiceImpl,
         source: &ShardReplicaState,
-    ) -> Result<(), String> {
-        let live = node_health(&source.addr, self.keepalive()).await?;
+    ) -> Result<Option<HealthResponse>, String> {
+        let Ok(live) = node_health(&source.addr, self.keepalive()).await else {
+            return Ok(None);
+        };
         let of_source = LogPosition {
             wal_generation: live.wal_generation,
             clock: live.wal_high_watermark,
@@ -30,21 +33,39 @@ impl NodeAgent {
             earlier: live.wal_earlier_logs.clone(),
             took_in: live.wal_took_in.clone(),
         };
-        self.lacks_rows_here(node, &of_source, source).await
+        self.lacks_rows_here(node, &of_source, source).await?;
+        Ok(Some(live))
     }
 
     /// Why `image` of `source` must not go over the copy here. Asked after the copy
     /// follows `source` for the image: from then on it takes rows only from there, and
     /// an opening refuses the install, so no row comes in between that the check has
-    /// not seen.
+    /// not seen. `live` is what `source` answered before the fetch, which the source
+    /// need not be there to give again.
     pub(super) async fn lacks_rows_of_image(
         &self,
         node: &NodeServiceImpl,
         image: &StagedImage,
         source: &ShardReplicaState,
+        live: Option<&HealthResponse>,
     ) -> Result<(), String> {
-        let live = node_health(&source.addr, self.keepalive()).await?;
-        let of_the_image = position_of_image(image, &live);
+        let manifest = &image.manifest;
+        let in_the_log = |live: &&HealthResponse| {
+            live.wal_log_id == manifest.wal_log_id
+                && live.wal_generation == manifest.wal_generation
+                && live.wal_high_watermark <= manifest.wal_high_watermark
+        };
+        // Which log a compaction made the image's log from is the source's to say,
+        // and only an answer from that log, given before the image, says it.
+        let Some(live) = live.filter(in_the_log) else {
+            return Err(format!(
+                "node {:?} gave no answer in the log of its image (record {} of log {:?}) before \
+                 the image came, so nothing shows that the image has every record of the copy \
+                 of shard {:?} here; it keeps what it has, and the next round asks again",
+                source.node_id, manifest.wal_high_watermark, manifest.wal_log_id, source.shard_id
+            ));
+        };
+        let of_the_image = position_of_image(image, live);
         self.lacks_rows_here(node, &of_the_image, source).await
     }
 
@@ -56,6 +77,8 @@ impl NodeAgent {
         source: &ShardReplicaState,
     ) -> Result<(), String> {
         let shard_id = &source.shard_id;
+        let config = &self.inner.config;
+        let keeps_its_rows = |why: &str| keeps_its_rows(shard_id, source, why, config);
         let Some(placed) = self.placed(shard_id) else {
             return Ok(());
         };
@@ -69,10 +92,12 @@ impl NodeAgent {
         let Some(here) = position_here(&placed, &health) else {
             return match health.document_slots {
                 0 => Ok(()),
-                _ => Err(keeps_its_rows(shard_id, source, "states no place in a log")),
+                _ => Err(keeps_its_rows("states no place in a log")),
             };
         };
-        if crate::control_plane::has_all_of_in_log(of_source, &here, of_source) {
+        // A copy with no row, in a log that names no record, has nothing to lose.
+        let is_empty = crate::control_plane::names_no_record(&here) && health.document_slots == 0;
+        if is_empty || crate::control_plane::has_all_of_in_log(of_source, &here, of_source) {
             return Ok(());
         }
         let why = format!(
@@ -80,7 +105,7 @@ impl NodeAgent {
              place behind it",
             here.clock, here.log_id, of_source.clock, of_source.log_id, source.node_id
         );
-        Err(keeps_its_rows(shard_id, source, &why))
+        Err(keeps_its_rows(&why))
     }
 }
 
@@ -100,17 +125,15 @@ fn position_here(placed: &PlacedShard, health: &HealthResponse) -> Option<LogPos
     (!placed.cursor_log.is_empty()).then(|| placed.cursor())
 }
 
-/// Where the image stands. Which log a compaction made its log from is the source's
-/// to say, while the source is still in that log.
+/// Where the image stands, with the log its log was made from as `live`, an answer
+/// of the source in that log, names it.
 fn position_of_image(image: &StagedImage, live: &HealthResponse) -> LogPosition {
     let manifest = &image.manifest;
-    let same_log =
-        live.wal_log_id == manifest.wal_log_id && live.wal_generation == manifest.wal_generation;
     LogPosition {
         wal_generation: manifest.wal_generation,
         clock: manifest.wal_high_watermark,
         log_id: manifest.wal_log_id.clone(),
-        made_from: live.wal_made_from.clone().filter(|_| same_log),
+        made_from: live.wal_made_from.clone(),
         earlier: (manifest.wal_earlier_logs.iter().cloned())
             .map(Into::into)
             .collect(),
@@ -120,12 +143,21 @@ fn position_of_image(image: &StagedImage, live: &HealthResponse) -> LogPosition 
     }
 }
 
-/// The refusal: the copy here keeps what it has, and how an operator lets it go.
-fn keeps_its_rows(shard_id: &str, source: &ShardReplicaState, why: &str) -> String {
+/// The refusal: the copy here keeps what it has, and the command by which an operator
+/// lets it go.
+fn keeps_its_rows(
+    shard_id: &str,
+    source: &ShardReplicaState,
+    why: &str,
+    config: &super::NodeAgentConfig,
+) -> String {
     format!(
         "the copy of shard {shard_id:?} here {why}, so it can have records that the image from \
          node {:?} lacks, and keeps them. If they are not needed, move its files away and run \
-         give-up-copy for it here",
-        source.node_id
+         `pipestream-search give-up-copy --data-dir={} --collection={} --shard={shard_id}` \
+         here",
+        source.node_id,
+        config.data_dir.display(),
+        config.collection
     )
 }

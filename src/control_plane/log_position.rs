@@ -17,6 +17,12 @@ pub(crate) fn has_all_of(position: &LogPosition, other: &LogPosition) -> bool {
 /// earlier identities of `target`, the log of the primary: the comparison the plane makes
 /// before it plans an image over a copy, and the node of that copy before the image goes
 /// over it.
+/// Whether the log at `position` names no record ([`StoredLogPosition::names_no_record`]).
+#[cfg(feature = "net")]
+pub(crate) fn names_no_record(position: &LogPosition) -> bool {
+    StoredLogPosition::from(position.clone()).names_no_record()
+}
+
 #[cfg(feature = "net")]
 pub(crate) fn has_all_of_in_log(
     one: &LogPosition,
@@ -198,6 +204,15 @@ impl StoredLogPosition {
     /// in the log of `target` stands in that log's earlier identities too.
     pub(super) fn has_all_of_in_log(&self, other: &Self, target: &Self) -> bool {
         (self.with_lineage_of(target)).has_all_of(&other.with_lineage_of(target))
+    }
+
+    /// Whether the log of a copy here names no record: none in it, no compaction
+    /// made it and it took in no other. A restart goes on with the clock of the
+    /// identity before it, so a clock of zero is none in those too. Its files can
+    /// still hold rows (from an older version, or with a lost state file), so this
+    /// alone does not make a copy empty: the caller asks for its rows too.
+    pub(super) fn names_no_record(&self) -> bool {
+        self.clock == 0 && self.made_from.is_none() && self.took_in.is_empty()
     }
 
     /// Whether a copy here has every record that one at `other` has. Two logs

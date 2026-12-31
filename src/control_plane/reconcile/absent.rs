@@ -123,6 +123,8 @@ pub(super) fn has_all_of(
     target: &StoredLogPosition,
 ) -> bool {
     match (&one.log_position, &other.log_position) {
+        // A copy with no row, in a log that names no record, lacks nothing.
+        (Some(_), Some(it)) if it.names_no_record() && other.rows == 0 => true,
         (Some(one), Some(other)) => one.has_all_of_in_log(other, target),
         _ => false,
     }
