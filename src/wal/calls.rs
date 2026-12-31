@@ -209,18 +209,10 @@ impl WriteCalls {
                 notes.push(note(id, writer, call, before));
             }
         }
-        let current = |note: &LoggedWriteCall| {
-            let name = note.call.as_ref().expect("each names its call");
-            self.current == Some((name.writer.clone(), name.first()))
-        };
-        match notes.iter().position(current) {
-            // The rows that follow in the new log are its.
-            Some(at) => {
-                let last = notes.remove(at);
-                notes.push(last);
-            }
-            None if notes.is_empty() => {}
-            None => notes.push(LoggedWriteCall::default()),
+        // The rows that follow in the new log are of the last note's call. That is the current
+        // one, as the last of the writer that wrote last.
+        if self.current.is_none() && !notes.is_empty() {
+            notes.push(LoggedWriteCall::default());
         }
         notes
     }

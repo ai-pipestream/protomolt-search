@@ -125,6 +125,28 @@ fn rows_of_other_calls_do_not_count() {
     assert_eq!(log.known(&again(9, &first)), Known::Unknown);
 }
 
+/// Vectors for documents that somebody deleted, which the shard makes itself between two calls
+/// or as a call begins.
+#[test]
+fn rows_that_the_shard_makes_do_not_count() {
+    let mut log = Log::new("calls_stand_ins");
+    let first = call(5, &[]);
+    log.store(Some(&first), 3);
+    let nobodys = log.writer.next_rows_are_of_nobody();
+    assert_eq!(nobodys, None);
+    log.writer.append(add_op(3)).unwrap();
+    assert_eq!(log.known(&again(6, &first)), rows(3, 3));
+    let second = call(7, &[5, 6]);
+    log.writer
+        .next_rows_are_of(Some(&second), CallRows::default());
+    let seconds = log.writer.next_rows_are_of_nobody();
+    log.writer.append(add_op(4)).unwrap();
+    log.writer.next_rows_are_of_the_call(seconds);
+    log.writer.append(add_op(5)).unwrap();
+    assert_eq!(log.known(&again(8, &first)), rows(3, 3));
+    assert_eq!(log.known(&again(8, &second)), rows(0, 1));
+}
+
 /// The first try has stored nothing here. The log can say so if it goes back to before that try.
 #[test]
 fn a_call_that_never_came_is_told_from_one_that_the_log_does_not_know() {
@@ -194,6 +216,8 @@ fn a_rewritten_log_knows_the_calls_and_goes_on_with_the_last() {
         new.writer.append(doc_op(row)).unwrap();
     }
     new.writer.go_on_with(log.writer.write_calls()).unwrap();
+    // The last document of the log is still one of the last call.
+    assert_eq!(new.known(&again(9, &last)), rows(2, 2));
     new.writer.append(doc_op(3)).unwrap();
     for log in [new.writer.write_calls().clone(), {
         new.writer.append(marker(4)).unwrap();
