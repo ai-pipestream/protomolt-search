@@ -556,8 +556,7 @@ where
                 let change = node.faults.due(&rpc);
                 Box::pin(async move {
                     if let Some(change) = change {
-                        // In a task of its own: a call that is dropped doesn't cut it short.
-                        tokio::spawn(change.work).await.expect("the change");
+                        change.work.await;
                     }
                     node.pass(request).await
                 })

@@ -62,8 +62,10 @@ async fn writes_do_not_refuse_or_change_a_vector_query() {
                 let gone = gone.expect("a row of shard 0").0;
                 let write = overtake_in_steps(fleet.nodes[0].clone(), gone, ask.clone());
                 let (wrote, written) = tokio::sync::oneshot::channel();
+                // In a task of its own: a search that is dropped doesn't cut it short.
                 fleet.faults[0].change_after(rpc, 0, async {
-                    wrote.send(write.await).expect("the test awaits it");
+                    let write = tokio::spawn(write).await.expect("the write");
+                    wrote.send(write).expect("the test awaits it");
                 });
                 let answer = ask().await;
                 let states = written.await.expect(&case);
