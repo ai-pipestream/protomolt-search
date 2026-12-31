@@ -14,8 +14,24 @@ use crate::wal::MadeFrom;
 
 use super::host::node_health;
 use super::moves::can_take_long;
-use super::state::HeldAtCursor;
+use super::state::{HeldAtCursor, PlacedShard};
 use super::NodeAgent;
+
+/// A placed copy has read the log of its source up to `cursor`, and holds what `held` says.
+fn stands_at(placed: &mut PlacedShard, cursor: &ReplicaCursor, held: HeldAtCursor) {
+    // The note belongs to the log it was read for: under another name
+    // it says nothing until the source states it for that one.
+    if placed.cursor_log != cursor.log_id || placed.cursor_generation != cursor.wal_generation {
+        placed.cursor_log_made_from = None;
+    }
+    placed.cursor_generation = cursor.wal_generation;
+    placed.cursor_clock = cursor.clock;
+    placed.cursor_log = cursor.log_id.clone();
+    // With the records: a copy in a log that states no earlier
+    // identity would be compared with none in them.
+    placed.cursor_log_earlier.clone_from(&cursor.log_earlier);
+    placed.held_at_cursor = Some(held);
+}
 
 /// What a copy lacks after a round of its catch-up.
 pub(super) struct Behind {
@@ -297,22 +313,7 @@ impl NodeAgent {
                      its catch-up; its cursor stays where it was"
                 ));
             }
-            self.update_placed(shard_id, |placed| {
-                // The note belongs to the log it was read for: under another name
-                // it says nothing until the source states it for that one.
-                if placed.cursor_log != cursor.log_id
-                    || placed.cursor_generation != cursor.wal_generation
-                {
-                    placed.cursor_log_made_from = None;
-                }
-                placed.cursor_generation = cursor.wal_generation;
-                placed.cursor_clock = cursor.clock;
-                placed.cursor_log = cursor.log_id.clone();
-                // With the records: a copy in a log that states no earlier
-                // identity would be compared with none in them.
-                placed.cursor_log_earlier.clone_from(&cursor.log_earlier);
-                placed.held_at_cursor = Some(held);
-            })?;
+            self.update_placed(shard_id, |placed| stands_at(placed, &cursor, held))?;
             let source = node_health(&primary.addr, self.keepalive()).await?;
             self.note_origin_of_log(shard_id, &source)?;
             let since = began.elapsed();
