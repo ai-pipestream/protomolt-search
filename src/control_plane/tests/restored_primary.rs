@@ -173,3 +173,33 @@ fn the_kept_copy_stays_named_once_the_shard_has_its_copies() {
         .any(|it| it.contains("node \"c\"") && it.contains("give-up-copy"));
     assert!(named, "{said:?}");
 }
+
+/// The right backup goes into the primary after a wrong one: its log names the copy's
+/// again, so the copy lacks nothing and has nothing of its own. The plan sends it an
+/// image although its node still reports that it keeps its rows, and names it no more.
+#[test]
+fn a_kept_copy_gets_its_image_once_the_primary_has_its_log_again() {
+    let plane = DurableControlPlane::in_memory(ControlPolicy {
+        replication_factor: 2,
+        ..Default::default()
+    });
+    let join = |id: &str| register(&plane, id, &format!("http://{id}"), id, 100);
+    let (a, c) = (join("a"), join("c"));
+    report(&plane, &a, ShardReplicaRole::Primary, "log-restored");
+    report(&plane, &c, ShardReplicaRole::Replica, "log-before");
+    let (plan, _) = plane.reconcile(false, 100).unwrap();
+    assert!(plan.actions.is_empty(), "{:?}", plan.actions);
+    report(&plane, &a, ShardReplicaRole::Primary, "log-before");
+    report(&plane, &c, ShardReplicaRole::Replica, "log-before");
+    let (plan, _) = plane.reconcile(false, 200).unwrap();
+    let to_c = plan
+        .actions
+        .iter()
+        .any(|it| it.kind() == PlacementActionKind::CopyReplica && it.target_node_id == "c");
+    assert!(to_c, "{:?}", plan.actions);
+    let said: Vec<&String> = plan.refused_actions.iter().map(|it| &it.reason).collect();
+    assert!(
+        !said.iter().any(|it| it.contains("give-up-copy")),
+        "{said:?}"
+    );
+}

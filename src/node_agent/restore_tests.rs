@@ -53,3 +53,31 @@ async fn a_copy_of_a_shard_loaded_from_a_backup_is_given_up_and_takes_it() {
     assert_eq!(rows, ROWS);
     assert!(record.ready && !record.keeps_its_rows, "{record:?}");
 }
+
+/// The wrong backup goes into the primary first, then the right one. The copy keeps its
+/// rows after the first; after the second it lacks nothing and has nothing of its own,
+/// so it takes the image and is a ready copy again without an operator.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_right_backup_after_a_wrong_one_brings_the_copy_back() {
+    let dir = directory("right-after-wrong");
+    let (_, wrong, _other) = filled(dir.join("other")).await;
+    let (node, addr, _) = filled(dir.join("source")).await;
+    let it = Pair::of(dir.clone(), 2, node, addr.clone(), ROWS).await;
+    let (_, right, _right) = empty(dir.join("right")).await;
+    install_from(&right, &addr).await;
+    install_from(&addr, &wrong).await;
+    it.a.report_all().await.unwrap();
+    let refused = it.c.run_once().await.unwrap_err();
+    assert!(refused.contains("give-up-copy"), "{refused}");
+    it.c.report_all().await.unwrap();
+    assert!(it.record_of("c").await.keeps_its_rows);
+    install_from(&addr, &right).await;
+    for _ in 0..4 {
+        let _ = it.a.report_all().await;
+        let _ = it.c.run_once().await;
+        let _ = it.c.report_all().await;
+    }
+    let c = it.record_of("c").await;
+    it.end();
+    assert!(c.ready && !c.keeps_its_rows, "{c:?}");
+}

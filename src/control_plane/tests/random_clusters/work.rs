@@ -246,10 +246,16 @@ impl Cluster {
 pub(super) const LEAD_RECORDS: u64 = 1;
 
 /// Whether the log of `primary` is one it began when it took the shard over and holds
-/// no client write yet.
+/// no client write yet, or one that a compaction made from such a log with nothing
+/// taken since.
 pub(super) fn led_without_a_write(primary: &ShardReplicaState) -> bool {
-    let position = primary.log_position.as_ref();
-    position.is_some_and(|it| it.log_id.contains("-led-by-") && it.clock == LEAD_RECORDS)
+    let Some(position) = primary.log_position.as_ref() else {
+        return false;
+    };
+    let is_led = |log_id: &str, clock: u64| log_id.contains("-led-by-") && clock == LEAD_RECORDS;
+    let compacted = position.made_from.as_ref().filter(|_| position.clock == 0);
+    is_led(&position.log_id, position.clock)
+        || compacted.is_some_and(|from| from.end_clock.is_some_and(|end| is_led(&from.log_id, end)))
 }
 
 impl Cluster {

@@ -76,8 +76,10 @@ impl DurableControlPlane {
     /// still states what it holds); so can one in a log that [`stands_apart`] from the
     /// primary's, and one whose node reports that it keeps its rows
     /// (`keeps_its_rows`): it turned the image down, as after a restore of the primary
-    /// from a backup, and would turn every later one down. A copy that is only not
-    /// ready, such as one still catching up, is none of these.
+    /// from a backup, unless confirmed positions now show that the primary has every
+    /// record of it (the right backup went in after a wrong one), when the node takes
+    /// the image by the same comparison. A copy that is only not ready, such as one
+    /// still catching up, is none of these.
     pub(super) fn with_records_of_its_own(
         state: &StoredState,
         primary: &StoredReplica,
@@ -88,8 +90,7 @@ impl DurableControlPlane {
             is_confirmed && target.is_some_and(|target| has_all_of(primary, copy, target))
         };
         let can_have_more = |copy: &StoredReplica| {
-            copy.is_of_an_earlier_primary && !has_all(copy)
-                || copy.keeps_its_rows
+            (copy.is_of_an_earlier_primary || copy.keeps_its_rows) && !has_all(copy)
                 || stands_apart(copy, primary)
         };
         let copies = state.replicas.values();

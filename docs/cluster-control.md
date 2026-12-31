@@ -765,8 +765,11 @@ restored from an image older than the copy's log never named it. Such a copy kee
 its files and is reported as no ready copy until an image goes in, so nothing counts
 on it. Its report says why (`keeps_its_rows`): the plane then plans no image for it,
 gives the copy that the shard lacks to another node, and names it in
-`refused_actions` with the command that frees its node. A copy that is only not
-ready, such as one still catching up, does not say so and is waited for. That also means `ForcePromoteReplica`, which takes only a ready copy, cannot
+`refused_actions` with the command that frees its node. Once the primary's log
+covers the copy again, as when the right backup goes in after a wrong one, the plane
+plans its image, and the node takes it by the same comparison. A copy that is only not
+ready, such as one still catching up, does not say so and is waited for. Since a
+kept copy is not ready, `ForcePromoteReplica`, which takes only a ready copy, cannot
 make it the primary: if the primary is then lost for good, its rows can be kept only
 by bringing that primary back (a planned change lets an operator force such a copy
 and names what may be missing). A known limit: a takeover takes in the log that the new primary read, not the

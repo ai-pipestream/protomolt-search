@@ -475,6 +475,19 @@ fn a_former_primary_with_every_row_stays_ready_while_the_plane_waits() {
     );
 }
 
+/// Seed 10986: the new primary takes no client write after its takeover and compacts,
+/// so its log is a compaction made from the log it began, at the record it wrote when
+/// it took over. Then it is lost, and the plane waits as for seed 309.
+#[test]
+fn a_primary_that_compacted_before_its_first_client_write_holds_the_takeover_back() {
+    let cluster = played(10986);
+    assert!(
+        cluster.waited_for_lead_records.get() > 0,
+        "{}",
+        cluster.told
+    );
+}
+
 /// Seed 1521: a node takes a shard over at a record before the last one of the old
 /// primary, which wrote one more that no copy had. The new primary is lost, a third copy
 /// has every row of it, and the old primary comes back. The plane waits: it cannot
