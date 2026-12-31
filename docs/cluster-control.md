@@ -1256,12 +1256,14 @@ promoted until it is copied from the new primary again. Of the
 qualifying replicas on active nodes, the plane sets aside each one that
 another has all of and more: in one log the one further along, across a
 compaction the one the note shows to hold all the other has. Clocks of two
-logs are never compared. Of the rest, which are alike, one with no removal
-queued wins, then the one with the most whole rows past its position
-(`rows_past_position`: a round that was cut off with the old primary can have
-brought rows with document and vector), then the higher generation, then the
-lower node id. So a copy with more acknowledged records takes over even when its
-removal is queued, and the removal waits. When two qualifying copies stand in logs of which
+logs are never compared. Of the rest, which are alike, the one with the most
+whole rows past its position wins (`rows_past_position`: a round that was cut
+off with the old primary can have brought rows with document and vector), then
+one with no removal queued, then the higher generation, then the lower node id.
+So a copy with more acknowledged records or rows takes over even when its
+removal is queued, and the removal waits. One on a node that is being emptied
+takes over too when it has more than each of them, and the emptying then moves
+the shard on. When two qualifying copies stand in logs of which
 neither has all the other has, the plane chooses neither: the shard waits
 and `refused_actions` names both, until a report settles it or an operator
 forces one.

@@ -4,6 +4,7 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use crate::node::NodeServiceImpl;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
     ClusterPlan, HealthRequest, HealthResponse, PlacementAction, PlacementActionKind,
@@ -16,6 +17,16 @@ use super::host::node_health;
 use super::moves::can_take_long;
 use super::state::{HeldAtCursor, PlacedShard};
 use super::NodeAgent;
+
+/// What the copy of `shard_id` that `node` serves holds now.
+pub(super) async fn held_now(
+    shard_id: &str,
+    node: &NodeServiceImpl,
+) -> Result<HeldAtCursor, String> {
+    let health = node.health(tonic::Request::new(HealthRequest {})).await;
+    let health = health.map_err(|e| format!("health of shard {shard_id:?}: {e}"))?;
+    Ok(HeldAtCursor::of(health.get_ref()))
+}
 
 /// A placed copy has read the log of its source up to `cursor`, and holds what `held` says.
 fn stands_at(placed: &mut PlacedShard, cursor: &ReplicaCursor, held: HeldAtCursor) {
@@ -301,12 +312,7 @@ impl NodeAgent {
             let began = Instant::now();
             cursor = sync_once_within(&cursor, self.keepalive(), Some(turn)).await?;
             let _role = self.role_of(shard_id).await;
-            let held = shard
-                .node
-                .health(tonic::Request::new(HealthRequest {}))
-                .await;
-            let held = held.map_err(|e| format!("health of shard {shard_id:?}: {e}"))?;
-            let held = HeldAtCursor::of(held.get_ref());
+            let held = held_now(shard_id, &shard.node).await?;
             if shard.node.follow_turn() != Some(turn) {
                 return Err(format!(
                     "the copy of shard {shard_id:?} here stopped following in turn {turn} during \

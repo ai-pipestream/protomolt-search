@@ -8,7 +8,8 @@ use super::moves_tests::{lose, Move, Writes};
 use super::split::retry_tests::{add_rows, agent_with, ROWS};
 use super::state::HeldAtCursor;
 use super::{NodeAgent, PlacedShard};
-use crate::pb::HealthResponse;
+use crate::pb::node_service_client::NodeServiceClient;
+use crate::pb::{FlushRequest, HealthResponse, PlacementAction};
 use crate::replication::cut_off_round_tests::cut_off_round;
 use crate::replication::sync_once_within;
 
@@ -45,8 +46,10 @@ async fn rows_past(it: &Move, node: &NodeAgent) -> u64 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_copy_with_more_whole_rows_takes_over() {
-    for first_by_name in [true, false] {
-        let (it, b) = three_copies(&format!("whole-rows-{first_by_name}")).await;
+    // Also when the node of the copy with more is being emptied.
+    for (first_by_name, is_emptied) in [(true, false), (false, false), (true, true)] {
+        let tag = format!("whole-rows-{first_by_name}-{is_emptied}");
+        let (it, b) = three_copies(&tag).await;
         let (whole, cut) = match first_by_name {
             true => (&b, &it.c),
             false => (&it.c, &b),
@@ -62,6 +65,10 @@ async fn the_copy_with_more_whole_rows_takes_over() {
         }
         assert_eq!(rows_past(&it, whole).await, 2);
         assert_eq!(rows_past(&it, cut).await, 0, "their vectors are missing");
+        if is_emptied {
+            it.empty(whole).await;
+            it.reconcile().await;
+        }
 
         lose(&it.record_of_the_plane, &it.a, &[&b, &it.c]).await;
         assert_eq!(it.primary().await, whole.node_id());
@@ -94,6 +101,48 @@ async fn rows_count_until_the_round_is_noted() {
     b.run_once().await.unwrap();
     b.report_all().await.unwrap();
     assert_eq!(rows_past(&it, &b).await, 0);
+    b.stop();
+    it.ended();
+}
+
+/// A new image can bring the rows that the copy had past its place. They are not past the
+/// place of the image, and the rows of a round after it are, though none was noted yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_count_from_a_new_image_on() {
+    let (it, b) = three_copies("rows-past-image").await;
+    let past = |b: NodeAgent| async move {
+        let addr = b.shard_addr("s0").unwrap();
+        let held = super::host::node_health(&addr, Default::default()).await;
+        b.placed("s0").unwrap().rows_past_cursor(&held.unwrap())
+    };
+    add_rows(&it.old_addr, &["first".into()]).await.unwrap();
+    has_all_but_the_note(&it, &b).await;
+    assert_eq!(past(b.clone()).await, 1);
+
+    let mut source = NodeServiceClient::connect(it.old_addr.clone())
+        .await
+        .unwrap();
+    source.flush(FlushRequest {}).await.unwrap();
+    // The plane didn't ask for this image, and a copy that is ready would refuse it.
+    b.update_placed("s0", |placed| {
+        (placed.ready, placed.installed) = (false, false)
+    })
+    .unwrap();
+    let plan = it.plan().await;
+    let mut copies = plan.replicas.iter();
+    let primary = copies.find(|copy| copy.node_id == "a").unwrap();
+    let action = PlacementAction {
+        shard_id: "s0".into(),
+        source_node_id: "a".into(),
+        target_node_id: "b".into(),
+        ..Default::default()
+    };
+    let node = b.shards()["s0"].node.clone();
+    b.take_image(&action, primary, &plan, &node).await.unwrap();
+    assert_eq!(past(b.clone()).await, 0);
+    add_rows(&it.old_addr, &["second".into()]).await.unwrap();
+    has_all_but_the_note(&it, &b).await;
+    assert_eq!(past(b.clone()).await, 1);
     b.stop();
     it.ended();
 }

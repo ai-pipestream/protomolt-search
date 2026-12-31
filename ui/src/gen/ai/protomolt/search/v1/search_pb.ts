@@ -19972,7 +19972,8 @@ export type ShardReplicaState = Message<"ai.protomolt.search.v1.ShardReplicaStat
    * log_position: those of a round of catching up that was cut off. They show
    * nothing about the other records of that round, a delete for one, so they
    * don't move the position. Of copies at the same place in one log the plane
-   * promotes the one with the most of them.
+   * promotes the one with the most of them, also when it is about to be removed
+   * or its node is being emptied.
    *
    * @generated from field: uint64 rows_past_position = 26;
    */

@@ -90,8 +90,7 @@ pub struct PlacedShard {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cursor_log_earlier: Vec<EarlierLog>,
     /// What the copy held at the cursor, so that the rows of a round that was cut
-    /// off can be told from those before it. Nothing until it has caught up once
-    /// with its image.
+    /// off can be told from those before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_at_cursor: Option<HeldAtCursor>,
     /// Caught up within the lag bound at least once: reported ready.

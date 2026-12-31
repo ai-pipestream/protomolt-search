@@ -30,7 +30,8 @@ fn can_hold_back(copy: &StoredReplica, shard_id: &str) -> bool {
 /// now. Once its node reports it as a candidate, the furthest copy takes over
 /// without an operator. A copy in a log that the primary's report does not
 /// place through it never holds the shard back, nor does one that only has as
-/// much as `chosen`.
+/// much as `chosen`. But of two that have as much, the one with more whole rows past
+/// that takes over, also from a node being emptied ([`fuller_when_emptied`]).
 pub(super) fn unless_held_back<'a>(
     state: &'a StoredState,
     primary: Option<&StoredReplica>,
@@ -57,7 +58,7 @@ pub(super) fn unless_held_back<'a>(
     let copies = copies.filter(|it| can_hold_back(it, shard));
     let held: Vec<&'a StoredReplica> = copies.filter(further).collect();
     if held.is_empty() {
-        return Ok(chosen);
+        return Ok(fuller_when_emptied(state, target, chosen).unwrap_or(chosen));
     }
     let can_take_over = |copy: &&&'a StoredReplica| {
         let has_rows = copy.log_position.as_ref().is_some_and(|position| {
@@ -67,7 +68,7 @@ pub(super) fn unless_held_back<'a>(
     };
     if held.iter().all(|copy| is_emptied(state, copy)) {
         if let Some(copy) = held.iter().find(can_take_over) {
-            return Ok(copy);
+            return Ok(fuller_when_emptied(state, target, copy).unwrap_or(copy));
         }
     }
     let described: Vec<String> = held
@@ -84,6 +85,26 @@ pub(super) fn unless_held_back<'a>(
     ))
 }
 
+/// The copy on a node being emptied that has the records of `chosen`, no more and no
+/// less, and the most whole rows past them, if that is more than `chosen` has. The
+/// primary confirmed those rows, so they go before the emptying, which moves the shard on
+/// afterwards.
+fn fuller_when_emptied<'a>(
+    state: &'a StoredState,
+    target: &StoredLogPosition,
+    chosen: &StoredReplica,
+) -> Option<&'a StoredReplica> {
+    let all_of = |one: &StoredReplica, other: &StoredReplica| has_all_of(one, other, target);
+    let copies = state.replicas.values();
+    copies
+        .filter(|copy| can_hold_back(copy, &chosen.shard_id) && copy.is_sure())
+        .filter(|copy| is_emptied(state, copy))
+        .filter(|copy| all_of(copy, chosen) && all_of(chosen, copy))
+        .filter(|copy| copy.rows_past_position > chosen.rows_past_position)
+        .max_by_key(|copy| copy.rows_past_position)
+}
+
+/// Whether the node of `copy` is being emptied.
 fn is_emptied(state: &StoredState, copy: &StoredReplica) -> bool {
     let node = state.nodes.get(&copy.node_id);
     node.is_some_and(|node| node.state == StoredNodeState::Draining)

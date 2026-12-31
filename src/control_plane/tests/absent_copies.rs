@@ -309,3 +309,48 @@ fn a_copy_on_a_node_being_emptied_with_fewer_rows_does_not_take_over() {
     assert_eq!(primary_of(&plan), "a", "{:?}", promote_refusal(&plan));
     assert!(promote_refusal(&plan).is_some_and(|it| it.contains("node \"d\"")));
 }
+
+/// Copies at one place in the log, each with some whole rows past it. The one with the
+/// most takes over, though its node is being emptied or its removal is queued: a client
+/// was told that they are stored.
+#[test]
+fn a_copy_that_is_to_go_takes_over_with_more_rows_past_its_place() {
+    use super::needed_copies::queue_removal;
+    // The rows past the place of `b`, `c` and `d`. `b` stays.
+    for (rows_past, best) in [([0, 2, 1], "c"), ([0, 1, 2], "d"), ([2, 2, 2], "b")] {
+        // Whether `c` and `d` are on nodes being emptied; their removal is queued if not.
+        for emptied in [[true, true], [true, false], [false, true], [false, false]] {
+            let plane = plane();
+            let a = register(&plane, "a", "http://a", "a", 0);
+            report_replica(&plane, &a, copy(ShardReplicaRole::Primary, 15, "log-a"), 0);
+            let nodes = ["b", "c", "d"].map(|id| register(&plane, id, "http://x", id, 0));
+            for (node, rows_past_position) in nodes.iter().zip(rows_past) {
+                let held = ShardReplicaState {
+                    rows_past_position,
+                    ..copy(ShardReplicaRole::Replica, 15, "log-a")
+                };
+                report_replica(&plane, node, held, 0);
+                renew(&plane, node, 5_000);
+            }
+            for (node, is_emptied) in nodes[1..].iter().zip(emptied) {
+                let drain = crate::pb::DrainNodeRequest {
+                    node_id: node.node_id.clone(),
+                    lease_token: node.lease_token,
+                    ..Default::default()
+                };
+                match is_emptied {
+                    true => plane.drain(drain, 5_000).unwrap(),
+                    false => queue_removal(&plane, node, "s0"),
+                }
+            }
+            let (plan, _) = plane.reconcile(false, AFTER_THE_LEASES).unwrap();
+            let case = format!("{rows_past:?}, emptied {emptied:?}");
+            assert_eq!(
+                primary_of(&plan),
+                best,
+                "{case}: {:?}",
+                promote_refusal(&plan)
+            );
+        }
+    }
+}

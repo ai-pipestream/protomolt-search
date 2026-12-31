@@ -7,6 +7,7 @@ use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::{ClusterPlan, InstallSnapshotFromRequest, PlacementAction, ShardReplicaState};
 
 use super::began_anew::check_same_shard;
+use super::worker::held_now;
 use super::{NodeAgent, PlacedShard};
 
 /// Keeps clients out of a copy while another image goes over it. A row that
@@ -96,6 +97,7 @@ impl NodeAgent {
         // A copy opened after the swap has rows of clients on this image: it
         // stays on record as leading, and no cursor names its rows.
         let _role = self.role_of(shard_id).await;
+        let held = held_now(shard_id, node).await?;
         let follows = node.follow_turn() == turn;
         self.update_placed(shard_id, |placed| {
             if is_ready {
@@ -116,7 +118,7 @@ impl NodeAgent {
                     placed.cursor_log,
                 ) = cutoff.clone();
                 placed.cursor_log_made_from = None;
-                placed.held_at_cursor = None;
+                placed.held_at_cursor = Some(held);
                 // With the cutoff, so a ready copy states where it stands
                 // before its next sync.
                 placed.cursor_log_earlier.clone_from(&earlier);
