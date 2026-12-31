@@ -151,10 +151,7 @@ fn the_newest_log_is_found_by_its_number() {
             .map(|it| (it.generation, it.is_lost))
     };
     assert_eq!(newest(&["other", "next", "gen-x", "gen-000001.old"]), None);
-    assert_eq!(
-        newest(&["gen-000000", "gen-000002.broken"]),
-        Some((2, true))
-    );
+    assert_eq!(newest(&["gen-000002.broken"]), Some((2, true)));
     let refusal = latest_gen(&dir).unwrap_err();
     assert!(
         refusal.to_string().contains("gen-000002.broken"),
@@ -162,7 +159,54 @@ fn the_newest_log_is_found_by_its_number() {
     );
     assert_eq!(newest(&["gen-000002"]), Some((2, false)));
     assert_eq!(latest_gen(&dir).unwrap().unwrap().0, 2);
+    std::fs::remove_dir(dir.join("gen-000002")).unwrap();
     assert_eq!(newest(&["gen-000003.broken-2"]), Some((3, true)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A live log beside a newer lost one is passed over only if the lost one names it as it is:
+/// with another id it has records from after the loss.
+#[test]
+fn a_live_log_that_the_shard_may_have_gone_on_in_is_not_passed_over() {
+    let dir = tempdir("loss-live");
+    let live = WalWriter::create(&dir, manifest(4)).unwrap();
+    let (first, live_id) = (live.dir().to_path_buf(), live.log_id().to_string());
+    let mut fresh = manifest(4);
+    fresh.generation = 1;
+    let next = WalWriter::create(&dir, fresh).unwrap();
+    let lost = dir.join("gen-000001.broken");
+    std::fs::rename(next.dir(), &lost).unwrap();
+    drop((live, next));
+    let refused = || {
+        let refusal = newest_gen(&dir).unwrap_err().to_string();
+        assert!(refusal.contains("gen-000000 is a log"), "{refusal}");
+        assert!(refusal.contains("gen-000001.broken"), "{refusal}");
+        assert_eq!(latest_gen(&dir).unwrap_err().to_string(), refusal);
+        let opened = open(&dir, 0, ALL).map(drop).unwrap_err();
+        assert_eq!(opened.to_string(), refusal);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    };
+    refused();
+    let mut names_it = read_manifest(&lost).unwrap();
+    names_it.earlier = vec![EarlierLog {
+        log_id: live_id,
+        end_clock: 0,
+    }];
+    write_manifest(&lost, &names_it).unwrap();
+    assert!(newest_gen(&dir).unwrap().unwrap().is_lost);
+    // One that was lost later, and knows only the log before it, changes nothing.
+    let later = dir.join("gen-000002.broken");
+    std::fs::create_dir(&later).unwrap();
+    assert_eq!(newest_gen(&dir).unwrap().unwrap().generation, 2);
+    std::fs::remove_dir(&later).unwrap();
+    // The live one goes on: its next record gives it another id.
+    let mut live = WalWriter::resume(&first, read_manifest(&first).unwrap()).unwrap();
+    live.append(doc_op(0)).unwrap();
+    live.flush().unwrap();
+    drop(live);
+    refused();
+    std::fs::write(lost.join("manifest.toml"), "no manifest").unwrap();
+    refused();
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -222,6 +266,84 @@ fn a_flush_of_rows_that_the_log_never_added_shows_nothing() {
     assert_eq!(claimed(&log, &log_id), None);
     assert!(!log.manifest().after_loss.clone().unwrap().is_whole);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A shard that has every document it is asked for, and the rows of `deleted` no more.
+struct HasAll {
+    deleted: &'static [u64],
+}
+
+impl HeldRows for HasAll {
+    fn is_renumbered(&self) -> bool {
+        false
+    }
+
+    fn has_document(&mut self, _: u64, _: &AddDocumentsRequest) -> bool {
+        true
+    }
+
+    fn has_vector(&mut self, _: u64, _: &[f32]) -> bool {
+        true
+    }
+
+    fn is_deleted(&self, slot: u64) -> bool {
+        self.deleted.contains(&slot)
+    }
+
+    fn is_bound_by(&self, _: &LoggedBinding) -> bool {
+        true
+    }
+}
+
+/// How many of `ops` the next log claims to have of a lost log with these.
+fn shown_of(ops: Vec<wal_record::Op>, deleted: &'static [u64]) -> u64 {
+    let dir = tempdir("loss-shown");
+    let mut log = WalWriter::create(&dir, manifest(1)).unwrap();
+    for op in ops {
+        log.append(op).unwrap();
+    }
+    log.flush().unwrap();
+    let folder = log.dir().to_path_buf();
+    drop(log);
+    std::fs::rename(folder, dir.join("gen-000000.broken")).unwrap();
+    let mut fresh = manifest(1);
+    fresh.preexisting_documents = 5;
+    let log = open_over(&dir, 5, fresh, || Box::new(HasAll { deleted })).unwrap();
+    let loss = log.manifest().after_loss.clone().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    loss.shown_through
+}
+
+/// A row that another one replaces is deleted in the shard's files, or the claim ends there.
+#[test]
+fn a_replacement_is_shown_by_the_row_that_is_gone() {
+    let first = manifest(1).slot_offset;
+    let ops = || {
+        let replacement = crate::pb::wal::LoggedReplacement {
+            old_doc_id: first,
+            new_doc_id: first + 1,
+        };
+        vec![
+            doc_op(first),
+            doc_op(first + 1),
+            wal_record::Op::Replacement(replacement),
+        ]
+    };
+    assert_eq!(shown_of(ops(), &[0]), 3);
+    assert_eq!(shown_of(ops(), &[]), 2);
+    assert_eq!(shown_of(ops(), &[1]), 2);
+}
+
+/// Rows that don't follow the ones before them have other numbers than the shard's.
+#[test]
+fn rows_that_do_not_come_next_end_the_claim() {
+    let first = manifest(1).slot_offset;
+    for op in [doc_op, add_op] {
+        assert_eq!(shown_of(vec![op(first), op(first + 1)], &[]), 2);
+        assert_eq!(shown_of(vec![op(first), op(first + 2)], &[]), 1);
+        assert_eq!(shown_of(vec![op(first), op(first)], &[]), 1);
+        assert_eq!(shown_of(vec![op(first + 1)], &[]), 0);
+    }
 }
 
 /// A shard with rows that isn't bound as the lost log says has the rows of another life.

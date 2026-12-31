@@ -3,6 +3,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::manifest::read_manifest;
+
 /// The on-disk format version (manifest `format_version`). Every
 /// generation is written at this version, whether or not it carries
 /// retained multi-resolution vector tiers; any other version is refused.
@@ -70,6 +72,10 @@ pub struct NewestGen {
 
 /// The newest generation in a WAL directory, if any, also when it is lost. A number that
 /// has been used again after a loss is that of the live one.
+///
+/// An error if a live log is beside a newer lost one and can be what the shard went on in
+/// after the loss: older versions did that, in the log before it as well as in a new one
+/// with the first number.
 pub fn newest_gen(wal_dir: &Path) -> io::Result<Option<NewestGen>> {
     let entries = match std::fs::read_dir(wal_dir) {
         Ok(entries) => entries,
@@ -77,25 +83,64 @@ pub fn newest_gen(wal_dir: &Path) -> io::Result<Option<NewestGen>> {
         Err(error) => return Err(error),
     };
     let mut newest: Option<NewestGen> = None;
+    let mut live: Option<NewestGen> = None;
+    let mut lost = Vec::new();
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let live = parse_gen_name(&name);
-        let Some(generation) = live.or_else(|| parse_lost_name(&name)) else {
+        let live_number = parse_gen_name(&name);
+        let Some(generation) = live_number.or_else(|| parse_lost_name(&name)) else {
             continue;
         };
         let one = NewestGen {
             generation,
             dir: entry.path(),
-            is_lost: live.is_none(),
+            is_lost: live_number.is_none(),
         };
         let rank = |it: &NewestGen| (it.generation, !it.is_lost);
-        if newest.as_ref().is_none_or(|it| rank(it) < rank(&one)) {
+        let is_newer =
+            |than: &Option<NewestGen>| than.as_ref().is_none_or(|it| rank(it) < rank(&one));
+        if !one.is_lost && is_newer(&live) {
+            live = Some(one.clone());
+        }
+        if one.is_lost {
+            lost.push(one.dir.clone());
+        }
+        if is_newer(&newest) {
             newest = Some(one);
         }
     }
-    Ok(newest)
+    match (&newest, &live) {
+        (Some(last), Some(live)) if last.is_lost && !is_continued(&live.dir, &lost) => {
+            Err(may_be_the_log(&live.dir, &last.dir))
+        }
+        _ => Ok(newest),
+    }
+}
+
+/// Whether one of the logs in `lost` says that it took over from the one in `live`, which
+/// has no record since: a log that is opened again takes another id with its next record.
+fn is_continued(live: &Path, lost: &[PathBuf]) -> bool {
+    let id = read_manifest(live).map_or_else(|_| String::new(), |it| it.log_id);
+    let names_it = |lost: &PathBuf| {
+        read_manifest(lost).is_ok_and(|it| it.passed_through().iter().any(|log| log.log_id == id))
+    };
+    !id.is_empty() && lost.iter().any(names_it)
+}
+
+fn may_be_the_log(live: &Path, lost: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "{} is a log, and {} is a newer one that the shard gave up after a failure. An \
+             older version can have gone on in the first one after that, so nothing is opened \
+             or changed. The shard's log is the one whose files were written last: move the \
+             folder of the other one out of the WAL directory, keep it, and start again",
+            live.display(),
+            lost.display()
+        ),
+    )
 }
 
 /// The directory of the shard's log, if there is one. A lost log is an error that names it:

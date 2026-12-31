@@ -157,6 +157,14 @@ fn resume_at_durable_point(
             gen.display()
         );
     }
+    if let Some(damage) = recovery.damage {
+        eprintln!(
+            "ROWS LOST: {damage}. That is behind the last flush of the log, so the shard goes on \
+             without what follows, the {} record(s) above among it. Writes after that flush, \
+             which clients may have been told are stored, are gone: send them again",
+            recovery.dropped
+        );
+    }
     let ledger = match kept.as_mut() {
         Some(kept) => kept.take_ledger(),
         None => {

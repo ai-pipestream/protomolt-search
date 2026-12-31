@@ -228,6 +228,7 @@ fn invalid_vector_bindings_leave_no_record() {
 
 mod after_loss;
 mod clocked;
+mod damage;
 mod frames;
 mod identity;
 mod kept;

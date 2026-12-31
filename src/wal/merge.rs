@@ -24,30 +24,45 @@ struct Cursor {
     /// checksum.
     held: Option<(WalRecord, u64, u32)>,
     taken: Position,
-    /// Of a damaged log: a record that can't be read ends the file, and this says so.
-    damaged: Option<bool>,
+    /// Up to where the records that are taken need the file of sources.
+    sources_end: u64,
+    /// Why the file ends before its end: the record there can't be read.
+    damage: Option<io::Error>,
+    /// Whether the log is lost, so that a disk that doesn't read ends a file as well.
+    is_lost: bool,
+}
+
+/// Whether `error` says that the bytes are not what was written. Any other can be gone with
+/// the next try.
+fn is_damage(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::NotFound
+    )
 }
 
 impl Cursor {
-    fn open(path: PathBuf, taken: Position, damaged: Option<bool>) -> io::Result<Self> {
+    fn open(path: PathBuf, taken: Position, is_lost: bool) -> io::Result<Self> {
         let mut cursor = Self {
             reader: RecordReader::open_at(&path, taken.offset, taken.records + 1)?,
             path,
             held: None,
             taken,
-            damaged,
+            sources_end: 0,
+            damage: None,
+            is_lost,
         };
         cursor.hold_next()?;
         Ok(cursor)
     }
 
     fn hold_next(&mut self) -> io::Result<()> {
-        let next = match (self.reader.next_record(), self.damaged.as_mut()) {
-            (Err(_), Some(damaged)) => {
-                *damaged = true;
+        let next = match self.reader.next_record() {
+            Err(error) if self.is_lost || is_damage(&error) => {
+                self.damage = Some(error);
                 None
             }
-            (next, _) => next?,
+            next => next?,
         };
         self.held = next.map(|record| (record, self.reader.offset(), self.reader.last_crc()));
         Ok(())
@@ -63,6 +78,7 @@ impl Cursor {
             offset: end,
             records: self.taken.records + 1,
         };
+        self.sources_end = self.reader.sources_end();
         self.hold_next()?;
         Ok((record, crc))
     }
@@ -94,14 +110,15 @@ pub(super) struct Merge {
 }
 
 impl Merge {
-    /// Read on from `positions`, behind the record of clock `after`.
+    /// Read on from `positions`, behind the record of clock `after`. A record that can't be
+    /// read ends its file ([`Self::damage`]).
     pub(super) fn open(
         positions: impl IntoIterator<Item = (PathBuf, Position)>,
         after: u64,
     ) -> io::Result<Self> {
         let cursors = positions
             .into_iter()
-            .map(|(path, taken)| Cursor::open(path, taken, None))
+            .map(|(path, taken)| Cursor::open(path, taken, false))
             .collect::<io::Result<Vec<_>>>()?;
         Ok(Self::over(cursors, after))
     }
@@ -111,7 +128,7 @@ impl Merge {
     pub(super) fn open_damaged(files: Vec<PathBuf>) -> io::Result<Self> {
         let cursors = files
             .into_iter()
-            .map(|path| Cursor::open(path, Position::default(), Some(false)))
+            .map(|path| Cursor::open(path, Position::default(), true))
             .collect::<io::Result<Vec<_>>>()?;
         Ok(Self::over(cursors, 0))
     }
@@ -119,8 +136,23 @@ impl Merge {
     /// Whether every record of the files has been read, and none of them is damaged. A
     /// record that a crash left half written at the end of a file is none.
     pub(super) fn is_at_the_end(&self) -> bool {
-        let is_damaged = |cursor: &Cursor| cursor.damaged == Some(true);
-        self.order.is_empty() && !self.cursors.iter().any(is_damaged)
+        self.order.is_empty() && self.damage().is_none()
+    }
+
+    /// The first file with a record that can't be read, and why. The merge has every record
+    /// before it, and none behind it in that file.
+    pub(super) fn damage(&self) -> Option<String> {
+        let damaged = |cursor: &Cursor| {
+            let error = cursor.damage.as_ref()?;
+            Some(format!("{}: {error}", cursor.path.display()))
+        };
+        self.cursors.iter().find_map(damaged)
+    }
+
+    /// Up to where the records read so far need the file of sources.
+    pub(super) fn sources_end(&self) -> u64 {
+        let ends = self.cursors.iter().map(|cursor| cursor.sources_end);
+        ends.max().unwrap_or(0)
     }
 
     fn over(cursors: Vec<Cursor>, after: u64) -> Self {

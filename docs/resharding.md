@@ -143,13 +143,24 @@ one: it does not know the note, cuts the log at the marker and logs other
 records at those clocks. A note that cannot be read stops the open, because
 rows are at stake.
 
+Damaged bytes (a wrong checksum, zeros) behind the last flush marker and behind
+such a note end their file there: the disk never confirmed them. The open cuts
+the log at the marker, starts, and prints `ROWS LOST` with the file and what is
+wrong with it, because clients may have been told that writes after that flush
+are stored. Damage before the last marker or the note stops the open and
+nothing is cut: what is lost there can have been confirmed. That is so also if
+the flush of that marker failed and only the markers reached the disk, because
+the log can't tell. Moving the log's folder away then starts a new log over all
+the rows of the shard's files; only deletes since the flush before can be lost. The same holds for
+`sources.wal`, which has the original documents of the rows.
+
 A log that holds no marker for the catalog's rows, and did not start
 over exactly those rows, does not describe that catalog; the open
 refuses and cuts nothing. That is what a log left behind looks like: the
 log of a shard reopened with logging switched back on after rows were
 written without it, or the old generation after a snapshot install
-that crashed before it rotated the log. Move the stale log aside to
-start a new one over the rows the shard holds.
+that crashed before it rotated the log. Move the stale log out of the WAL
+directory to start a new one over the rows the shard holds.
 
 **A log that is gone.** Versions before this one gave a log up when an append
 failed: they renamed its folder to `gen-000003.broken` and went on without one.
@@ -157,6 +168,17 @@ When the newest generation is such a folder, the open begins the next one,
 `gen-000004`, over the rows that the catalog has. It never goes on in the lost
 log, nor in an older one, and changes no file of either. `reshard` refuses the
 folder, and its WAL directory until the shard has been opened.
+
+One case stops the open: a live log beside a newer lost one, for example
+`gen-000000` beside `gen-000001.broken`. Older versions went on in such a log
+after the loss, either in the one before the lost one or in a new one that got
+the first number again because the other folders had been moved away. Then it has
+the shard's last writes. The open passes over it only if a lost log's manifest
+names it as the log before it, with the id that it still has: a log that was
+opened again takes another id with its next record. Otherwise the open refuses,
+names both folders and changes nothing. The shard's log is the one whose files
+were written last. Move the other folder out of the WAL directory, keep it until
+the shard is back, and start again.
 
 Copies of the shard stand in the lost log still. The new manifest therefore says
 in `took_in` how much of that log the shard has. The open compares the lost log

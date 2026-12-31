@@ -132,6 +132,26 @@ impl Trial {
         true
     }
 
+    /// Without its manifest a lost log does not say which older one it went on from. Then a
+    /// start asks for one of them to be moved away.
+    fn removes_a_log_that_no_other_names(&self, is_damaged: bool) {
+        let logs = logs_of(&self.config);
+        if crate::wal::newest_gen(&logs).is_ok() {
+            return;
+        }
+        assert!(is_damaged);
+        NodeServiceImpl::open(self.config.clone(), None)
+            .map(drop)
+            .unwrap_err();
+        for entry in std::fs::read_dir(&logs).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().extension().is_none() {
+                std::fs::remove_dir_all(entry.path()).unwrap();
+            }
+        }
+        crate::wal::newest_gen(&logs).unwrap();
+    }
+
     /// Half of the time the unsealed rows are gone, and others take their numbers.
     fn crashes_without_it(&mut self) {
         if self.random.below(2) == 0 {
@@ -149,6 +169,7 @@ impl Trial {
         let lost = give_up(&self.config, &self.node);
         let records = crate::wal::read_clocked_records(&lost, 0).unwrap();
         let is_damaged = self.damage(&lost);
+        self.removes_a_log_that_no_other_names(is_damaged);
         let files = files_in(&lost);
         self.crashes_without_it();
         self.writes(8);

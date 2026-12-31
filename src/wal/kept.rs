@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use super::fence::FenceLedger;
 use super::merge::{Merge, Position};
+use super::recover::refuse_damage;
 use super::writer::WalWriter;
 use crate::pb::wal::{wal_record, LoggedAddVectors, WalRecord};
 
@@ -124,6 +125,8 @@ pub(crate) struct KeptRows {
     vector_tip: u64,
     document_tip: u64,
     deleted: Vec<u64>,
+    /// Up to where they need the file of sources.
+    sources_end: u64,
     ledger: FenceLedger,
     /// The process ends: they stay what they are until the next one.
     stay: bool,
@@ -157,12 +160,18 @@ impl KeptRows {
             vector_tip: 0,
             document_tip: 0,
             deleted: Vec::new(),
+            sources_end: 0,
             ledger: FenceLedger::reopened(after, sealed_rows),
             stay: false,
             count: Arc::default(),
         };
         while let Some(record) = merge.next_through(note.clock)? {
             kept.track(record);
+        }
+        if merge.last().0 < note.clock {
+            if let Some(damage) = merge.damage() {
+                return Err(refuse_damage(&damage));
+            }
         }
         if merge.last() != (note.clock, note.crc32) {
             eprintln!(
@@ -173,8 +182,13 @@ impl KeptRows {
             return Ok(None);
         }
         kept.ledger.synced_through(note.clock);
+        kept.sources_end = merge.sources_end();
         kept.count = Arc::new(kept.rows());
         Ok(Some((kept, merge.positions())))
+    }
+
+    pub(super) fn sources_end(&self) -> u64 {
+        self.sources_end
     }
 
     fn track(&mut self, record: WalRecord) {

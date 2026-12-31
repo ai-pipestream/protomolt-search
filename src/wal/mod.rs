@@ -37,7 +37,9 @@
 //! reopening node truncates the tail before appending again. Corruption
 //! INSIDE a complete frame (CRC mismatch, seq gap) is a hard error with
 //! the byte offset — and is scoped to the one bucket file it happened
-//! in.
+//! in. A reopening node takes it for the end of the file if it is behind
+//! the last durable point, where nothing says that a sync has succeeded,
+//! and says what is gone.
 
 mod after_loss;
 mod anew;
