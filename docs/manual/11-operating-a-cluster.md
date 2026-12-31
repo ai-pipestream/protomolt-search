@@ -143,6 +143,10 @@ buckets, and up to two beside them. With the default 64 buckets that is:
 Segments and vector images are mapped, not held open, so their number does not
 count. Connections do: one for each client, peer node and coordinator.
 
+A copy that follows the shard reads its log, and each such read opens the log's
+files (66) once more for a moment. With one or two copies the numbers above still
+hold; three that read while the shard is compacted under writes brought it to 328.
+
 A shell, systemd or a container usually starts a process with a soft limit of
 1,024 open files, which a node reaches with fifteen shards at rest or four busy
 ones. Past the limit, flushes and new connections fail with `Too many open

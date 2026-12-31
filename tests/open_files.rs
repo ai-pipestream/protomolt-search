@@ -18,7 +18,7 @@ use pipestream_search::pb::{
     AddDocumentsRequest, AddVectorsRequest, CompactShardRequest, FlushRequest,
 };
 use pipestream_search::test_support::{without_core_files, ForkGuarded as _};
-use tonic::transport::Channel;
+use tonic::{transport::Channel, Code};
 
 use common::mock::start_mock_analysis;
 use common::{fit_calibration, start_empty_node, unit_vectors, BIT_WIDTH, DIM};
@@ -89,6 +89,7 @@ impl Watch {
         let thread = std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 seen.fetch_max(open_below(&below).len(), Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(1));
             }
         });
         Self {
@@ -130,10 +131,13 @@ async fn compact_under_writes(client: &mut NodeServiceClient<Channel>, from: usi
             beside.flush(FlushRequest {}).await.unwrap();
         }
     });
-    client
-        .compact_shard(CompactShardRequest::default())
-        .await
-        .unwrap();
+    // It refuses while the writer's documents wait for their vectors.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while let Err(refused) = client.compact_shard(CompactShardRequest::default()).await {
+        assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
+        assert!(Instant::now() < deadline, "never compacted: {refused}");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
     done.store(true, Ordering::Relaxed);
     writer.await.unwrap();
 }
