@@ -68,10 +68,16 @@ impl NodeAgent {
         self.closed().remove(shard_id);
     }
 
-    /// Fail for a shard that is closed here. Its files stay as they are until
+    /// Fail for a shard that is closed here, or that goes. Its files stay as they are until
     /// it opens or somebody takes them away: a new copy would replace them, and
     /// a removal could delete what is not of this shard.
     pub(super) fn check_not_closed(&self, shard_id: &str) -> Result<(), String> {
+        if self.is_leaving(shard_id) {
+            return Err(format!(
+                "shard {shard_id:?} goes from node {:?}, and something still works on its files",
+                self.inner.config.node_id
+            ));
+        }
         match self.closed().get(shard_id) {
             None => Ok(()),
             Some(shard) => Err(format!(
@@ -96,7 +102,8 @@ impl NodeAgent {
         let here = plan.replicas.iter().filter(|it| &it.node_id == node_id);
         for copy in here.cloned().chain(wanted_copies(node_id, plan)) {
             let shard_id = &copy.shard_id;
-            if served.contains(shard_id) || self.served(shard_id).is_some() {
+            let is_served = served.contains(shard_id) || self.served(shard_id).is_some();
+            if is_served || self.is_leaving(shard_id) {
                 continue;
             }
             let reason = match closed.get(shard_id) {

@@ -54,6 +54,7 @@ fn agent_template(startup: &Startup<'_>) -> NodeConfig {
         vector_mmap: cfg.vector_mmap,
         scan_memory: startup.scan_memory.clone(),
         write_memory: startup.write_memory.clone(),
+        keepalive: cfg.keepalive,
         seal_tail_docs: cfg.seal_tail_docs,
         chunk_blocks: cfg.chunk_blocks,
         share_floors: cfg.share_floors,

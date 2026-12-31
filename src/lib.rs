@@ -103,6 +103,7 @@ pub mod version_check;
 pub mod visibility;
 pub mod vocab;
 pub mod wal;
+mod write_calls;
 
 // Implementation modules exposed for integration tests.
 #[doc(hidden)]

@@ -15,7 +15,7 @@ pub(super) type StreamScanResult = Result<
 >;
 
 pub(super) struct StreamScanCtx {
-    pub state: Arc<RwLock<ShardState>>,
+    pub state: Arc<SharedShard>,
     pub start: StartStreamSearch,
     pub geo_regions: Vec<crate::geo::GeoRegion>,
     pub scan_tx: BacklogTx<StreamSearchResponse>,
