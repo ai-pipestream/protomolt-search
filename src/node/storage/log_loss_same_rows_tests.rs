@@ -3,7 +3,7 @@
 use super::*;
 
 /// Where the row in the log and the one in the shard's files differ.
-const DIFFERENCES: [&str; 12] = [
+const DIFFERENCES: [&str; 13] = [
     "text",
     "vector",
     "column",
@@ -12,6 +12,7 @@ const DIFFERENCES: [&str; 12] = [
     "identity",
     "source",
     "chunk",
+    "chunk without identity",
     "other field",
     "more fields",
     "fewer fields",
@@ -65,6 +66,11 @@ fn other_rows_under_the_same_numbers_are_told_apart() {
     for other in DIFFERENCES {
         let claimed = match other {
             "vector" => claims_of(8, |_| (), |_| ()),
+            "chunk without identity" => claims_of(
+                7,
+                |it| it.identity = None,
+                |it| (it.identity, it.source_chunk_ordinal) = (None, Some(1)),
+            ),
             "other field" => claims_of(7, title("one"), title("two")),
             "more fields" => claims_of(7, |_| (), title("one")),
             "fewer fields" => claims_of(7, title("one"), |_| ()),
