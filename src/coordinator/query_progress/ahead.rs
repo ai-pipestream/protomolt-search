@@ -69,7 +69,8 @@ impl CoordinatorServiceImpl {
         run: impl FnOnce(Self, Versions) -> Run,
     ) -> Result<(Self, Versions, Option<Answer>), Status> {
         let guessed = self.last_looks.steady().filter(|_| !resumed);
-        let Some(mut ahead) = guessed.and_then(|look| self.ahead_at(look, dense)) else {
+        let ahead = guessed.and_then(|look| self.ahead_at(look, dense));
+        let Some(mut ahead) = ahead.filter(|_| self.last_looks.pay()) else {
             let (pinned, reads) = self.look(dense).await?;
             return Ok((pinned, reads, None));
         };
@@ -86,12 +87,12 @@ impl CoordinatorServiceImpl {
             }
         };
         let stands = self.told_as_before(&ahead.look, dense, &pinned, &reads);
-        self.last_looks.guessed(stands);
         crate::metrics::record_query_ahead(!stands);
         if !stands {
             // Dropped here, it stops on the shards before the query asks them again.
             return Ok((pinned, reads, None));
         }
+        self.last_looks.pay_back();
         let publisher = self.query_progress.as_deref();
         let answer = match answer {
             Some(found) => ahead.shown_by(publisher, std::future::ready(found)).await,

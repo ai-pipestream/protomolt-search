@@ -114,8 +114,10 @@ it.
   left of its time. That happens once at most.
 - **A shard that is down or silent, or a replica that answers for its primary,** counts
   as moved, and so does a shard that is still bringing back rows.
-- **Under writes the coordinator holds back.** After a dropped run twice as many probes
-  in a row have to agree, up to 64, and after a run that counted half as many.
+- **Under writes the coordinator holds back,** because a dropped run is work the shards
+  could have done for other queries. Each run is paid for and paid back when it counts.
+  64 queries earn one, and 16 can be saved up. So one write drops 16 runs at the most,
+  and over time no more than one query in 64 searches for nothing.
 - **A `QueryStream` shows no row** before the versions are confirmed.
 - **Not for every query:** a page asked for with a cursor, a query with the beginning
   of a word, one beside a relay (which names no rows) and one over a clustered vector

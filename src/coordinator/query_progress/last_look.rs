@@ -6,8 +6,12 @@ use std::sync::Mutex;
 use super::super::dense_execution::BackendsAtPin;
 use super::*;
 
-/// The most looks in a row that have to agree after guesses that failed.
-const MOST_LOOKS: u32 = 64;
+/// How many queries it takes to earn a search that may turn out to be for nothing. So of
+/// what the shards do, one part in this many is lost to dropped searches at the most.
+const QUERIES_A_DROPPED_SEARCH: u32 = 64;
+
+/// How many such searches can be saved up. A single write drops all that are under way.
+const MOST_SAVED: u32 = 16;
 
 /// The copy that was read of each shard, and the version it told.
 pub(super) type Versions = Vec<(String, StatsClaim)>;
@@ -23,10 +27,10 @@ pub(super) struct Look {
 
 struct Looks {
     last: Look,
-    /// How many looks in a row told what the one before them did.
-    agreed: u32,
-    /// How many have to, before a query searches at what they told.
-    wanted: u32,
+    /// Whether that look told what the one before it did.
+    agreed: bool,
+    /// What the queries earned, in parts of a search.
+    saved: u32,
 }
 
 /// Shared by every request of one coordinator.
@@ -36,8 +40,8 @@ impl Default for LastLooks {
     fn default() -> Self {
         Self(Mutex::new(Looks {
             last: Look::default(),
-            agreed: 0,
-            wanted: 1,
+            agreed: false,
+            saved: MOST_SAVED * QUERIES_A_DROPPED_SEARCH,
         }))
     }
 }
@@ -47,40 +51,48 @@ impl LastLooks {
         self.0.lock().expect("last looks poisoned")
     }
 
-    /// The versions to search at, when they held still for long enough.
+    /// The versions to search at, when the last two looks agree on them.
     pub(super) fn steady(&self) -> Option<Look> {
         let looks = self.looks();
-        (looks.agreed >= looks.wanted).then(|| looks.last.clone())
+        looks.agreed.then(|| looks.last.clone())
     }
 
     /// Note what a query heard. `None` when a shard did not answer for itself: nothing
-    /// can be guessed of it, so the count starts anew.
+    /// can be guessed of it until two more looks agree.
     pub(super) fn heard(&self, look: Option<Look>) {
         let mut looks = self.looks();
+        looks.earn(1);
         let Some(mut look) = look else {
             looks.last = Look::default();
-            looks.agreed = 0;
+            looks.agreed = false;
             return;
         };
-        if look.versions == looks.last.versions {
-            looks.agreed = looks.agreed.saturating_add(1);
+        looks.agreed = look.versions == looks.last.versions;
+        if looks.agreed {
             // A query without a vector clause asks for no backends.
             look.backends = look.backends.or_else(|| looks.last.backends.take());
-        } else {
-            looks.agreed = 0;
         }
         looks.last = look;
     }
 
-    /// Note whether the versions a query searched at were still those of the shards. A
-    /// search dropped for nothing costs every shard more than the wait it was to save,
-    /// so each miss doubles the looks that have to agree, and each hit halves them.
-    pub(super) fn guessed(&self, right: bool) {
+    /// Whether a query may search before it has asked. It pays for the search, which is
+    /// lost when the versions moved: on a busy fleet the shards had other work to do.
+    pub(super) fn pay(&self) -> bool {
         let mut looks = self.looks();
-        looks.wanted = match right {
-            true => (looks.wanted / 2).max(1),
-            false => (looks.wanted * 2).min(MOST_LOOKS),
-        };
+        let left = looks.saved.checked_sub(QUERIES_A_DROPPED_SEARCH);
+        looks.saved = left.unwrap_or(looks.saved);
+        left.is_some()
+    }
+
+    /// Give back what a query paid for a search that counts.
+    pub(super) fn pay_back(&self) {
+        self.looks().earn(QUERIES_A_DROPPED_SEARCH);
+    }
+}
+
+impl Looks {
+    fn earn(&mut self, parts: u32) {
+        self.saved = (self.saved + parts).min(MOST_SAVED * QUERIES_A_DROPPED_SEARCH);
     }
 }
 
@@ -117,27 +129,32 @@ mod tests {
         assert_eq!(epoch(&looks), None, "a shard was away in between");
     }
 
+    /// How many queries may search ahead now, one beside the other.
+    fn paid(looks: &LastLooks) -> u32 {
+        (0..).take_while(|_| looks.pay()).count() as u32
+    }
+
     #[test]
-    fn each_miss_doubles_the_looks_that_have_to_agree() {
+    fn a_search_for_nothing_is_earned_by_other_queries() {
         let looks = LastLooks::default();
-        let looks_until_steady = |version| {
-            looks.heard(look(version));
-            let mut agreed = 0;
-            while epoch(&looks).is_none() {
-                looks.heard(look(version));
-                agreed += 1;
-            }
-            agreed
-        };
-        assert_eq!(looks_until_steady(1), 1);
-        looks.guessed(false);
-        looks.guessed(false);
-        assert_eq!(looks_until_steady(2), 4);
-        (0..9).for_each(|_| looks.guessed(false));
-        assert_eq!(looks_until_steady(3), MOST_LOOKS);
-        looks.guessed(true);
-        assert_eq!(looks_until_steady(4), MOST_LOOKS / 2);
-        (0..9).for_each(|_| looks.guessed(true));
-        assert_eq!(looks_until_steady(5), 1);
+        assert_eq!(paid(&looks), MOST_SAVED, "one write drops them all");
+        (1..QUERIES_A_DROPPED_SEARCH).for_each(|n| looks.heard(look(n.into())));
+        assert_eq!(paid(&looks), 0, "one query is missing");
+        looks.heard(None);
+        assert_eq!(paid(&looks), 1);
+    }
+
+    #[test]
+    fn a_search_that_counts_costs_nothing() {
+        let looks = LastLooks::default();
+        assert_eq!(paid(&looks), MOST_SAVED);
+        looks.pay_back();
+        for _ in 0..100 {
+            assert!(looks.pay());
+            looks.pay_back();
+        }
+        assert_eq!(paid(&looks), 1);
+        (0..2 * MOST_SAVED).for_each(|_| looks.pay_back());
+        assert_eq!(paid(&looks), MOST_SAVED, "no more is saved up");
     }
 }

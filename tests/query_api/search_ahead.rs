@@ -255,7 +255,6 @@ fn filtered(selection: SelectionQuery, cel: &str) -> SelectionQuery {
     };
     let filter = SelectionQuery {
         node: Some(selection_query::Node::Filter(filter)),
-        ..Default::default()
     };
     composite(SelectionOperator::And, vec![selection, filter], None)
 }
