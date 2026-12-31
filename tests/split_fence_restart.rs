@@ -27,6 +27,8 @@ use pipestream_search::test_support::{without_core_files, ForkGuarded as _};
 use tonic::transport::Channel;
 
 const BIN: &str = env!("CARGO_BIN_EXE_pipestream-search");
+/// The embedding model of the shard.
+const MODEL: &str = "split-fence-unit-vectors";
 const LISTENING: &str = "NodeService listening on";
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -63,8 +65,8 @@ fn spawn(scratch: &Path, data_dir: &Path, port: u16, control: u16) -> Node {
         .arg(format!("--advertise-addr=127.0.0.1:{port}"))
         .arg("--vector-field=vector")
         .arg("--analysis-addr=native")
+        .arg(format!("--vector-embedding-model={MODEL}"))
         .args([
-            "--vector-embedding-model=split-fence-unit-vectors",
             "--vector-embedding-dims=8",
             "--vector-embedding-similarity=dot_product",
             "--vector-embedding-normalize=false",
@@ -112,7 +114,7 @@ async fn a_split_source_refuses_writes_after_a_restart() {
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
             vec![0.5; 8],
             8,
-            pipestream_search::harness::TEST_MODEL,
+            MODEL,
         )]))
         .await
         .expect_err("a write into the split-out source is refused");
@@ -148,14 +150,11 @@ async fn a_shard_with_no_split_marker_is_not_fenced() {
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
             vec![0.5; 8],
             8,
-            pipestream_search::harness::TEST_MODEL,
+            MODEL,
         )]))
         .await;
-    assert_eq!(
-        write.map(|r| r.into_inner().added).ok(),
-        Some(1),
-        "the write is taken"
-    );
+    let added = write.expect("the write is taken").into_inner().added;
+    assert_eq!(added, 1);
     drop(node);
     let _ = std::fs::remove_dir_all(&scratch);
 }
@@ -236,13 +235,14 @@ async fn loaded_with_one_delete(client: &mut NodeServiceClient<Channel>, image: 
 
 /// The node service calls that change nothing: reads, searches, health,
 /// exports and the log feed.
-const READS: [&str; 31] = [
+const READS: [&str; 32] = [
     "AggregateShard",
     "Bm25PhraseQuery",
     "Bm25Query",
     "Bm25QueryStream",
     "Bm25Rescore",
     "BrowseShard",
+    "CheckBackendRows",
     "EvaluateBoolean",
     "ExactVectorRescore",
     "ExpandParents",

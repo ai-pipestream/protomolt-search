@@ -125,6 +125,12 @@ pub fn assert_all_fenced(results: Vec<(&'static str, Outcome)>, reason: &str) {
             error.message().contains("ingest is fenced"),
             "{call}: {error:?}"
         );
-        assert!(error.message().contains(reason), "{call}: {error:?}");
+        // The primary takes no image over its rows, whether a split runs or not.
+        let is_the_primary =
+            call == "InstallSnapshotFrom" && error.message().contains("this copy is the primary");
+        assert!(
+            is_the_primary || error.message().contains(reason),
+            "{call}: {error:?}"
+        );
     }
 }

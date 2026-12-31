@@ -186,7 +186,7 @@ async fn a_stream_open_across_the_split_is_refused_or_reaches_a_child() {
         tokio::task::yield_now().await;
     }
     // The split fences the source; with the stream open it may wait.
-    let first = split.agent.run_once().await;
+    let mut pass = split.agent.run_once().await;
     let row = AddDocumentsRequest {
         text: format!("{} latearrival", doc_text(0)),
         analysis: Some(body_spec()),
@@ -195,13 +195,32 @@ async fn a_stream_open_across_the_split_is_refused_or_reaches_a_child() {
     rows.send(row).await.unwrap();
     drop(rows);
     let answer = call.await.unwrap();
+    if let Ok(added) = &answer {
+        // The split waits for the vector of the row.
+        let vector = AddVectorsRequest::vectors_only(
+            unit_vectors(1, DIM, 1),
+            DIM as u32,
+            pipestream_search::harness::TEST_MODEL,
+        );
+        let vector = vector.beside(added.get_ref().first_row.clone());
+        let mut request = Request::new(tokio_stream::iter([vector]));
+        request.metadata_mut().insert_bin(
+            pipestream_search::replication::STABLE_KEYS_METADATA,
+            stable_metadata(b"case-late"),
+        );
+        client(&split.addr)
+            .await
+            .add_vectors(request)
+            .await
+            .unwrap();
+    }
     let limit = tokio::time::Instant::now() + Duration::from_secs(30);
     while split.agent.shard_ids() != ["s0-0", "s0-1"] {
         assert!(
             tokio::time::Instant::now() < limit,
-            "split did not end: {first:?}"
+            "split did not end: {pass:?}"
         );
-        let _ = split.agent.run_once().await;
+        pass = split.agent.run_once().await;
     }
     let children: u64 = children_docs(&split.control).await;
     match answer {
@@ -212,7 +231,7 @@ async fn a_stream_open_across_the_split_is_refused_or_reaches_a_child() {
         Ok(_) => assert_eq!(
             children,
             DOCS as u64 + 1,
-            "an acknowledged row is in no child (split pass: {first:?})"
+            "an acknowledged row is in no child (split pass: {pass:?})"
         ),
     }
 }
@@ -244,7 +263,7 @@ async fn a_vector_stream_open_across_the_split_is_refused_or_reaches_its_child()
     {
         tokio::task::yield_now().await;
     }
-    let first = split.agent.run_once().await;
+    let mut pass = split.agent.run_once().await;
     let corpus = unit_vectors(DOCS + 1, DIM, 0x5EED_CA11);
     let vector = corpus[DOCS * DIM..].to_vec();
     let vectors =
@@ -256,9 +275,9 @@ async fn a_vector_stream_open_across_the_split_is_refused_or_reaches_its_child()
     while split.agent.shard_ids() != ["s0-0", "s0-1"] {
         assert!(
             tokio::time::Instant::now() < limit,
-            "split did not end: {first:?}"
+            "split did not end: {pass:?}"
         );
-        let _ = split.agent.run_once().await;
+        pass = split.agent.run_once().await;
     }
     let at = pipestream_search::coordinator::stable_routing_hash(key.as_bytes());
     let plan = reconcile(&split.control).await;
@@ -296,7 +315,7 @@ async fn a_vector_stream_open_across_the_split_is_refused_or_reaches_its_child()
         Ok(_) => {
             assert!(
                 best >= 0.9,
-                "an acknowledged vector is not in {owner_addr} ({best}, split pass: {first:?})"
+                "an acknowledged vector is not in {owner_addr} ({best}, split pass: {pass:?})"
             );
             assert_eq!(vectors, DOCS as u64 + 1, "{owner:?}");
         }
