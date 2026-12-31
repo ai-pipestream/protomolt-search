@@ -431,6 +431,7 @@ const CALLS: [&str; 12] = [
 
 impl Fleet {
     /// Three primaries are silent, to all calls or only to `rpc`, or stop as [`STALLS`] says.
+    /// The replicas of the other two are silent as well.
     async fn waits_once(&self, by: By, (stream, heard): (bool, bool), rpc: Option<&'static str>) {
         let case = format!("{by:?}, stream {stream}, heard {heard}, {rpc:?}");
         let over = self.over_shards(stream);
@@ -446,10 +447,15 @@ impl Fleet {
                 None => silent.freeze(),
             }
         }
+        // The primaries that answer have silent replicas: they are to be read, not given up
+        // with the silent ones.
+        for shard in [2, 4] {
+            self.copies[1][shard].freeze();
+        }
         let began = tokio::time::Instant::now();
         let answer = by.ask(&over, &self.vectors).await;
         let waited = began.elapsed();
-        self.copies[0].iter().for_each(Faults::heal);
+        self.copies.iter().flatten().for_each(Faults::heal);
         assert_eq!(answer.expect(&case), whole, "{case}");
         assert!(waited < WAIT * 3 / 2, "{case}: {waited:?}");
     }
