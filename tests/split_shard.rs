@@ -152,7 +152,9 @@ async fn add_vector_keyed(addr: &str, i: usize) -> Result<(), tonic::Status> {
         pipestream_search::replication::STABLE_KEYS_METADATA,
         stable_metadata(key.as_bytes()),
     );
-    client(addr).await.add_vectors(request).await?;
+    let mut client = client(addr).await;
+    let vectors = pipestream_search::harness::beside(&client, request).await;
+    client.add_vectors(vectors).await?;
     Ok(())
 }
 

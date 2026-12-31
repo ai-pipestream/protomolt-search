@@ -4,8 +4,8 @@ use tonic::Code;
 
 use super::*;
 use crate::pb::QueryIssueReason::{ReplicaFailover, ShardTimeout, ShardUnavailable, StartedOver};
-use crate::pb::{Bm25SearchResponse, QueryIssueReason, QueryStage};
-use crate::query_status::both_failed;
+use crate::pb::{Bm25SearchResponse, QueryCoverage, QueryIssue, QueryIssueReason, QueryStage};
+use crate::query_status::{both_failed, lacks_a_child_status};
 
 /// What one run of the search does: loses shards, or fails.
 type Run = fn(&CoordinatorServiceImpl) -> Result<(), Status>;
@@ -78,6 +78,30 @@ fn lose_last(run: &CoordinatorServiceImpl) -> Result<(), Status> {
     lose(run, 2, Status::unavailable("gone too"))
 }
 
+/// The first shard is a relay that scans without one of its three children.
+fn scan_without_a_child(run: &CoordinatorServiceImpl) -> Result<(), Status> {
+    let coverage = QueryCoverage {
+        shards_planned: 3,
+        shards_complete: 2,
+        shards_missing: 1,
+        ..Default::default()
+    };
+    let lost = QueryIssue {
+        reason: ShardUnavailable as i32,
+        shard: Some(1),
+        ..Default::default()
+    };
+    run.first_read_told(0, Some(coverage), vec![lost])?;
+    run.shard_answered(ShardReport {
+        shard: 0,
+        stage: QueryStage::Dense,
+        rows: 1,
+        elapsed: Duration::ZERO,
+        by_replica: false,
+    });
+    Ok(())
+}
+
 fn whole(_: &CoordinatorServiceImpl) -> Result<(), Status> {
     Ok(())
 }
@@ -92,7 +116,7 @@ async fn the_second_run_reads_the_other_copy_alone_in_what_is_left_of_the_time()
     for asks in [partial(), strict()] {
         let (answer, runs) = serve(&fleet(), asks, &[lose_first, whole]).await;
         let answer = answer.unwrap();
-        assert_eq!(answer.shards_short(), 0);
+        assert_eq!(answer.shards_complete(), 3);
         let told = [(Some(0), ReplicaFailover), (Some(0), StartedOver)];
         let mut found = reasons(&answer);
         found.sort_by_key(|(_, reason)| *reason as i32);
@@ -186,15 +210,13 @@ async fn of_two_partial_answers_the_caller_gets_the_one_that_lacks_less() {
     };
     let (answer, runs) = serve(&fleet(), partial(), &[lose_first, worse]).await;
     let answer = answer.unwrap();
-    assert_eq!((runs.len(), answer.shards_short()), (2, 1));
+    assert_eq!((runs.len(), answer.shards_complete()), (2, 2));
     let told = [(Some(0), ShardUnavailable), (Some(0), StartedOver)];
     assert_eq!(reasons(&answer), told, "the first run's, and the word");
 
-    // Lacking as much, the second's is as good, and the copy is known to answer.
-    let (answer, _) = serve(&fleet(), partial(), &[lose_first, lose_last]).await;
-    let answer = answer.unwrap();
-    assert_eq!(answer.shards_short(), 1);
-    assert!(reasons(&answer).contains(&(Some(2), ShardUnavailable)));
+    // An answer in hand is not given up for one that has no more shards.
+    let (answer, runs) = serve(&fleet(), partial(), &[lose_first, lose_last]).await;
+    assert_eq!((runs.len(), reasons(&answer.unwrap())), (2, told.to_vec()));
 }
 
 /// Whoever sees a part of the data learns that the search started over, and
@@ -226,7 +248,7 @@ async fn a_second_run_that_does_not_end_leaves_time_for_the_first_answer() {
     let asked = Instant::now();
     let (answer, runs) = serve(&fleet(), asks, &[lose_first]).await;
     assert!(asked.elapsed() < limit, "{:?}", asked.elapsed());
-    assert_eq!((runs.len(), answer.unwrap().shards_short()), (2, 1));
+    assert_eq!((runs.len(), answer.unwrap().shards_complete()), (2, 2));
 }
 
 #[tokio::test]
@@ -243,7 +265,7 @@ async fn a_shard_lost_without_another_copy_stays_out_of_the_second_run() {
     };
     let (answer, runs) = serve(&fleet(), partial(), &[both, second]).await;
     let answer = answer.unwrap();
-    assert_eq!((runs.len(), answer.shards_short()), (2, 1));
+    assert_eq!((runs.len(), answer.shards_complete()), (2, 2));
     let told = reasons(&answer);
     assert!(told.contains(&(Some(2), ShardTimeout)), "{told:?}");
     assert!(told.contains(&(Some(0), StartedOver)), "{told:?}");
@@ -254,9 +276,9 @@ async fn a_shard_lost_without_another_copy_stays_out_of_the_second_run() {
 #[tokio::test]
 async fn the_other_copy_is_the_one_the_run_did_not_read() {
     let on_replica: Run = |run| {
-        let copies = ["http://a2", "http://b", "http://c"].map(String::from);
-        run.entered()?.reads_copies(&copies);
-        lose_first(run)
+        let mut on_replica = run.clone();
+        on_replica.node_addrs[0] = "http://a2".into();
+        lose_first(&on_replica)
     };
     let (answer, runs) = serve(&fleet(), strict(), &[on_replica, whole]).await;
     assert_eq!(reasons(&answer.unwrap()), [(Some(0), StartedOver)]);
@@ -310,6 +332,64 @@ async fn a_shard_the_search_does_without_keeps_no_second_run_away() {
     }
 }
 
+/// Two shards have failed, and a run ends with the first that does: each run goes on to
+/// the other copy of one more, and stays with it.
+#[tokio::test]
+async fn a_search_without_an_answer_goes_on_while_a_shard_has_another_copy() {
+    let lose_second: Run = |run| lose(run, 1, Status::unavailable("gone too"));
+    let orders = [
+        ([lose_first as Run, lose_second], [0, 1]),
+        ([lose_second, lose_first], [1, 0]),
+    ];
+    for ([one, two], order) in orders {
+        let (answer, runs) = serve(&fleet(), strict(), &[one, two, whole]).await;
+        assert_eq!(runs.len(), 3);
+        let copies = ["http://a2", "http://b2"];
+        assert_eq!(runs[1].node_addrs[order[0]], copies[order[0]]);
+        assert_eq!(runs[2].node_addrs[..2], copies);
+        let mut told = reasons(&answer.unwrap());
+        told.retain(|(_, reason)| *reason == StartedOver);
+        told.sort_by_key(|(shard, _)| *shard);
+        assert_eq!(told, [(Some(0), StartedOver), (Some(1), StartedOver)]);
+        // Both copies of one failed.
+        let (answer, runs) = serve(&fleet(), strict(), &[one, one, whole]).await;
+        assert_eq!((answer.is_err(), runs.len()), (true, 2));
+    }
+}
+
+/// However many runs there were, the error names the first failure and the last, and each
+/// once.
+#[tokio::test]
+async fn a_search_that_no_run_answered_names_the_first_failure_and_the_last() {
+    let lose_second: Run = |run| lose(run, 1, Status::resource_exhausted("too busy"));
+    let (answer, runs) = serve(&fleet(), strict(), &[lose_first, lose_second, lose_last]).await;
+    let error = answer.unwrap_err();
+    assert_eq!((runs.len(), error.code()), (3, Code::Unavailable));
+    let told = "gone; the search started over 2 times on other copies, the last time: gone too";
+    assert_eq!(error.message(), told);
+    let (answer, _) = serve(&fleet(), strict(), &[lose_first, lose_last]).await;
+    let told = "gone; the search started over on the shard's other copy: gone too";
+    assert_eq!(answer.unwrap_err().message(), told);
+}
+
+/// A copy that is too busy starts one more run. The next copy that fails starts none, or
+/// a fleet that is too busy would get a run from each search for each of its shards.
+#[tokio::test]
+async fn a_copy_that_is_too_busy_starts_one_more_run() {
+    let busy: Run = |run| lose(run, 0, Status::resource_exhausted("busy"));
+    let busy_too: Run = |run| lose(run, 1, Status::resource_exhausted("busy too"));
+    let gone_too: Run = |run| lose(run, 1, Status::unavailable("gone too"));
+    for next in [busy_too, gone_too] {
+        let (answer, runs) = serve(&fleet(), strict(), &[busy, next, whole]).await;
+        assert_eq!((answer.is_err(), runs.len()), (true, 2));
+    }
+    let (answer, runs) = serve(&fleet(), strict(), &[busy, whole]).await;
+    assert_eq!((answer.is_ok(), runs.len()), (true, 2));
+    // The first run failed for another reason, so the second may start one.
+    let (answer, runs) = serve(&fleet(), strict(), &[lose_first, busy_too, whole]).await;
+    assert_eq!((answer.is_ok(), runs.len()), (true, 3));
+}
+
 /// Two shards end the search, and only one has another copy. The second run gives
 /// a partial answer, to whoever takes one.
 #[tokio::test]
@@ -323,8 +403,8 @@ async fn one_shard_with_another_copy_is_enough_for_a_partial_answer() {
         let (answer, runs) = serve(&fleet(), asks, &[both, lose_last]).await;
         assert_eq!(runs.len(), count);
         assert_eq!(
-            answer.ok().map(|it| it.shards_short()),
-            (count == 2).then_some(1)
+            answer.ok().map(|it| it.shards_complete()),
+            (count == 2).then_some(2)
         );
     }
 }
@@ -350,6 +430,68 @@ async fn a_search_refused_after_it_lost_a_shard_stays_refused() {
     }
 }
 
+/// Two relays over the same shards: one lost some, and the other refuses because it is in
+/// another state. The part that the first one has is asked for, wherever the refusal came.
+#[tokio::test]
+async fn a_copy_that_refuses_leaves_the_search_to_the_part_of_the_other() {
+    fn short() -> Status {
+        lacks_a_child_status(Status::unavailable("a child is gone"), 2)
+    }
+    fn refusal() -> Status {
+        Status::failed_precondition("it lacks rows")
+    }
+    let lacks: Run = |run| lose(run, 0, short());
+    let refuses: Run = |run| lose(run, 0, refusal());
+    let both: Run = |run| lose(run, 0, both_failed(0, &short(), &refusal()));
+    // The scan beside a read has a part already, which goes when the read ends the run.
+    let scanned: Run = |run| {
+        scan_without_a_child(run)?;
+        lose(run, 0, refusal())
+    };
+    for (runs, read, shards) in [
+        (
+            &[lacks, refuses, whole][..],
+            &["http://a", "http://a2", "http://a"][..],
+            3,
+        ),
+        (&[both, whole], &["http://a", "http://a"], 3),
+        (
+            &[scanned, refuses, whole],
+            &["http://a", "http://a2", "http://a"],
+            // The scan told how many shards the relay stands for.
+            5,
+        ),
+    ] {
+        let (answer, seen) = serve(&fleet(), partial(), runs).await;
+        let at: Vec<_> = seen.iter().map(|run| &run.node_addrs[0][..]).collect();
+        assert_eq!(at, read);
+        assert_eq!(answer.unwrap().shards_complete(), shards);
+        assert!(seen.last().unwrap().may_list_partly(0));
+    }
+    // A search that wants every shard has no use for a part, and a request that is
+    // refused as such is refused.
+    let (answer, seen) = serve(&fleet(), strict(), &[both, whole]).await;
+    assert_eq!(
+        (answer.unwrap_err().code(), seen.len()),
+        (Code::FailedPrecondition, 1)
+    );
+    // Rows that come back are a state of the copy as well. A version that has moved on is
+    // not, and says that the search has to be asked again.
+    let forbids: Run = |run| lose(run, 0, Status::permission_denied("no"));
+    let moved: Run = |run| {
+        let moved = crate::stats_identity::stale_stats_epoch_status("moved");
+        lose(run, 0, moved)
+    };
+    let coming_back: Run = |run| {
+        let told = crate::pb::RowsComingBack { rows: 1, shards: 1 };
+        lose(run, 0, told.refusal(0, "http://a2"))
+    };
+    for (second, runs) in [(forbids, 2), (moved, 2), (coming_back, 3)] {
+        let (_, seen) = serve(&fleet(), partial(), &[lacks, second, whole]).await;
+        assert_eq!(seen.len(), runs);
+    }
+}
+
 /// The second run keeps the counts of the shards it reads where the first did, and
 /// what it learns of the other copy stays out of later searches.
 #[tokio::test]
@@ -372,4 +514,34 @@ async fn the_second_run_remembers_no_counts_of_the_copy_that_failed() {
     assert_eq!(known(&runs[1]), [None, four, four]);
     runs[1].stats_cache.note_version(0, version(9));
     assert_eq!(known(&service), [four; 3]);
+}
+
+/// The run asked the replica first, as one does that a pass before it had read there. Its
+/// failure is the replica's, so the primary is the copy that is left.
+#[tokio::test]
+async fn a_failure_of_the_replica_leaves_the_primary() {
+    let by_replica: Run = |run| {
+        let gone = Status::unavailable("gone");
+        let keeping = crate::coordinator::request_entry::KeptRows {
+            held: Vec::new(),
+            rows: 0,
+            elapsed: Duration::ZERO,
+            by_replica: true,
+        };
+        let goes_on = run.lose_shard_keeping(0, QueryStage::Dense, &gone, keeping);
+        goes_on.then_some(()).ok_or(gone)
+    };
+    let both: Run = |run| {
+        let gone = Status::unavailable("gone");
+        run.entered()?.copy_failed(0, "http://a", &gone);
+        run.entered()?.copy_failed(0, "http://a2", &gone);
+        lose(run, 0, gone)
+    };
+    for asks in [strict(), partial()] {
+        let (answer, runs) = serve(&fleet(), asks, &[by_replica, whole]).await;
+        assert!(answer.is_ok());
+        assert_eq!(runs[1].node_addrs[0], "http://a");
+        let (_, runs) = serve(&fleet(), asks, &[both, whole]).await;
+        assert_eq!(runs.len(), 1, "no copy is left");
+    }
 }

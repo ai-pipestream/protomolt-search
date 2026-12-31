@@ -1,6 +1,8 @@
 //! Per-shard dispatch of the hybrid legs and local fusion requests.
 
 use super::super::hybrid_context::{local_fusion_request, HybridRound, ShardVectorRead};
+use super::super::lexical_round::ignored_left_out;
+use super::raw_legs::VectorLeg;
 use super::*;
 use crate::pb::QueryStage;
 
@@ -75,9 +77,11 @@ impl CoordinatorServiceImpl {
         round: HybridRound<'_>,
         mask: Option<&crate::placement::ShardMask>,
         admission: &Option<Arc<crate::vector_read::VectorReadBarrier>>,
-        lexical_only: bool,
+        vector_leg: VectorLeg,
     ) -> Result<Vec<HybridTask<crate::pb::ShardLegsResponse>>, Status> {
         let query = round.query();
+        let clustered = vector_leg == VectorLeg::Clustered;
+        let lexical_only = vector_leg != VectorLeg::WithLexical;
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         let deadline = self.fanout_deadline();
         for (shard, node) in self.node_addrs.iter().enumerate() {
@@ -99,6 +103,13 @@ impl CoordinatorServiceImpl {
                 lexical_only,
                 false,
             );
+            // The rows of a clustered provider are of every shard, those below a
+            // relay among them, so there the relay answers for all or is lost.
+            if !clustered {
+                request.left_out = self.scan_left_out(shard);
+                request.allow_partial_results = self.may_list_partly(shard);
+            }
+            let names_any = !request.left_out.is_empty();
             request.caller_timeout_ms = Some(self.fanout_timeout_ms());
             request.ask_every_child = self.asks_every_shard;
             let mut client = self.node_client(node)?;
@@ -107,7 +118,11 @@ impl CoordinatorServiceImpl {
                 let started = std::time::Instant::now();
                 let call = client.shard_legs(request);
                 let reply = asked.answer("hybrid shard legs", call).await;
-                (started.elapsed(), reply)
+                let heeded = reply.and_then(|legs| match names_any && !legs.left_out_heeded {
+                    true => Err(ignored_left_out(shard as u32)),
+                    false => Ok(legs),
+                });
+                (started.elapsed(), heeded)
             });
             tasks.push((shard, task));
         }

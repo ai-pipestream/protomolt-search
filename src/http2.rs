@@ -17,6 +17,39 @@ pub use channel::Channel;
 #[cfg(feature = "net")]
 pub use tcp::OnlyConnection;
 
+/// Why a request failed of which its peer has taken nothing.
+#[cfg(feature = "net")]
+#[derive(Debug)]
+struct NeverTaken(Box<dyn std::error::Error + Send + Sync>);
+
+#[cfg(feature = "net")]
+impl std::fmt::Display for NeverTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[cfg(feature = "net")]
+impl std::error::Error for NeverTaken {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
+/// Whether the peer has taken nothing of the request that failed with `status`: no
+/// connection came up, or the one there was took no more. `false` when that is not known.
+#[cfg(feature = "net")]
+pub(crate) fn was_never_taken(status: &tonic::Status) -> bool {
+    let first = std::error::Error::source(status);
+    std::iter::successors(first, |error| error.source()).any(|error| error.is::<NeverTaken>())
+}
+
+/// Without a network there is no connection that could break before a call is taken.
+#[cfg(not(feature = "net"))]
+pub(crate) fn was_never_taken(_status: &tonic::Status) -> bool {
+    false
+}
+
 /// How a process finds out that the machine at the other end of a connection is
 /// gone. A client that closes its connection is noticed at once; one that lost its power or its
 /// network says nothing, and its streams would stay open, with everything

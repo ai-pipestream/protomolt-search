@@ -1,20 +1,23 @@
 //! Request-owned shard capability discovery.
 use super::dense_execution::is_configured_ann;
 use super::health_ledger::HealthLedger;
+use super::shard_asks::FailedCopy;
 use super::CoordinatorServiceImpl;
+use crate::pb::{GetVectorBackendRequest, GetVectorBackendResponse, QueryIssue, QueryIssueReason};
+use crate::query_status::both_failed;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinSet;
-use tonic::Status;
+use tonic::{Code, Status};
 
 /// What one shard's capability probe found.
 enum Probed {
-    Backend(String, Box<crate::pb::GetVectorBackendResponse>),
+    Backend(String, Box<GetVectorBackendResponse>),
     /// The shard refused or failed the probe. Its fan-out call reports why.
     Unknown,
-    /// No copy of the shard said anything within the shard timeout.
-    Silent(String),
+    /// No copy of the shard said anything within the shard timeout, or one is a relay
+    /// that waited as long for a node below it.
+    Silent(String, Status),
 }
 
 /// Dropping the owner aborts outstanding RPCs. Relay request owners also
@@ -22,7 +25,9 @@ enum Probed {
 pub(crate) struct ShardVectorRowProbe {
     tasks: JoinSet<Probed>,
     observed: Vec<(String, u64)>,
-    silent: Vec<String>,
+    silent: Vec<(String, Status)>,
+    /// Relays that answered without a node below them.
+    short: Vec<(String, Box<GetVectorBackendResponse>)>,
     cache: Arc<Mutex<HashMap<String, u64>>>,
     /// Where each answering shard's leaf shard count is kept, and whether
     /// it walks a graph.
@@ -35,6 +40,10 @@ impl ShardVectorRowProbe {
     pub(crate) async fn wait(&mut self) {
         while let Some(result) = self.tasks.join_next().await {
             match result {
+                Ok(Probed::Backend(addr, backend)) if !backend.issues.is_empty() => {
+                    // Its rows are not those of later requests.
+                    self.short.push((addr, backend));
+                }
                 Ok(Probed::Backend(addr, backend)) => {
                     self.ledger.leaves_reported(&addr, backend.leaf_shards);
                     if let Some(descriptor) = &backend.descriptor {
@@ -43,7 +52,7 @@ impl ShardVectorRowProbe {
                         self.observed.push((addr, backend.num_vectors));
                     }
                 }
-                Ok(Probed::Silent(addr)) => self.silent.push(addr),
+                Ok(Probed::Silent(addr, error)) => self.silent.push((addr, error)),
                 Ok(Probed::Unknown) | Err(_) => {}
             }
         }
@@ -69,49 +78,66 @@ impl ShardVectorRowProbe {
 /// answer never changes what the fan-out is told about it. A shard is
 /// silent only when neither copy said anything by then. Once one copy has
 /// failed, the shard is left to its fan-out call, whether the other copy
-/// ends in time or not; that call may ask other copies than the probe did.
+/// ends in time or not; that call may ask other copies than the probe did. Not so
+/// when a copy is a relay that gave up a silent node, and the other has no answer
+/// either: that call would wait for the node once more.
 async fn probe_backend(
-    addr: String,
+    (shard, addr): (usize, String),
     primary: crate::link::NodeLink,
     replica: Option<crate::link::NodeLink>,
+    request: GetVectorBackendRequest,
     deadline: tokio::time::Instant,
 ) -> Probed {
-    let ask = |mut link: crate::link::NodeLink| async move {
-        link.get_vector_backend(crate::pb::GetVectorBackendRequest::default())
-            .await
-            .map(tonic::Response::into_inner)
+    let ask = |mut link: crate::link::NodeLink| {
+        let request = request.clone();
+        async move {
+            let answer = link.get_vector_backend(request).await;
+            answer.map(tonic::Response::into_inner)
+        }
     };
-    let heard = AtomicBool::new(false);
+    let failed = FailedCopy::default();
     let answer = async {
         let Some(replica) = replica else {
-            return ask(primary).await.ok();
+            return ask(primary).await;
         };
         let (first, second) = (ask(primary), ask(replica));
         tokio::pin!(first, second);
-        let other = tokio::select! {
+        tokio::select! {
             found = &mut first => match found {
-                Ok(backend) => return Some(backend),
+                Ok(backend) => Ok(backend),
                 // A primary that refused is not waited on through its
                 // replica: its fan-out call reports the refusal.
-                Err(error) if !crate::query_status::replica_may_answer(&error) => return None,
-                Err(_) => second.as_mut(),
+                Err(error) if !crate::query_status::replica_may_answer(&error) => Err(error),
+                Err(error) => {
+                    failed.primary(&error);
+                    second.await.map_err(|other| both_failed(shard as u32, &error, &other))
+                }
             },
             found = &mut second => match found {
-                Ok(backend) => return Some(backend),
-                Err(_) => first.as_mut(),
+                Ok(backend) => Ok(backend),
+                Err(error) => {
+                    failed.replica(&error);
+                    first.await.map_err(|other| both_failed(shard as u32, &other, &error))
+                }
             },
-        };
+        }
+    };
+    let ended = tokio::time::timeout_at(deadline, answer).await;
+    let gave_up = |error: &Status| error.code() == Code::DeadlineExceeded;
+    let error = match ended {
+        Ok(Ok(backend)) => return Probed::Backend(addr, Box::new(backend)),
+        Ok(Err(error)) => Some(error).filter(gave_up),
         // One copy has spoken: the shard is not silent, whatever the
         // other does by the deadline.
-        heard.store(true, Ordering::Relaxed);
-        other.await.ok()
+        Err(_) if failed.error().is_some_and(|error| !gave_up(&error)) => None,
+        Err(_) => {
+            let late = Status::deadline_exceeded(format!(
+                "shard {shard} did not report its vector backend within the shard timeout"
+            ));
+            Some(failed.timed_out(shard as u32, late))
+        }
     };
-    match tokio::time::timeout_at(deadline, answer).await {
-        Ok(Some(backend)) => Probed::Backend(addr, Box::new(backend)),
-        Ok(None) => Probed::Unknown,
-        Err(_) if heard.load(Ordering::Relaxed) => Probed::Unknown,
-        Err(_) => Probed::Silent(addr),
-    }
+    error.map_or(Probed::Unknown, |error| Probed::Silent(addr, error))
 }
 
 impl CoordinatorServiceImpl {
@@ -120,6 +146,7 @@ impl CoordinatorServiceImpl {
             tasks: JoinSet::new(),
             observed: Vec::new(),
             silent: Vec::new(),
+            short: Vec::new(),
             cache: Arc::clone(&self.shard_vector_rows),
             ledger: Arc::clone(&self.health),
         };
@@ -147,9 +174,19 @@ impl CoordinatorServiceImpl {
                 .get(shard)
                 .and_then(Option::as_deref)
                 .and_then(|replica| self.node_client(replica).ok());
-            probe
-                .tasks
-                .spawn(probe_backend(addr, client, replica, deadline));
+            // A relay gives up a silent child in time, or this request would lose
+            // the whole relay.
+            let request = GetVectorBackendRequest {
+                allow_partial_results: self.may_read_partly(shard),
+                ..self.backend_request_of(shard)
+            };
+            probe.tasks.spawn(probe_backend(
+                (shard, addr),
+                client,
+                replica,
+                request,
+                deadline,
+            ));
         }
         probe
     }
@@ -168,20 +205,27 @@ impl CoordinatorServiceImpl {
                 "shard {shard} ({addr}) reports no leaf shards with its vector backend"
             )));
         }
-        self.keep_leaf_shards(addr, backend.leaf_shards, backend.issues.is_empty());
+        self.keep_leaf_shards(shard, backend.leaf_shards, backend.issues.is_empty());
         Ok(())
     }
 
-    /// Keep that the target at `addr` answers for `leaves` leaf shards. A relay
+    /// Keep that shard `shard` answers for `leaves` leaf shards, whichever of its
+    /// copies said so: the answer counts them by its primary. A relay
     /// whose answer is not `whole` counts as many below a node it lost as it last
     /// heard of, which may be too few, so that never lowers what is known: a later
     /// answer without the node would else look whole.
-    pub(crate) fn keep_leaf_shards(&self, addr: &str, leaves: u32, whole: bool) {
-        let known = match whole {
-            true => 0,
-            false => self.health.leaves(&[addr.to_string()])[0],
-        };
-        self.health.leaves_reported(addr, leaves.max(known));
+    pub(crate) fn keep_leaf_shards(&self, shard: usize, leaves: u32, whole: bool) {
+        let read = &self.node_addrs[shard];
+        let scope = self.request_scope.as_ref();
+        let primary = scope.map_or(read, |scope| scope.primary(shard));
+        let other = (primary != read).then_some(primary);
+        for addr in std::iter::once(read).chain(other) {
+            let known = match whole {
+                true => 0,
+                false => self.health.leaves(std::slice::from_ref(addr))[0],
+            };
+            self.health.leaves_reported(addr, leaves.max(known));
+        }
     }
 
     /// The request for shard `shard`'s vector backend: a relay reports it
@@ -223,21 +267,30 @@ impl CoordinatorServiceImpl {
 
     /// A shard that stayed silent for the whole shard timeout of its probe
     /// has timed out: the request goes on without it when it may, and
-    /// fails otherwise.
+    /// fails otherwise. So it does without the nodes that were silent to a relay.
+    /// One that refused the relay is left to its fan-out call, as a shard is.
     pub(crate) fn settle_silent_shards(
         &self,
         probe: &ShardVectorRowProbe,
         waited: std::time::Duration,
     ) -> Result<(), Status> {
-        for addr in &probe.silent {
+        for (addr, error) in &probe.silent {
             let Some(shard) = self.node_addrs.iter().position(|node| node == addr) else {
                 continue;
             };
-            let error = Status::deadline_exceeded(format!(
-                "shard {shard} did not report its vector backend within the shard timeout"
-            ));
-            if !self.lose_shard(shard, crate::pb::QueryStage::Dense, &error, waited) {
-                return Err(error);
+            if !self.lose_shard(shard, crate::pb::QueryStage::Dense, error, waited) {
+                return Err(error.clone());
+            }
+        }
+        for (addr, backend) in &probe.short {
+            let Some(shard) = self.node_addrs.iter().position(|node| node == addr) else {
+                continue;
+            };
+            let silent = |issue: &QueryIssue| issue.reason == QueryIssueReason::ShardTimeout as i32;
+            if backend.issues.iter().any(silent) {
+                self.first_read_told(shard, backend.coverage, backend.issues.clone())?;
+            } else {
+                self.keep_leaf_shards(shard, backend.leaf_shards, false);
             }
         }
         Ok(())
@@ -255,6 +308,7 @@ mod tests {
             tasks: JoinSet::new(),
             observed: Vec::new(),
             silent: Vec::new(),
+            short: Vec::new(),
             cache: Arc::clone(&coordinator.shard_vector_rows),
             ledger: Arc::clone(&coordinator.health),
         };
@@ -306,6 +360,7 @@ mod tests {
             tasks: JoinSet::new(),
             observed: Vec::new(),
             silent: Vec::new(),
+            short: Vec::new(),
             cache: Arc::clone(&coordinator.shard_vector_rows),
             ledger: Arc::clone(&coordinator.health),
         };

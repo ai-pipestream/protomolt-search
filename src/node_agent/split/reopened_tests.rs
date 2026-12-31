@@ -4,7 +4,8 @@
 use super::super::unfinished_tests::Plane;
 use super::fence::assert_fenced;
 use super::open_row::{
-    add_document, add_vector, assert_drains, delete_both_ways, tailed, Client, OpenStream,
+    add_document, add_vector, assert_drains, delete_both_ways, key_of, tailed, vector, Client,
+    OpenStream,
 };
 use super::restart::{before_the_split, stored_source, until_the_completion, Home, Running};
 use super::*;
@@ -157,7 +158,9 @@ async fn a_copy_gets_the_vector_of_a_row_that_a_stop_kept_from_its_primary() {
     plan.replicas[0].role = ShardReplicaRole::Replica as i32;
     running.agent.settle_splits(&plan).await.unwrap();
     let mut client = running.client().await;
-    assert_fenced(add_vector(&mut client, ROWS).await, "the client's vector");
+    let sent = keyed(vec![vector(ROWS)], &[key_of(ROWS)]);
+    let refused = client.add_vectors(sent).await.map(|_| ());
+    assert_fenced(refused, "the client's vector");
     let primary = source(&dir.join("b")).await;
     let mut there = NodeServiceClient::connect(primary.addr.clone())
         .await

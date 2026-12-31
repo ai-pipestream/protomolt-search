@@ -152,21 +152,21 @@ As on `StreamSearch`, a parent that sets `allow_partial_results` gets the
 other children's lists with a WARN status, the leaf coverage and one issue
 per child left out. `BrowseShard` does the same, and so do the reads a request
 begins with, `TermStats` and `GetVectorBackend`, so a child that is down when a
-query starts is missing alone, and the keyword routes. The hybrid legs do not go on
-without a child by themselves ([query status](query-status.md#relays)).
+query starts is missing alone, and the keyword routes and `ShardLegs`
+([query status](query-status.md#relays)).
 
 Children left out. Once a scan or a first read of a query went on without a
 child, every later request of that query names the child in `left_out`: the
 Start of a search, `BrowseShard`, `GetVectorBackend`, `TermStats`, the keyword
-routes, `ResolveParents`, `ExpandParents`, `FetchValues` and the three rescore routes.
+routes, `ShardLegs`, `ResolveParents`, `ExpandParents`, `FetchValues` and the three rescore routes.
 The relay asks no child named there and hands the list on, so a relay below
 finds its own children in it. The unary routes keep one version: the request
 carries the token the parent holds, the relay reads the named child's version
 out of it, holds the other children to theirs, and answers with the same token
 while none of them moved. A child lost to the first read has no version there
 but a mark, and a request under such a token that does not name the child is
-refused. A list without a token is taken by the first reads, the scans and the keyword
-routes, and
+refused. A list without a token is taken by the first reads, the scans, the keyword
+routes and `ShardLegs`, and
 refused by every other route, since nothing would stand for the child. Ids are
 then not routed by slot range, because a relay among the children cannot report
 its range without the node it lost: each child asked is sent every id and drops
@@ -179,7 +179,9 @@ the child whose slot range holds it; an id in no child's range is
 another shard's and is dropped, as a node drops an id outside its own
 range (the boolean planner and the FP32 rerank send every shard every
 candidate; the cascade routes by shard, and a relay is one shard to it).
-`Bm25Rescore` follows the same rule. Hits merge in the order a node
+`Bm25Rescore` follows the same rule, except that a parent that takes a partial
+answer has every child sent every id: a child that is down tells no range. A child that the cascade's filter rules
+out is asked only for its version, and is not missed when it is down. Hits merge in the order a node
 answers in (score descending, then id; request order for the exact
 route), and the exact route's byte and page counts are summed with a
 check.
@@ -386,9 +388,7 @@ counts; the fold-state approach of `AggregateShard` would serve them and
 has not been applied), bitmap routes over children whose slot ranges are
 not contiguous (the contiguity rule stands), recursive ingest, a
 wider statistics contract past `u32`, and leaving out a child the parent
-did not name on the keyword routes, the hybrid legs, the bitmap routes and
-health, without which a child that is down takes its whole relay out of a
-keyword or hybrid answer. Each is a separate gate with its own equivalence test.
+did not name on the bitmap routes and health. Each is a separate gate with its own equivalence test.
 
 Reference: `tests/relay.rs` (flat, one-level, and two-level execution
 bit for bit, ties across relays, an initial floor, the token and the

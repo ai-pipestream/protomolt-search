@@ -48,8 +48,7 @@ pub(crate) async fn send_vectors(addr: &str, vectors: Vec<f32>, dim: usize, flus
         .chunks(10_000 * dim)
         .map(|chunk| AddVectorsRequest::vectors_only(chunk.to_vec(), dim as u32, TEST_MODEL))
         .collect();
-    client
-        .add_vectors(tokio_stream::iter(batches))
+    pipestream_search::harness::add_vectors(&client, tokio_stream::iter(batches))
         .await
         .unwrap();
     if flush {

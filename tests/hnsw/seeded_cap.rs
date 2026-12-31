@@ -340,8 +340,7 @@ pub(super) async fn append_identified(addr: &str, rows: &[usize], version: u64, 
         .await
         .unwrap();
     let vectors = AddVectorsRequest::vectors_only(vectors, fixtures::DIM as u32, TEST_MODEL);
-    client
-        .add_vectors(tokio_stream::iter([vectors]))
+    pipestream_search::harness::add_vectors(&client, tokio_stream::iter([vectors]))
         .await
         .unwrap();
 }

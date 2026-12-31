@@ -100,7 +100,9 @@ async fn populate_hnsw_shard(addr: &str, base_doc: usize, corpus: &[f32]) {
     .await
     .unwrap();
     drop(vtx);
-    client.add_vectors(ReceiverStream::new(vrx)).await.unwrap();
+    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(vrx))
+        .await
+        .unwrap();
     client.flush(FlushRequest {}).await.unwrap();
 }
 
@@ -423,7 +425,9 @@ async fn tombstone_replacement_and_append_fail_auto_closed_to_exhaustive() {
     .await
     .unwrap();
     drop(vtx);
-    client.add_vectors(ReceiverStream::new(vrx)).await.unwrap();
+    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(vrx))
+        .await
+        .unwrap();
     assert_auto_fails_closed(&after_append, &query_vector, "corpus_fingerprint").await;
 }
 

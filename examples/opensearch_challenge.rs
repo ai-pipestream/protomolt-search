@@ -387,11 +387,8 @@ async fn ingest_protomolt() -> Result<(), Error> {
         .collect();
     let (shift, scale) = pipestream_search::harness::fit_calibration(dim, 4, &vectors);
     let mut client = NodeServiceClient::connect(node).await?;
-    client
-        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
-            dim, 4, &shift, &scale,
-        ))
-        .await?;
+    let backend = pipestream_search::harness::embedded_backend_request(dim, 4, &shift, &scale);
+    client.configure_vector_backend(backend).await?;
     let (doc_tx, doc_rx) = mpsc::channel(32);
     let docs_for_send = corpus.clone();
     let sender = tokio::spawn(async move {
@@ -426,9 +423,10 @@ async fn ingest_protomolt() -> Result<(), Error> {
     let model = pipestream_search::security::embedding_model_flag()?;
     let (vec_tx, vec_rx) = mpsc::channel(4);
     let vector_sender = tokio::spawn(async move {
+        let mut first_row = doc_response.first_row;
         for batch in vectors.chunks(dim * 256) {
             let request = AddVectorsRequest::vectors_only(batch.to_vec(), dim as u32, &model);
-            vec_tx.send(request).await?;
+            vec_tx.send(request.beside(first_row.take())).await?;
         }
         Ok::<_, Error>(())
     });

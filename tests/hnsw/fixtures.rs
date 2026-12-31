@@ -76,7 +76,9 @@ pub(crate) async fn start_fixture() -> Fixture {
         .await
         .unwrap();
         drop(vtx);
-        client.add_vectors(ReceiverStream::new(vrx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(vrx))
+            .await
+            .unwrap();
         // Flush builds the HNSW graph over all appended rows; the node reports
         // the provider and its config.
         client.flush(FlushRequest {}).await.unwrap();
@@ -221,7 +223,9 @@ pub(crate) async fn start_filtered_fixture() -> (Fixture, Vec<String>) {
         .await
         .unwrap();
         drop(vtx);
-        client.add_vectors(ReceiverStream::new(vrx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(vrx))
+            .await
+            .unwrap();
         client.flush(FlushRequest {}).await.unwrap();
         addrs.push(addr);
         handles.push(handle);

@@ -67,14 +67,16 @@ async fn start_graph_shard(
 
     let start = shard * PER_SHARD * DIM;
     let end = (shard + 1) * PER_SHARD * DIM;
-    client
-        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+    pipestream_search::harness::add_vectors(
+        &client,
+        tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             corpus[start..end].to_vec(),
             DIM as u32,
             TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     client.flush(FlushRequest {}).await.unwrap();
     (addr, handle)
 }

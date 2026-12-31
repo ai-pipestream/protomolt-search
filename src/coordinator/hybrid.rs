@@ -19,7 +19,7 @@ type FusedRound = (Vec<HybridHit>, Option<HybridDebug>, DenseScanExecution);
 /// How a round of raw legs ended.
 enum RawRound {
     Fused(Box<FusedRound>),
-    /// A shard was lost while the vector leg streamed.
+    /// A shard, or a node below a relay, was lost while the vector leg streamed.
     LostShard,
     /// A shard's data changed between its two calls.
     Written,
@@ -238,8 +238,9 @@ impl CoordinatorServiceImpl {
 
     /// `GLOBAL_RANK` and `SCORE_BLEND`: both legs of every shard, merged by
     /// raw score and fused once. A round whose vector leg streamed and that
-    /// lost a shard runs again over the shards that are left: the others
-    /// pruned that leg under a floor the lost shard's rows had a part in.
+    /// lost a shard, or a node below a relay, runs again over those that are
+    /// left: the others pruned that leg under a floor the lost one's rows had a
+    /// part in, and each of the two calls may have lost another one.
     /// `None` when a shard was written to between two calls that could not
     /// name the rows they were to read.
     async fn fanout_hybrid_global_rank(
@@ -250,7 +251,7 @@ impl CoordinatorServiceImpl {
         loop {
             match self.raw_legs_round(round, vector_leg).await? {
                 RawRound::Fused(answer) => return Ok(Some(*answer)),
-                RawRound::LostShard => {}
+                RawRound::LostShard => self.forget_dropped_run(),
                 RawRound::Written => return Ok(None),
             }
         }
@@ -267,25 +268,20 @@ impl CoordinatorServiceImpl {
         let clustered = vector_leg == VectorLeg::Clustered;
         let (admission, mask) = self.hybrid_admission(query, clustered)?;
         let mut legs = RawLegs::new(self, query, mask.as_ref(), vector_leg);
+        let losses = self.losses();
         if clustered {
             let mask = mask.as_ref();
             legs.vector_counts = self
                 .collect_clustered_legs(round, &mut legs.merged, mask)
                 .await?;
         }
-        let tasks = self.spawn_global_hybrid(
-            round,
-            mask.as_ref(),
-            &admission,
-            vector_leg != VectorLeg::WithLexical,
-        )?;
+        let tasks = self.spawn_global_hybrid(round, mask.as_ref(), &admission, vector_leg)?;
         let exec = if vector_leg == VectorLeg::Streamed {
-            let lost = self.lost_shards();
             let (stream, ()) = tokio::try_join!(
                 self.stream_vector_leg(round, mask.as_ref()),
                 legs.collect(self, &admission, tasks)
             )?;
-            let Some(stream) = stream.filter(|_| self.lost_shards() == lost) else {
+            let Some(stream) = stream.filter(|_| self.losses() == losses) else {
                 return Ok(RawRound::LostShard);
             };
             if !self.reads_at_pin && !legs.read_as_one(&stream) {
@@ -318,12 +314,6 @@ impl CoordinatorServiceImpl {
         let hits = legs.merged.finish(query);
         let debug = hybrid_debug(query, legs.debug, legs_ms, fusion_started);
         Ok(RawRound::Fused(Box::new((hits, debug, exec))))
-    }
-
-    /// The shards the request goes on without.
-    fn lost_shards(&self) -> Vec<usize> {
-        let shards = 0..self.node_addrs.len();
-        shards.filter(|&shard| self.shard_lost(shard)).collect()
     }
 
     pub(super) async fn fanout_hybrid_two_level(

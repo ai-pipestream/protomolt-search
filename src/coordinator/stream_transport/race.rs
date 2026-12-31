@@ -50,6 +50,9 @@ impl StreamFanout {
         let Some(replica) = self.races[shard].take() else {
             return;
         };
+        if let Some(other) = self.other_address(shard).map(String::from) {
+            self.addresses[shard] = other;
+        }
         self.failovers[shard] = self.failovers[shard]
             .take()
             .map(super::failover::StreamFailover::back);
@@ -127,6 +130,7 @@ mod tests {
             udp_key: None,
             udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             scope: None,
+            addresses: vec![String::new(); 2],
             failovers: vec![None],
             broke_after_scan: None,
             races: vec![None],

@@ -343,6 +343,7 @@ impl NodeServiceImpl {
                 vectors: guard.index.as_ref().map_or(0, |i| i.len() as u64),
                 documents: guard.bm25.as_ref().map_or(0, |b| b.doc_count()),
                 stats_epoch: guard.stats_epoch,
+                held_up_seconds: guard.held_up_seconds(),
             }
         })
     }

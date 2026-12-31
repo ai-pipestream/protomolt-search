@@ -18,7 +18,16 @@ impl RowsVersions {
     /// children gave equal ones to both. Empty, which proves nothing, when
     /// any child was `left_out` or gave none.
     pub(super) fn combined(&self, left_out: &[bool]) -> Vec<u8> {
-        if left_out.contains(&true) || self.0.values().any(Vec::is_empty) {
+        if left_out.contains(&true) {
+            return Vec::new();
+        }
+        self.of_those_that_answered()
+    }
+
+    /// As [`Self::combined`], whichever children did not answer: two answers
+    /// without the same ones can be equal.
+    pub(super) fn of_those_that_answered(&self) -> Vec<u8> {
+        if self.0.values().any(Vec::is_empty) {
             return Vec::new();
         }
         let mut digest = Sha256::new();
@@ -58,12 +67,15 @@ mod tests {
             of(&[(0, b"a"), (1, b"b"), (2, b"c")]),
         ] {
             assert_ne!(other.combined(&all), base);
+            assert_ne!(other.of_those_that_answered(), base);
         }
     }
 
     #[test]
     fn a_child_without_a_version_leaves_the_relay_without_one() {
         assert!(of(&[(0, b"a"), (1, b"")]).combined(&[false; 2]).is_empty());
-        assert!(of(&[(0, b"a")]).combined(&[false, true]).is_empty());
+        let without_one = of(&[(0, b"a")]);
+        assert!(without_one.combined(&[false, true]).is_empty());
+        assert!(!without_one.of_those_that_answered().is_empty());
     }
 }

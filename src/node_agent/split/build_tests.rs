@@ -61,10 +61,8 @@ async fn add_vectors(client: &mut Client, rows: usize) -> Result<(), tonic::Stat
         DIM as u32,
         TEST_MODEL,
     );
-    client
-        .add_vectors(tokio_stream::iter([vectors]))
-        .await
-        .map(|_| ())
+    let vectors = crate::harness::beside(client, tokio_stream::iter([vectors])).await;
+    client.add_vectors(vectors).await.map(|_| ())
 }
 
 /// A served in-memory shard at `slot_offset` holding `rows` documents.

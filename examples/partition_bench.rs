@@ -20,9 +20,8 @@ use std::time::{Duration, Instant};
 
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
-use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::harness::{
-    fit_calibration, start_empty_node, start_opened_node, unit_vectors,
+    self, fit_calibration, start_empty_node, start_opened_node, unit_vectors, TEST_MODEL,
 };
 use pipestream_search::node::{segments_root, NodeConfig};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
@@ -144,7 +143,7 @@ async fn ingest(addr: &str, p: &Params, vectors: &[f32]) {
         .max_encoding_message_size(usize::MAX)
         .max_decoding_message_size(usize::MAX);
     client
-        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
+        .configure_vector_backend(harness::embedded_backend_request(
             p.dim, BIT_WIDTH, &shift, &scale,
         ))
         .await
@@ -185,7 +184,8 @@ async fn ingest(addr: &str, p: &Params, vectors: &[f32]) {
                 tx.send(batch).await.unwrap();
             }
         });
-        client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+        let vectors = ReceiverStream::new(rx);
+        harness::add_vectors(&client, vectors).await.unwrap();
         sender.await.unwrap();
         seq = end;
     }
@@ -229,7 +229,7 @@ fn dense(vector: Vec<f32>) -> SelectionQuery {
     let execution_mode = pipestream_search::pb::DenseExecutionMode::Exhaustive as i32;
     let q = DenseQuery {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: harness::TEST_MODEL.into(),
         vector,
         execution_mode,
         ..Default::default()

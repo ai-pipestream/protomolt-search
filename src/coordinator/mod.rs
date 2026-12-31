@@ -28,7 +28,7 @@ mod hybrid_decomposed;
 mod hybrid_reduce;
 #[cfg(test)]
 mod hybrid_tests;
-mod ingest;
+pub(crate) mod ingest;
 mod leaf_clause;
 mod lexical;
 mod lexical_context;
@@ -94,6 +94,7 @@ mod vector_fanout;
 #[cfg(test)]
 mod vector_field_read_tests;
 mod vector_rows;
+mod write_parts;
 mod written_shards;
 
 #[doc(hidden)]
@@ -108,6 +109,7 @@ pub use result_memory::{ResultMemory, ResultMemoryUse, DEFAULT_RESULT_MEMORY_BYT
 pub(crate) use rpc::preview_snippet;
 #[cfg(feature = "net")]
 pub(crate) use rpc::{MAX_PREVIEW_IDS, PREVIEW_CHARS};
+pub(crate) use shard_asks::Refused;
 pub(crate) use vector_rows::ShardVectorRowProbe;
 
 use crate::stats_identity::StatsClaim;
@@ -146,11 +148,11 @@ use crate::pb::{
     FreezeTopologyWritesRequest, FreezeTopologyWritesResponse, FusionMode, HealthRequest,
     HybridDebug, HybridHit, HybridSearchRequest, HybridSearchResponse, HybridShardDebug,
     HybridShardRequest, ParentGroup, PublishTopologyRequest, PublishTopologyResponse,
-    RoutedIngestMappedRequest, RoutedIngestMappedResponse, RoutedShardIngest, ScoredHit,
-    SearchRequest, SearchResponse, SearchShardDone, SearchShardRequest, SearchShardResponse,
-    ShardHealth, ShardLegsRequest, ShardScanStats, StartShardSearch, StartStreamSearch,
-    StopStreamSearch, StreamSearchRequest, StreamSearchResponse, StreamSearchSummary,
-    TermStatsRequest, VectorBackendApplyResult, VectorRescoreRequest,
+    RoutedIngestMappedRequest, RoutedIngestMappedResponse, ScoredHit, SearchRequest,
+    SearchResponse, SearchShardDone, SearchShardRequest, SearchShardResponse, ShardHealth,
+    ShardLegsRequest, ShardScanStats, StartShardSearch, StartStreamSearch, StopStreamSearch,
+    StreamSearchRequest, StreamSearchResponse, StreamSearchSummary, TermStatsRequest,
+    VectorBackendApplyResult, VectorRescoreRequest,
 };
 use crate::pb::{
     search_variant, InterleaveTeam, Interleaving, RankedHit, RankingDiff, VariantResult,
