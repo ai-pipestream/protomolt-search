@@ -512,6 +512,7 @@ impl NodeServiceImpl {
         let answer = tokio::select! {
             biased;
             refused = self.end_of_stream() => Err(refused),
+            refused = self.end_of_call() => Err(refused),
             answer = served => answer,
         }?;
         // The shard can have become a copy while `served` came to its end, or turned out
@@ -520,6 +521,7 @@ impl NodeServiceImpl {
         self.confirmed(self.stream_brings, answer)
     }
 
+    /// The refusal of a fence, once there is one that ends the stream of this handle.
     async fn end_of_stream(&self) -> Status {
         let mut fences = self.ingest_fence.subscribe();
         loop {
@@ -568,8 +570,10 @@ impl NodeServiceImpl {
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
-            return Err(Status::failed_precondition(
-                "another ingest stream is active on this shard",
+            // Nothing is wrong that has to be repaired first, as a failed precondition
+            // would say.
+            return Err(Status::aborted(
+                "another ingest stream is active on this shard, which has taken nothing of this one",
             ));
         }
         let claimed = IngestGuard(self.ingest_busy.clone());

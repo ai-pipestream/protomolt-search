@@ -78,11 +78,13 @@ pub(crate) use self::publication::{
 #[cfg(feature = "net")]
 pub(crate) use self::rpc::StagedImage;
 pub(crate) use self::rpc::{check_kept, collapse_conflict};
+#[cfg(feature = "net")]
+pub(crate) use self::shard::Released;
 pub(crate) use self::shard::{
     f64_from_order_bits, f64_order_bits, i64_from_order_bits, i64_order_bits, parse_score_stages,
     physical_rows, read_shard, timestamp_to_epoch_micros, validate_geo_filter,
     validate_geo_filters, validate_range_facet_fields, write_shard, ParentMap, ScoreStageSpec,
-    ShardState,
+    ShardState, SharedShard,
 };
 pub(crate) use self::snapshot::Becomes;
 #[cfg(feature = "net")]

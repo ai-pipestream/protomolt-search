@@ -138,6 +138,7 @@ impl CoordinatorServiceImpl {
         batches: Vec<Vec<crate::pb::IngestMappedRequest>>,
     ) -> Result<RoutedIngestMappedResponse, Status> {
         let mut tasks = tokio::task::JoinSet::new();
+        let is_alone = batches.iter().filter(|batch| !batch.is_empty()).count() == 1;
         for (shard, batch) in batches.into_iter().enumerate() {
             if batch.is_empty() {
                 continue;
@@ -149,7 +150,7 @@ impl CoordinatorServiceImpl {
                 let response = client
                     .ingest_mapped(batch)
                     .await
-                    .map_err(|error| write_failed(shard, &addr, error))?
+                    .map_err(|error| part_failed(shard, &addr, error, is_alone))?
                     .into_inner();
                 Ok::<_, Status>((shard, addr, response))
             });
@@ -181,6 +182,20 @@ impl CoordinatorServiceImpl {
     }
 }
 
+/// `error` of the shard that a part of a routed write went to. A shard that took nothing says
+/// that the call can be sent again, which holds for the whole write only if that part
+/// `is_alone`: another shard can have stored its own.
+fn part_failed(shard: usize, addr: &str, error: Status, is_alone: bool) -> Status {
+    let error = write_failed(shard, addr, error);
+    if is_alone || error.code() != tonic::Code::Aborted {
+        return error;
+    }
+    Status::failed_precondition(format!(
+        "{}; other shards can have stored their part of this write",
+        error.message()
+    ))
+}
+
 /// Refuse a routed bind whose embedding no shard would accept, before any
 /// document is routed: a stream with no documents contacts no shard.
 fn check_routed_embedding(bind: &crate::pb::MappedBind) -> Result<(), Status> {
@@ -194,4 +209,22 @@ fn check_routed_embedding(bind: &crate::pb::MappedBind) -> Result<(), Status> {
     let derived = derived.ok_or_else(|| Status::internal("the plan derived no vector binding"))?;
     crate::mapped_vector::bind(derived, bind.vector_embedding.as_ref())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tonic::Code;
+
+    #[test]
+    fn only_a_write_to_one_shard_can_be_sent_again() {
+        let busy = || Status::aborted("it takes one stream at a time");
+        let of_one = part_failed(1, "node", busy(), true);
+        assert_eq!(of_one.code(), Code::Aborted);
+        let of_many = part_failed(1, "node", busy(), false);
+        assert_eq!(of_many.code(), Code::FailedPrecondition);
+        assert!(of_many.message().contains("shard 1 (node)"), "{of_many}");
+        let down = part_failed(1, "node", Status::unavailable("down"), false);
+        assert_eq!(down.code(), Code::Unavailable);
+    }
 }

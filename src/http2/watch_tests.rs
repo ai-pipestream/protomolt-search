@@ -87,6 +87,55 @@ async fn an_end_that_takes_nothing_still_answers() {
     assert!(queued(&tcp).1 > 0);
 }
 
+/// No packet of `peer` reaches `tcp` from now on, as when its host has lost the network: `tcp`
+/// wants more hops left in a packet than the peer gives it.
+///
+/// A socket filter would do the same, but the system has a limit on the filters of all its
+/// processes together and refuses one more.
+#[cfg(target_os = "linux")]
+fn cut_off(tcp: &TcpStream, peer: &TcpStream) {
+    use std::os::fd::AsRawFd;
+
+    peer.set_ttl(64).unwrap();
+    let least: libc::c_int = 65;
+    let (value, size) = (std::ptr::from_ref(&least).cast(), size_of_val(&least));
+    let size = libc::socklen_t::try_from(size).unwrap();
+    let (level, option) = (libc::IPPROTO_IP, libc::IP_MINTTL);
+    // SAFETY: the kernel reads `size` bytes from where `value` leads, and the socket is open.
+    let set = unsafe { libc::setsockopt(tcp.as_raw_fd(), level, option, value, size) };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+}
+
+/// It had no room left and had confirmed all that it got, so nothing is on its way to it but
+/// the question whether it has room again.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_full_peer_that_is_gone_does_not_answer() {
+    let (tcp, far, _watching) = watched().await;
+    tcp.writable().await.unwrap();
+    while tcp.try_write(&[0; 64 << 10]).is_ok() {}
+    // It says that it is full a little early, and TCP fills the rest with a later attempt.
+    let is_full = async {
+        let (mut left, mut since) = (0, Instant::now());
+        while since.elapsed() < Duration::from_secs(1) {
+            if is_unanswered(&tcp) || std::mem::replace(&mut left, queued(&tcp).1) != left {
+                since = Instant::now();
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let is_full = tokio::time::timeout(Duration::from_secs(10), is_full).await;
+    is_full.expect("the peer goes on taking");
+    cut_off(&far, &tcp);
+    let gone = async {
+        while !is_unanswered(&tcp) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let gone = tokio::time::timeout(Duration::from_secs(10), gone).await;
+    gone.expect("it is taken for a slow line");
+}
+
 /// It is counted as if the line was the slowest, and no peer takes more than its window.
 #[tokio::test(start_paused = true)]
 async fn what_is_on_its_way_arrives_in_time() {
@@ -153,7 +202,7 @@ async fn lost() -> (TcpStream, TcpStream, tokio::net::TcpListener) {
     let option = libc::TCP_DEFER_ACCEPT;
     // SAFETY: the kernel reads `size` bytes from where `value` leads, and the socket is open.
     let set = unsafe { libc::setsockopt(gate.as_raw_fd(), libc::IPPROTO_TCP, option, value, size) };
-    assert_eq!(set, 0);
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
     let gate = gate.listen(0).unwrap();
     let addr = gate.local_addr().unwrap();
     let lost = TcpStream::connect(addr).await.unwrap();

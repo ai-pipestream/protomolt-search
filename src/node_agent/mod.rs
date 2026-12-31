@@ -38,6 +38,9 @@ mod layout;
 mod layout_tests;
 #[cfg(test)]
 mod lead_race_tests;
+mod leaving;
+#[cfg(test)]
+mod leaving_tests;
 #[cfg(test)]
 mod log_position_tests;
 #[cfg(test)]
@@ -312,6 +315,8 @@ struct Inner {
     closed: Mutex<BTreeMap<String, ClosedShard>>,
     /// The ports that the plan last read lists for this node's shards.
     plan_ports: Mutex<BTreeMap<u16, String>>,
+    /// The shards that are served no more and whose files are still worked on.
+    leaving: Mutex<BTreeMap<String, leaving::Leaving>>,
     /// How the copy of each shard that moves here has asked for the last rows.
     asks: Mutex<BTreeMap<String, Asks>>,
     /// Awaited right before a COPY_REPLICA completion is sent.
@@ -375,6 +380,7 @@ impl NodeAgent {
                 unranged: Mutex::new(BTreeSet::new()),
                 closed: Mutex::new(BTreeMap::new()),
                 plan_ports: Mutex::new(BTreeMap::new()),
+                leaving: Mutex::default(),
                 asks: Mutex::new(BTreeMap::new()),
                 before_complete: Mutex::new(None),
                 #[cfg(test)]

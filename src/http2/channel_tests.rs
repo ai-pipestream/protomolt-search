@@ -9,7 +9,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use hyper_util::rt::TokioIo;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{watch, Notify};
 use tokio::time::Instant;
 use tokio_stream::StreamExt as _;
@@ -27,6 +27,9 @@ use crate::pb::{NodeCapacity, RegisterNodeRequest};
 
 /// How long a dial takes that gets no answer.
 const LIMIT: Duration = Duration::from_secs(20);
+
+/// How many calls a connection takes at once.
+const ROOM: u32 = 100;
 
 #[derive(Clone, Copy)]
 enum Dial {
@@ -69,7 +72,8 @@ fn peer(script: impl IntoIterator<Item = Dial>) -> Peer {
     });
     let plane = DurableControlPlane::in_memory(ControlPolicy::default());
     let plane = ClusterControlService::new(plane).into_server(1 << 20);
-    let server = Server::builder().layer(slowly).add_service(plane);
+    let server = Server::builder().max_concurrent_streams(ROOM);
+    let server = server.layer(slowly).add_service(plane);
     let leaves = Arc::new(Notify::new());
     let left = Arc::clone(&leaves);
 
@@ -342,6 +346,28 @@ async fn a_call_that_finds_the_connection_closing_dials() {
     assert_eq!(peer.channel.dials.failed.borrow().dial, 0);
 }
 
+/// Such a call may have waited for the dial of that connection too. The dial was a good one, so
+/// the call must not end as if it had failed. Some of the requests are with the connection
+/// already, but the peer says that it has not taken them.
+#[tokio::test(start_paused = true)]
+async fn calls_that_a_closing_connection_has_no_room_for_dial_as_well() {
+    for waiting in [1, 200] {
+        let peer = peer([Slow]);
+        peer.answers.send_replace(false);
+        let all = ROOM as usize + waiting;
+        let calls: Vec<_> = (0..all).map(|_| peer.call()).collect();
+        tokio::time::sleep(LIMIT * 3 / 4).await;
+        assert_eq!((peer.dials(), peer.arrived()), (1, ROOM as usize));
+        peer.leaves.notify_waiters();
+        tokio::time::sleep(LIMIT / 4).await;
+        peer.answers.send_replace(true);
+        for call in calls {
+            call.await.unwrap().unwrap();
+        }
+        assert_eq!((peer.dials(), peer.arrived()), (2, all));
+    }
+}
+
 /// The peer may have done what it asks for. Only its caller can know if once more is right.
 #[tokio::test(start_paused = true)]
 async fn a_call_that_has_gone_out_is_not_sent_again() {
@@ -356,26 +382,28 @@ async fn a_call_that_has_gone_out_is_not_sent_again() {
     assert_eq!((peer.dials(), peer.arrived()), (1, 1));
 }
 
-/// Whether the stream of a dial to `address` fails when its last call leaves. The dial is
-/// for this call if `is_wanted`, else for one that ends with the dial before.
-async fn ends_when_left(address: &'static str, is_wanted: bool) -> bool {
+/// Whether the stream of a dial to `address` fails when its last call leaves, after the peer
+/// has said `words`. The dial is for this call if the one before is not over yet, as `is_wanted`
+/// says, else it is for a call that ended with that one.
+async fn ends_when_left(address: &'static str, is_wanted: bool, words: &[u8]) -> bool {
     let dials = Arc::new(Dials::new());
-    let (near, _far) = tokio::io::duplex(64);
+    let (near, mut far) = tokio::io::duplex(64);
     let mut near = Some(near);
     let mut connector = dials.counting(tower::service_fn(move |_: Uri| {
         let near = near.take().map(TokioIo::new);
         std::future::ready(near.ok_or(io::Error::other("only one")))
     }));
     let (waiting, _) = Seat::among(Arc::clone(&dials));
-    if !is_wanted {
-        drop(dials.begin());
-    }
+    let before = is_wanted.then_some(dials.begin());
     let mut stream = TokioIo::new(connector.call(Uri::from_static(address)).await.unwrap());
-    let mut word = [0; 1];
-    let silent = tokio::time::timeout(LIMIT, stream.read(&mut word)).await;
-    silent.expect_err("the peer says nothing");
+    drop(before);
+    far.write_all(words).await.unwrap();
+    let mut heard = Vec::new();
+    let open = tokio::time::timeout(LIMIT, stream.read_to_end(&mut heard)).await;
+    open.expect_err("the peer keeps the stream open");
+    assert_eq!(heard, words);
     waiting.leave();
-    let left = tokio::time::timeout(LIMIT, stream.read(&mut word)).await;
+    let left = tokio::time::timeout(LIMIT, stream.read_to_end(&mut heard)).await;
     left.is_ok_and(|read| read.is_err())
 }
 
@@ -383,9 +411,10 @@ async fn ends_when_left(address: &'static str, is_wanted: bool) -> bool {
 /// can be on it already.
 #[tokio::test(start_paused = true)]
 async fn a_handshake_that_no_call_came_for_is_given_up() {
-    assert!(ends_when_left("https://plane.invalid", false).await);
-    assert!(!ends_when_left("https://plane.invalid", true).await);
-    assert!(!ends_when_left("http://plane.invalid", false).await);
+    assert!(ends_when_left("https://plane.invalid", false, b"").await);
+    assert!(!ends_when_left("https://plane.invalid", true, b"").await);
+    assert!(!ends_when_left("https://plane.invalid", false, b"hello").await);
+    assert!(!ends_when_left("http://plane.invalid", false, b"").await);
 }
 
 /// tonic can begin a dial for a call that leaves in the same moment. Nobody drives it until
