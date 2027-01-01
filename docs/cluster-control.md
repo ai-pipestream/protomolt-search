@@ -538,6 +538,29 @@ takes, the former primary's among them. The published routes name none of these
 until a completed `COPY_REPLICA` has made it again
 (`is_of_an_earlier_primary` in the control state).
 
+The same holds for a copy whose primary has another log than the one the copy reads.
+A backup put back, an image laid in and a compaction each begin one, and the
+primary's node refuses the copy every record from then on. The generation doesn't
+always show it: a restored log can have the number of the one before, and a primary
+that took over reports the number of its image. So the plane compares the two log
+positions as well. While neither log names the place where the other stands, as an
+identity before a restart, no search goes to the copy and it counts as none of the
+shard's copies. The same holds when the primary's log ends before the place where the
+copy stands, as after a backup before anything is written to it.
+
+The plane says so only from the primary's second report since the copy came to stand
+where it is, because the first can be older than the copy's. A copy made right after a
+compaction stands in a log that the plane has not heard of yet, and the move it was
+made for goes on. Until then no image goes over such a copy either.
+
+The plan has a `COPY_REPLICA` for the copy's node, with the reason, when the positions
+show that the primary has every record of the copy. When they don't, the copy can have
+records that a backup lacks. No image goes over it then, another node gets the copy
+that the shard lacks, and `refused_actions` names the copy with the command that gives
+it up. A copy that other nodes make superfluous is named too. The copy stays `ready`,
+which says that it has its data and can be chosen to take over or be forced to, and it
+takes over only by the rules for that.
+
 `DROP_REPLICA` closes the copy's listener, removes its directory, and
 completes with no output; the plane lists drops for retired copies after
 a promotion, and for the copies that other nodes hold of a shard that a
@@ -771,8 +794,11 @@ plans its image, and the node takes it by the same comparison. A copy that still
 the primary needs none, as when the node it turned down had taken over for a while and
 the former primary leads again: it is a ready copy once it has read on in that
 primary's log, which refuses a copy that stands past a cut. A copy that is only not
-ready, such as one still catching up, does not say so and is waited for. Since a
-kept copy is not ready, `ForcePromoteReplica`, which takes only a ready copy, cannot
+ready, such as one still catching up, does not say so and is waited for. The node has to
+turn an image down only when the plane could not see it coming, as when the primary's
+report names no place in a log. Otherwise the plane spares the copy by the same
+comparison: it stays ready, no search goes to it, and an operator can force it to lead.
+Since a copy that turned an image down is not ready, `ForcePromoteReplica`, which takes only a ready copy, cannot
 make it the primary: if the primary is then lost for good, its rows can be kept only
 by bringing that primary back (a planned change lets an operator force such a copy
 and names what may be missing). A known limit: a takeover takes in the log that the new primary read, not the
