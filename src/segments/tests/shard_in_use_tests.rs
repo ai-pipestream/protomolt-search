@@ -176,9 +176,10 @@ fn a_starting_process_is_looked_into_and_a_kernel_thread_is_not() {
 
 /// Programs whose files can't be looked into and that take flags of a
 /// node's names for their own ends are named, not refused: a worker with a
-/// role of its own, a tool with an index of its own. A renamed node, or one
-/// started through a wrapper, is still refused by its role, by the shard as
-/// its index, or by a data directory the shard lies in.
+/// role of its own, a tool with an index of its own. A node that only its name
+/// tells, a renamed one, or one started through a wrapper, is still refused:
+/// by its role, by the shard as its index, or by any data directory, which can
+/// lead to the shard over links that aren't seen here.
 #[test]
 fn only_what_may_be_a_node_of_this_shard_is_refused() {
     let host = host("flags");
@@ -192,19 +193,53 @@ fn only_what_may_be_a_node_of_this_shard_is_refused() {
     }
     let unseen = host.look(&host.index).unwrap();
     assert_eq!(unseen.0.len(), 3, "{unseen:?}");
-    let disk = host.root.join("disk");
-    let nodes: [&[&str]; 5] = [
+    // The shard here has no file of its own name, as a split's child.
+    assert!(!host.index.exists());
+    let nodes: [&[&str]; 9] = [
+        &["/usr/bin/pipestream-search", "--config=/etc/n.toml"],
+        &["/opt/ps/search", "--index=s1.tv"],
+        &["/opt/ps/search", "--data-dir", ".."],
         &["search-node", "--role", "node"],
         &["tini", "--", "/opt/ps/search", "--role=both"],
         &["/opt/ps/search", "--index=/mnt/elsewhere/s1.tv"],
-        &["/opt/ps/search", "--data-dir", "/mnt/disk"],
-        &["/opt/ps/search", &format!("--data-dir={}", disk.display())],
+        &["/opt/ps/search", "--data-dir", "/mnt/ps"],
+        &["/opt/ps/search", "--data-dir=."],
+        &["/opt/ps/search", "--role=both", "--index=other.tv"],
     ];
     for (pid, command) in (70..).zip(nodes) {
         let dir = host.process(pid, 'S', command, &[]);
         hide(&dir);
         let error = host.look(&host.index).unwrap_err();
         assert!(error.contains(&format!("{pid} (")), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// A node's index can be a link of another name to the shard, or the shard can be
+/// given here by such a link, and a container may mount it elsewhere.
+#[test]
+fn an_index_is_known_by_its_files_under_another_name() {
+    let host = host("names");
+    let link = host.root.join("now.tv");
+    let segments = host.root.join("now.tv.segments");
+    std::os::unix::fs::symlink(host.root.join("disk").join("s1.tv.segments"), segments).unwrap();
+    let (plain, plain_link) = (host.root.join("plain.tv"), host.root.join("linked.tv"));
+    std::fs::write(&plain, "a shard of one file").unwrap();
+    std::os::unix::fs::symlink(&plain, &plain_link).unwrap();
+    let cases = [
+        (&host.index, link.clone(), true),
+        (&link, host.index.clone(), true),
+        (&link, PathBuf::from("/mnt/s1.tv"), true),
+        (&link, PathBuf::from("/mnt/now.tv"), true),
+        (&plain, plain_link, true),
+        (&link, host.root.join("disk").join("s10.tv"), false),
+        (&host.index, host.root.join("disk").join("s10.tv"), false),
+    ];
+    for (pid, (given, held, is_node)) in (90..).zip(cases) {
+        let held = held.display().to_string();
+        let dir = host.process(pid, 'S', &["/opt/ps/search", "--index", &held], &[]);
+        hide(&dir);
+        assert_eq!(host.look(given).is_err(), is_node, "{given:?} {held}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

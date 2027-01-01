@@ -107,9 +107,12 @@ after it.
   the command sees only that container's processes. A process that has ended
   holds nothing, and neither does a kernel thread. One whose files it may
   not look into is refused when its command line, which anyone may read,
-  runs like a node (the `pipestream-search` program, `--index`, `--role` or
-  `--data-dir`; run as root to look into it) or is still empty because the
-  process is starting, and named in the answer otherwise. It does not see
+  runs like a node or is still empty because the process is starting, and
+  named in the answer otherwise; run as root to look into it. Like a node
+  runs the `pipestream-search` program, and any other with `--role` node or
+  both, or without a role and with this shard as its `--index` or with any
+  `--data-dir`. A renamed node that has all of this from a config file or
+  its environment is only named, so read the answer. It does not see
   a node on another host that uses the same disk, so stop every node of the
   shard first. It runs only on Linux.
 - It refuses while a compaction that was cut off has left its commit

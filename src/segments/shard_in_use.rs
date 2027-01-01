@@ -61,7 +61,7 @@ pub(crate) fn refuse_if_in_use(proc_root: &Path, index_path: &Path) -> Result<Un
             Err(error) if command.is_empty() => {
                 hidden.push(format!("{pid} ({}): {error}", short_name(&dir, &command)))
             }
-            Err(error) if runs_like_a_node(&command, index_path) => {
+            Err(error) if runs_like_a_node(&command, index_path, &files) => {
                 hidden.push(format!("{pid} ({}): {error}", command.join(" ")))
             }
             Err(_) => unseen
@@ -156,24 +156,52 @@ fn live_command(proc_dir: &Path) -> Option<Vec<String>> {
 }
 
 /// Whether a process run as `command` may be a node that holds the shard at
-/// `index_path`: our program under its own name, or any program (renamed,
-/// or started through a wrapper) given a role that a node takes, the
-/// shard's file as its index, or a data directory the shard lies in. Other
-/// programs take flags of the same names for their own ends (a worker with
-/// `--role text`, a tool with an `--index` of its own), and are not.
-fn runs_like_a_node(command: &[String], index_path: &Path) -> bool {
+/// `index_path`, which is `files`: our program under its own name, or any
+/// program (renamed, or started through a wrapper) with the role of a node,
+/// the shard as its index, or a data directory. One with a role that no node
+/// takes (a worker with `--role text`) is not, nor is one whose index is
+/// something else. Any data directory counts, since a link or a mount can
+/// lead from it to the shard where this process doesn't see it.
+fn runs_like_a_node(command: &[String], index_path: &Path, files: &ShardFiles) -> bool {
     let program = command.first().map(Path::new).and_then(Path::file_name);
     let program = program.map(|name| name.to_string_lossy());
     if program.is_some_and(|name| name.starts_with("pipestream-search")) {
         return true;
     }
     let args = command.get(1..).unwrap_or_default();
+    let mut roles = flag_values(args).filter(|(flag, _)| *flag == "--role");
+    if let Some((_, first)) = roles.next() {
+        let is_node = |role: &str| matches!(role, "node" | "both");
+        return is_node(first) || roles.any(|(_, role)| is_node(role));
+    }
     flag_values(args).any(|(flag, value)| match flag {
-        "--role" => matches!(value, "node" | "both"),
-        "--index" => Path::new(value).file_name() == index_path.file_name(),
-        "--data-dir" => lies_in(index_path, Path::new(value)),
+        "--index" => files.are_of(Path::new(value), index_path),
+        "--data-dir" => true,
         _ => false,
     })
+}
+
+impl ShardFiles {
+    /// Whether these are the files of a node's index `value`: by its name, the
+    /// one given here or the one the files really have, as a container may
+    /// mount them elsewhere, or by where its links lead.
+    fn are_of(&self, value: &Path, index_path: &Path) -> bool {
+        let Some(name) = value.file_name() else {
+            return false;
+        };
+        let mut segments = name.to_os_string();
+        segments.push(".segments");
+        let is_here =
+            |path: &Path| std::fs::canonicalize(path).is_ok_and(|real| self.paths.contains(&real));
+        index_path.file_name() == Some(name)
+            || is_here(value)
+            || is_here(&value.with_file_name(&segments))
+            || self
+                .paths
+                .iter()
+                .filter_map(|path| path.file_name())
+                .any(|real| real == name || real == segments)
+    }
 }
 
 /// Each `--flag=value`, and each `--flag value` whose value is no flag.
@@ -188,20 +216,6 @@ fn flag_values(args: &[String]) -> impl Iterator<Item = (&str, &str)> {
         let value = args.get(at + 1).filter(|next| !next.starts_with("--"))?;
         Some((arg.as_str(), value.as_str()))
     })
-}
-
-/// Whether the shard at `index_path` lies in the directory `dir`, as this
-/// process sees it, or in one of that name, as a container may mount it
-/// elsewhere.
-fn lies_in(index_path: &Path, dir: &Path) -> bool {
-    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if real(index_path).starts_with(real(dir)) {
-        return true;
-    }
-    let Some(name) = dir.file_name() else {
-        return false;
-    };
-    index_path.components().any(|part| part.as_os_str() == name)
 }
 
 /// Whether the process has one of `files` open or mapped.
