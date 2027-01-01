@@ -28,11 +28,13 @@ mod shadow_flush;
 mod staged_crash;
 pub(in crate::compaction) mod stale_marker;
 mod tail_pieces;
+mod unsettled;
 mod waiting_rows;
 mod wal_install;
 mod walless;
 mod walless_fixture;
 mod walless_install;
+mod walless_loss;
 
 #[tokio::test]
 async fn a_reserved_cutover_yields_writers_without_blocking_reads() {

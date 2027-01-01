@@ -2,7 +2,7 @@
 
 use std::io;
 
-use super::super::super::columns::integer_present;
+use super::super::super::columns::{integer_present, RoutingKeySection};
 use super::super::super::format::{
     positions_section_size, sentences_section_size, COLUMN_KIND_MAP_I64,
 };
@@ -181,7 +181,7 @@ pub(super) fn validate_tail_sections(
     mut expected_start: u64,
 ) -> io::Result<u64> {
     let (view, cols, names, fields) = (ctx.view, ctx.cols, ctx.names, ctx.fields);
-    let file_len = view.len();
+    let file_len = cols.spans_end(view.len());
     for (i, (field_name, off, total)) in cols.pos_lengths.iter().enumerate() {
         if !cols.positions.iter().any(|(f, _, _)| f == field_name) {
             return Err(invalid(format!(
@@ -232,10 +232,26 @@ pub(super) fn validate_tail_sections(
         crate::turbo_bridge::splade::SpladeSectionReader::open(view.bytes_at(*off, *len)?)?;
         expected_start = end;
     }
-    validate_vector_span_sections(ctx, expected_start)
+    let expected_start = validate_vector_span_sections(ctx, expected_start)?;
+    validate_routing_keys(ctx, expected_start)
 }
 
-/// Each vector field's span section: 8 bytes per slot, tiling to EOF;
+/// The routing keys, the last section of the file.
+fn validate_routing_keys(ctx: &SectionValidateCtx<'_>, expected_start: u64) -> io::Result<u64> {
+    let (view, file_len) = (ctx.view, ctx.view.len());
+    let Some((off, len)) = ctx.cols.routing_keys else {
+        return Ok(expected_start);
+    };
+    if off != expected_start || off.checked_add(len) != Some(file_len) {
+        return Err(invalid("the routing-key section does not tile the file"));
+    }
+    RoutingKeySection::open(view.bytes_at(off, len)?)
+        .ok_or_else(|| invalid("the routing-key section's counts exceed its length"))?
+        .check(ctx.n_slots)?;
+    Ok(file_len)
+}
+
+/// Each vector field's span section: 8 bytes per slot, tiling to the routing keys;
 /// a span is absent `(0, 0)` or a non-empty range that ends inside the
 /// slot's stored text, on UTF-8 character boundaries.
 fn validate_vector_span_sections(
@@ -246,7 +262,8 @@ fn validate_vector_span_sections(
     for (i, (field, off)) in cols.vector_spans.iter().enumerate() {
         let field = String::from_utf8_lossy(field);
         let end = off + 8 * n_slots;
-        let expected_end = cols.vector_spans.get(i + 1).map_or(view.len(), |s| s.1);
+        let expected_end = cols.vector_spans.get(i + 1);
+        let expected_end = expected_end.map_or(cols.spans_end(view.len()), |s| s.1);
         if *off != expected_start || end != expected_end {
             return Err(invalid(format!(
                 "vector field {field:?}: span section does not tile the file"

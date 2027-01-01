@@ -23,6 +23,7 @@ pub(super) fn wal_shard_under(
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         wal: true,
         write_memory,
+        vector_embedding: crate::harness::test_embedding(64),
         ..Default::default()
     };
     let index = VectorIndex::from_backend_config(64, &backend).unwrap();

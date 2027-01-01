@@ -31,16 +31,19 @@ mod catalog;
 mod catalog_fence;
 mod claim;
 mod compact;
+mod embedding;
 pub(crate) mod generation;
 mod maintenance;
 mod manifest;
 mod open;
 mod opened;
 mod pending;
+mod record_offline;
 pub(crate) mod rewrite_proof;
 mod row_update;
 mod sealed_rows;
 mod search;
+mod shard_in_use;
 mod stage;
 mod summary;
 #[cfg(test)]
@@ -60,18 +63,21 @@ use begin::{begin_catalog, missing_manifest, same_generation};
 pub(crate) use catalog_fence::CatalogCutover;
 pub(crate) use claim::{clear_compaction_leftovers, StageClaim, COMPACTED};
 use claim::{clear_leftovers, private_stage};
+pub use embedding::SegmentEmbedding;
 pub use generation::SegmentGenerationDeclaration;
 pub use manifest::{
     IntColumnSummary, NumericColumnSummary, PartitionRange, SegmentArtifact, SegmentBinding,
     SegmentMetadata, SegmentSetManifest, SegmentSourceOwner, SegmentSummary, UintColumnSummary,
 };
 use pending::PendingPublication;
+pub use record_offline::{record_embedding_offline, OfflineRecord, RecordedEmbedding, Recording};
 pub use rewrite_proof::{
     proof_batch_rows_for_budget, BATCH_ROW_BYTES, CERTIFICATE_FORMAT, DEFAULT_PROOF_BATCH_ROWS,
     MAX_BATCH_ROWS as MAX_PROOF_BATCH_ROWS,
 };
 pub use row_update::SegmentRowRetirement;
 pub(crate) use row_update::SourceGeneration;
+pub use shard_in_use::Unseen;
 use stage::{cleanup_staged, stage_over_leftovers, stage_segment, verify_retry_source};
 pub use stage::{remove_segment_dirs, stage_segments, write_manifest_file};
 pub(crate) use summary::summarize_columns;

@@ -5,11 +5,14 @@
 use super::*;
 use pipestream_search::harness::TEST_MODEL;
 
-/// `request` carrying one stable routing key per row, `row-<i>` for
-/// `rows`: the form the live reshard tail routes by.
-fn keyed<T>(request: T, rows: std::ops::Range<usize>) -> tonic::Request<T> {
-    let keys: Vec<Vec<u8>> = rows.map(|i| format!("row-{i}").into_bytes()).collect();
-    let encoded = pipestream_search::replication::encode_stable_keys(&keys).unwrap();
+/// Row `i`'s key in the live reshard tail, which routes by it.
+fn key(i: usize) -> Vec<u8> {
+    format!("row-{i}").into_bytes()
+}
+
+/// `request` carrying one stable routing key per row; an empty one stands for none.
+pub(super) fn keyed_as<T>(request: T, keys: &[Vec<u8>]) -> tonic::Request<T> {
+    let encoded = pipestream_search::replication::encode_stable_keys(keys).unwrap();
     let mut request = tonic::Request::new(request);
     request.metadata_mut().insert_bin(
         pipestream_search::replication::STABLE_KEYS_METADATA,
@@ -18,12 +21,14 @@ fn keyed<T>(request: T, rows: std::ops::Range<usize>) -> tonic::Request<T> {
     request
 }
 
-/// Documents, then vectors with their spans, for `rows`, keyed.
-async fn ingest_keyed(
+/// Documents, then vectors with their spans, for `rows`, each with its `key`.
+pub(super) async fn ingest_keyed(
     fixture: &Fixture,
     client: &mut NodeServiceClient<Channel>,
     rows: std::ops::Range<usize>,
+    key: fn(usize) -> Vec<u8>,
 ) {
+    let keys: Vec<Vec<u8>> = rows.clone().map(key).collect();
     let docs: Vec<AddDocumentsRequest> = rows
         .clone()
         .map(|i| AddDocumentsRequest {
@@ -37,10 +42,7 @@ async fn ingest_keyed(
         })
         .collect();
     let stream = tokio_stream::iter(docs);
-    client
-        .add_documents(keyed(stream, rows.clone()))
-        .await
-        .unwrap();
+    client.add_documents(keyed_as(stream, &keys)).await.unwrap();
     // A keyed stream carries one vector per request.
     let batches: Vec<AddVectorsRequest> = rows
         .clone()
@@ -54,7 +56,7 @@ async fn ingest_keyed(
         })
         .collect();
     let stream = tokio_stream::iter(batches);
-    pipestream_search::harness::add_vectors(client, keyed(stream, rows))
+    pipestream_search::harness::add_vectors(client, keyed_as(stream, &keys))
         .await
         .unwrap();
 }
@@ -70,7 +72,7 @@ async fn the_live_reshard_tail_sends_each_row_its_own_span() {
     let fixture = Fixture::new("span-live").await;
     let (_server, source_addr, mut client) = fixture.serve().await;
     let half = ROWS / 2;
-    ingest_keyed(&fixture, &mut client, 0..half).await;
+    ingest_keyed(&fixture, &mut client, 0..half, key).await;
     flush(&mut client).await;
     let generation =
         reshard::resolve_gen(&pipestream_search::wal::wal_dir(&fixture.index_path)).unwrap();
@@ -108,7 +110,7 @@ async fn the_live_reshard_tail_sends_each_row_its_own_span() {
     let state = initialize_live_reshard(source, 1, 2, children)
         .await
         .unwrap();
-    ingest_keyed(&fixture, &mut client, half..ROWS).await;
+    ingest_keyed(&fixture, &mut client, half..ROWS, key).await;
     let state = catch_up_children_once(&state).await.unwrap();
     let applied: u64 = state.children.iter().map(|c| c.applied_vectors).sum();
     assert_eq!(applied as usize, ROWS - half);

@@ -61,7 +61,7 @@ impl TailSealer {
             parents_colocated: plan.parents_colocated,
         };
         plan.catalog
-            .append(source)
+            .append_recording(source, plan.embedding.as_ref())
             .map_err(|e| Status::internal(format!("seal segment: {e}")))
     }
 

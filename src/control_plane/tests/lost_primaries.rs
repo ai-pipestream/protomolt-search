@@ -170,10 +170,18 @@ fn a_former_primary_does_not_answer_for_the_new_one() {
         assert_eq!(route(), to("http://b", ""));
     }
 
-    let copy = cluster.planned(EXPIRED);
-    assert_eq!((&*copy.source_node_id, &*copy.target_node_id), ("b", "c"));
+    // Three copies are wanted and `b` has the only one in its log: `c` gets one, and so
+    // does `a`, whose image replaces its old copy.
+    let actions = cluster.plan(EXPIRED).actions;
+    let copies: Vec<_> = actions
+        .iter()
+        .map(|it| (it.kind(), &*it.target_node_id))
+        .collect();
+    let copy = PlacementActionKind::CopyReplica;
+    assert_eq!(copies, [(copy, "c"), (copy, "a")]);
     let copied = vec![copy_of("s0", ShardReplicaRole::Replica, 150)];
-    complete(&cluster.plane, &cluster.c, copy.action_id, copied, EXPIRED).unwrap();
+    let id = actions[0].action_id;
+    complete(&cluster.plane, &cluster.c, id, copied, EXPIRED).unwrap();
     assert_eq!(route(), to("http://b", "http://c"));
 }
 
@@ -277,6 +285,18 @@ fn a_rewrite_by_a_lost_primary_does_not_replace_the_new_one() {
         };
         complete(&cluster.plane, &a, rewrite.action_id, outputs, EXPIRED).unwrap_err();
         assert_eq!(cluster.primary(EXPIRED), ("b".into(), 150));
+        // The copy on `a` does not follow `b`, so a copy of `b` is made first.
+        let actions = cluster.plan(EXPIRED).actions.into_iter();
+        let mut copies = actions.filter(|it| it.kind() == PlacementActionKind::CopyReplica);
+        let copy = copies.next().unwrap();
+        assert_eq!((copy.source_node_id.as_str(), copies.next()), ("b", None));
+        let target = if copy.target_node_id == "a" {
+            &a
+        } else {
+            &cluster.c
+        };
+        let copied = vec![copy_of("s0", ShardReplicaRole::Replica, 150)];
+        complete(&cluster.plane, target, copy.action_id, copied, EXPIRED).unwrap();
         // `b` does it now.
         let actions = cluster.plan(EXPIRED).actions;
         let mut of_kind = actions.iter().filter(|it| it.kind == rewrite.kind);

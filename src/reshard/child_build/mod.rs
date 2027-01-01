@@ -77,6 +77,8 @@ struct ChildRows {
     retained: BTreeMap<u64, Vec<u8>>,
     spans: BTreeMap<u64, crate::pb::OffsetSpan>,
     documents: Vec<(u64, AddDocumentsRequest)>,
+    /// The key each source row is routed by, for the rows that have one.
+    routing_keys: BTreeMap<u64, Vec<u8>>,
     /// Fields carried over from sealed segments, keyed by source id; the
     /// analyzer is not called when present.
     transplanted: Option<BTreeMap<u64, Vec<AnalyzedField>>>,
@@ -109,6 +111,7 @@ fn build_child(
     let mapped = document::MappedDocuments::assign(&vector_side.parent_ids, rows.documents)?;
     let num_documents = mapped.rows.len() as u64;
     let row_parent_ids = mapped.row_parent_ids.clone();
+    let mut routing_keys = rows.routing_keys;
     let bm25_path = if mapped.rows.is_empty() && schema.layers.is_none() {
         None
     } else {
@@ -120,6 +123,7 @@ fn build_child(
                 vector_field: &manifest.vector_field,
                 by_parent: rows.spans,
             },
+            routing_keys: std::mem::take(&mut routing_keys),
         };
         Some(build.write(mapped, analyze)?)
     };
@@ -130,6 +134,7 @@ fn build_child(
         vector_path: vector_path.to_path_buf(),
         exact_vector_path: vector_side.exact_vector_path,
         bm25_path,
+        routing_keys,
         slot_offset: 0,
         hash_lo: 0,
         hash_hi: 0,
@@ -229,11 +234,15 @@ fn take_in_order(replay: &mut Replay, order: &[u64], ordinal: usize) -> Result<C
         ));
     }
     let transplanted = (!replay.analyzed.is_empty()).then(|| std::mem::take(&mut replay.analyzed));
+    // An empty key routes nothing: such a row has none.
+    let mut routing_keys = std::mem::take(&mut replay.stable_keys);
+    routing_keys.retain(|_, key| !key.is_empty());
     Ok(ChildRows {
         vectors,
         retained: std::mem::take(&mut replay.retained),
         spans: std::mem::take(&mut replay.spans),
         documents,
+        routing_keys,
         transplanted,
     })
 }
@@ -277,4 +286,23 @@ pub(super) fn child_order(replay: &Replay) -> Vec<u64> {
             .copied(),
     );
     order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A log can hold an empty key for a row without one, which no segment stores.
+    #[test]
+    fn an_empty_key_in_the_log_is_no_key() {
+        let mut replay = Replay::default();
+        for (id, key) in [(1, ""), (2, "case")] {
+            replay.vectors.insert(id, vec![0.5]);
+            replay.stable_keys.insert(id, key.as_bytes().to_vec());
+        }
+        let rows = take_in_order(&mut replay, &[1, 2], 0).unwrap();
+        assert_eq!(rows.vectors.len(), 2);
+        let keyed = BTreeMap::from([(2, b"case".to_vec())]);
+        assert_eq!(rows.routing_keys, keyed);
+    }
 }

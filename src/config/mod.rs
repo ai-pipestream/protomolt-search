@@ -51,6 +51,7 @@ mod types;
 mod validate;
 
 pub use self::args::normalize_addr;
+pub use self::embedding::similarity as embedding_similarity;
 pub use self::parse::parse;
 pub use self::raft::{
     parse_raft_local, RaftLocal, RaftManagedCatalog, RaftMapConfig, RaftMemberConfig,

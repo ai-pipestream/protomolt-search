@@ -13,6 +13,42 @@ pub(crate) fn has_all_of(position: &LogPosition, other: &LogPosition) -> bool {
     StoredLogPosition::from(position.clone()).has_all_of(&other.clone().into())
 }
 
+/// Whether the log at `one` went on from that of a copy at `other` before where that
+/// copy stands ([`StoredLogPosition::went_on_before`]).
+#[cfg(feature = "net")]
+pub(crate) fn went_on_before(one: &LogPosition, other: &LogPosition) -> bool {
+    let [one, other] = [one, other].map(|it| StoredLogPosition::from(it.clone()));
+    one.went_on_before(&other)
+}
+
+/// Whether the log at `one` names the log of a copy at `other`
+/// ([`StoredLogPosition::names_the_log_of`]).
+#[cfg(feature = "net")]
+pub(crate) fn names_the_log_of(one: &LogPosition, other: &LogPosition) -> bool {
+    let other = StoredLogPosition::from(other.clone());
+    StoredLogPosition::from(one.clone()).names_the_log_of(&other)
+}
+
+/// Whether the log at `position` names no record ([`StoredLogPosition::names_no_record`]).
+#[cfg(feature = "net")]
+pub(crate) fn names_no_record(position: &LogPosition) -> bool {
+    StoredLogPosition::from(position.clone()).names_no_record()
+}
+
+/// Whether a copy at `one` has every record that one at `other` has, both read with the
+/// earlier identities of `target`, the log of the primary: the comparison the plane makes
+/// before it plans an image over a copy, and the node of that copy before the image goes
+/// over it.
+#[cfg(feature = "net")]
+pub(crate) fn has_all_of_in_log(
+    one: &LogPosition,
+    other: &LogPosition,
+    target: &LogPosition,
+) -> bool {
+    let [one, other, target] = [one, other, target].map(|it| StoredLogPosition::from(it.clone()));
+    one.has_all_of_in_log(&other, &target)
+}
+
 /// Whether the rows of the two positions are of one shard: their logs are one, also over a
 /// restart up to where the identity before it ended, a compaction made one from the
 /// other, both are from a third, or one has every record of the other (as a log that
@@ -165,6 +201,23 @@ impl StoredLogPosition {
         self.same_log(other) || goes_on(self, other) || goes_on(other, self)
     }
 
+    /// Whether a copy at `other` can't read on in this log: it stands in none of this
+    /// log's identities, or past the end of one, so nothing that this log takes reaches
+    /// it. When `other` names this log instead, this position was stated before the log
+    /// went on, and says nothing of where the copy stands now.
+    pub(super) fn has_left_behind(&self, other: &Self) -> bool {
+        !self.same_clocks(other) && !other.names_the_log_of(self)
+    }
+
+    /// Whether this log ends before where a copy at `other` stands: the two are one log and
+    /// the copy is further in it, or the copy's log went on from this one.
+    pub(super) fn ends_before(&self, other: &Self) -> bool {
+        match self.same_clocks(other) {
+            true => self.clock < other.clock,
+            false => other.names_the_log_of(self),
+        }
+    }
+
     /// The same position, with the earlier identities of `log`, which is in
     /// the same log: a copy that follows a primary stands in its log, and has
     /// its lineage.
@@ -178,6 +231,54 @@ impl StoredLogPosition {
             },
             ..self.clone()
         }
+    }
+
+    /// [`Self::has_all_of`] with the earlier identities of `target` on both sides: a copy
+    /// in the log of `target` stands in that log's earlier identities too.
+    pub(super) fn has_all_of_in_log(&self, other: &Self, target: &Self) -> bool {
+        (self.with_lineage_of(target)).has_all_of(&other.with_lineage_of(target))
+    }
+
+    /// Whether this log went on from the log of a copy at `other` before where that
+    /// copy stands: it names that log (as an identity before a restart, the log a
+    /// compaction made it from, or one it took in) with an end before `other`'s
+    /// clock. The copy then has records past that end, which this log lacks.
+    pub(super) fn went_on_before(&self, other: &Self) -> bool {
+        let end = |log_id: &str, end_clock: u64| log_id == other.log_id && end_clock < other.clock;
+        let from = self.made_from.iter();
+        let made_from = from.clone().any(|it| end(&it.log_id, it.end_clock));
+        let before_it = from.flat_map(|it| it.earlier.iter());
+        made_from
+            || (self.earlier.iter().chain(before_it)).any(|it| end(&it.log_id, it.end_clock))
+            || self.took_in.iter().any(|it| end(&it.log_id, it.end_clock))
+    }
+
+    /// Whether this log names the log of a copy at `other`: it is that log, or names
+    /// it as an identity before a restart, the log a compaction made it from (or one
+    /// of that one's identities), or one it took in. Each of those a log goes on
+    /// from keeps the name, until a list drops it at its length
+    /// ([`crate::wal::EARLIER_LOGS`], [`crate::wal::REMEMBERED`]); a log restored from
+    /// an image older than the copy's log never had it.
+    pub(super) fn names_the_log_of(&self, other: &Self) -> bool {
+        let is = |log_id: &str| log_id == other.log_id;
+        let from = self.made_from.iter();
+        is(&self.log_id)
+            || from.clone().any(|it| is(&it.log_id))
+            || (self
+                .earlier
+                .iter()
+                .chain(from.flat_map(|it| it.earlier.iter())))
+            .any(|it| is(&it.log_id))
+            || self.took_in.iter().any(|it| is(&it.log_id))
+    }
+
+    /// Whether the log of a copy here names no record: none in it, no compaction
+    /// made it and it took in no other. A restart goes on with the clock of the
+    /// identity before it, so a clock of zero is none in those too. Its files can
+    /// still hold rows (from an older version, or with a lost state file), so this
+    /// alone does not make a copy empty: the caller asks for its rows too.
+    pub(super) fn names_no_record(&self) -> bool {
+        self.clock == 0 && self.made_from.is_none() && self.took_in.is_empty()
     }
 
     /// Whether a copy here has every record that one at `other` has. Two logs

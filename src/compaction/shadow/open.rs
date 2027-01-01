@@ -217,6 +217,7 @@ impl NodeServiceImpl {
             epoch: epoch_at_open,
             segments: staged.to_vec(),
             partition_key: pre.partition.clone(),
+            embedding: pre.embedding.clone(),
             ..Default::default()
         }
         .with_binding(

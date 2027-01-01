@@ -74,6 +74,10 @@ fn seal_child_catalog(
         ));
     }
     let catalog = SegmentCatalog::open(&root)?;
+    if image.num_vectors > 0 {
+        let embedding = child_embedding(manifest, binding, image)?;
+        catalog.publish_embedding(&embedding)?;
+    }
     let rows = image.row_parent_ids.len() as u64;
     if rows > 0 && image.num_vectors > 0 && image.num_vectors < rows {
         seal_mixed_child(&catalog, image, generation, manifest, &root)?;
@@ -119,8 +123,55 @@ fn seal_child_catalog(
     }
     image.exact_vector_path = root;
     image.bm25_path = None;
+    image.routing_keys.clear();
     image.multi_res_path = None;
     Ok(())
+}
+
+/// The embedding a child's vectors came from: the one the source log
+/// records, else the mapped binding's (the run's, or the child's document
+/// store's). A child with vectors and neither is refused: which model
+/// made them cannot be shown.
+fn child_embedding(
+    manifest: &crate::wal::WalManifest,
+    binding: Option<&StoredBinding>,
+    image: &ChildImage,
+) -> Result<crate::pb::VectorEmbedding, String> {
+    let stored = match binding {
+        Some(binding) => Some(binding.clone()),
+        None => match image.bm25_path.as_deref() {
+            Some(path) => Bm25Reader::open(path)
+                .map_err(|error| format!("read {}: {error}", path.display()))?
+                .binding()
+                .cloned(),
+            None => None,
+        },
+    };
+    source_embedding(manifest, stored.as_ref())?.ok_or_else(|| {
+        format!(
+            "child {} holds {} vectors, but the source log records no embedding and no mapped \
+             binding names one; rebuild the source shard",
+            image.vector_path.display(),
+            image.num_vectors
+        )
+    })
+}
+
+/// The embedding a reshard's source vectors came from: the one the source
+/// log records, else the mapped binding's, else none.
+pub(super) fn source_embedding(
+    manifest: &crate::wal::WalManifest,
+    binding: Option<&StoredBinding>,
+) -> Result<Option<crate::pb::VectorEmbedding>, String> {
+    if let Some(embedding) = manifest.embedding()? {
+        return Ok(Some(embedding));
+    }
+    let Some(stored) = binding else {
+        return Ok(None);
+    };
+    let bound = crate::mapped_vector::decode(&stored.vector_binding, &stored.plan_fingerprint)
+        .map_err(|error| error.to_string())?;
+    Ok(bound.and_then(|bound| bound.embedding))
 }
 
 /// Seal a child whose documents ran ahead of its vectors as two
@@ -242,6 +293,11 @@ impl StagedFiles {
                 let path = sibling(&image.vector_path, ".documents.bm25");
                 let mut store = empty_store(manifest, layers)?;
                 store.set_binding(binding.cloned());
+                for (row, parent) in (0u32..).zip(&image.row_parent_ids) {
+                    if let Some(key) = image.routing_keys.get(parent) {
+                        store.set_routing_key(row, key)?;
+                    }
+                }
                 store
                     .save(&path)
                     .map_err(|error| format!("write {}: {error}", path.display()))?;

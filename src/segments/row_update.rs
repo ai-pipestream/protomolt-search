@@ -21,7 +21,7 @@ impl SegmentCatalog {
         retirements: &[SegmentRowRetirement],
         sources: Vec<SegmentSource<'_>>,
     ) -> Result<Arc<OpenedSegmentSet>, String> {
-        self.commit_rows_prepared(expected_epoch, retirements, sources, |_| Ok(()))
+        self.commit_rows_prepared(expected_epoch, retirements, sources, None, |_| Ok(()))
             .map(|(snapshot, ())| snapshot)
     }
 
@@ -30,11 +30,15 @@ impl SegmentCatalog {
     /// held, and must not mutate this catalog recursively. Its returned context
     /// stays alive across the manifest commit, so a consumer can hold its final
     /// visibility fence until it installs the already-prepared view.
+    ///
+    /// `embedding` names the model of the vectors the sources add; see
+    /// [`RowTransaction::embedding`].
     pub(crate) fn commit_rows_prepared<T>(
         &self,
         expected_epoch: u64,
         retirements: &[SegmentRowRetirement],
         sources: Vec<SegmentSource<'_>>,
+        embedding: Option<&crate::pb::VectorEmbedding>,
         prepare: impl FnOnce(&Arc<OpenedSegmentSet>) -> Result<T, String>,
     ) -> Result<(Arc<OpenedSegmentSet>, T), String> {
         self.commit_row_transaction(
@@ -45,9 +49,36 @@ impl SegmentCatalog {
                 binding: None,
                 owner: None,
                 declaration: None,
+                embedding,
             },
             prepare,
         )
+    }
+
+    /// [`Self::commit_projection_prepared`] when the rows come from a source
+    /// generation, else [`Self::commit_rows_prepared`].
+    pub(crate) fn commit_prepared<T>(
+        &self,
+        expected_epoch: u64,
+        retirements: &[SegmentRowRetirement],
+        sources: Vec<SegmentSource<'_>>,
+        generation: Option<SourceGeneration<'_>>,
+        embedding: Option<&crate::pb::VectorEmbedding>,
+        prepare: impl FnOnce(&Arc<OpenedSegmentSet>) -> Result<T, String>,
+    ) -> Result<(Arc<OpenedSegmentSet>, T), String> {
+        match generation {
+            Some(generation) => self.commit_projection_prepared(
+                expected_epoch,
+                retirements,
+                sources,
+                generation,
+                embedding,
+                prepare,
+            ),
+            None => {
+                self.commit_rows_prepared(expected_epoch, retirements, sources, embedding, prepare)
+            }
+        }
     }
 
     /// Source versions may produce zero rows. Still commit their epoch and
@@ -58,6 +89,7 @@ impl SegmentCatalog {
         retirements: &[SegmentRowRetirement],
         sources: Vec<SegmentSource<'_>>,
         generation: SourceGeneration<'_>,
+        embedding: Option<&crate::pb::VectorEmbedding>,
         prepare: impl FnOnce(&Arc<OpenedSegmentSet>) -> Result<T, String>,
     ) -> Result<(Arc<OpenedSegmentSet>, T), String> {
         self.commit_row_transaction(
@@ -68,6 +100,7 @@ impl SegmentCatalog {
                 binding: generation.binding,
                 owner: Some(generation.owner),
                 declaration: Some(generation.declaration),
+                embedding,
             },
             prepare,
         )
@@ -171,6 +204,12 @@ struct RowTransaction<'a, 's> {
     binding: Option<&'a StoredBinding>,
     owner: Option<&'a crate::pb::storage::SourceIndexOwner>,
     declaration: Option<&'a crate::pb::storage::IndexGenerationDeclaration>,
+    /// The model the added vectors came from. When given and a source adds
+    /// vectors, the set records it (its first record is final), and a set
+    /// that records another, or holds vectors with no record, is refused.
+    /// `None` leaves the record as it is: the node always names one, and
+    /// refuses at open a set with vectors and no record.
+    embedding: Option<&'a crate::pb::VectorEmbedding>,
 }
 
 impl RowTransaction<'_, '_> {
@@ -215,8 +254,26 @@ impl RowTransaction<'_, '_> {
                 Some(SegmentGenerationDeclaration::encode(declaration)?);
         }
         manifest = manifest.with_binding(self.binding.or(current.binding()))?;
+        self.record_embedding(current, &mut manifest)?;
         manifest.epoch = epoch;
         Ok(manifest)
+    }
+
+    /// Record the model of the vectors this update adds, under the same rule
+    /// as [`SegmentCatalog::publish_embedding`].
+    fn record_embedding(
+        &self,
+        current: &OpenedSegmentSet,
+        manifest: &mut SegmentSetManifest,
+    ) -> Result<(), String> {
+        let adds_vectors = self.sources.iter().any(|s| s.vector_path.is_some());
+        if adds_vectors {
+            super::embedding::vectors_added(manifest);
+        }
+        let Some(embedding) = self.embedding.filter(|_| adds_vectors) else {
+            return Ok(());
+        };
+        super::embedding::record_embedding(current, manifest, embedding)
     }
 }
 

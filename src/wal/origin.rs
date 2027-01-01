@@ -15,8 +15,9 @@ use super::writer::WalWriter;
 use crate::pb::LogOrigin;
 
 /// How many logs one names that it has taken in, the latest ones. Of a copy that
-/// stands in an older one nobody knows whether it has rows of its own.
-const REMEMBERED: usize = 128;
+/// stands in an older one nobody knows whether it has rows of its own: a list this
+/// long may have dropped names, and a node that compares against it says so.
+pub const REMEMBERED: usize = 128;
 
 /// Another log that one has every record of up to a clock
 /// (`WalManifest::took_in`): the log of the primary before, when this one took
@@ -105,6 +106,7 @@ impl WalManifest {
         self.earlier.clear();
         self.took_in.clear();
         self.made_from = None;
+        self.after_loss = None;
     }
 
     /// A log cut back to before the place where the one before it ended has

@@ -173,7 +173,7 @@ fn assign_primaries(
                     node.shards.push((index, shard_id, addr, bytes));
                 }
             }
-        } else if replica.ready {
+        } else if replica.ready && DurableControlPlane::follows_its_primary(state, replica) {
             if let Some(node) = state.nodes.get(&replica.node_id) {
                 replica_domains
                     .entry(replica.shard_id.clone())
