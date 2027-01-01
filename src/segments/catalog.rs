@@ -27,11 +27,10 @@ impl SegmentCatalog {
         Ok(())
     }
 
+    /// Whether a publication failed and the disk can have either list. Waits for none
+    /// that is under way.
     pub(crate) fn publication_is_uncertain(&self) -> bool {
-        self.pending_publication
-            .lock()
-            .map(|pending| pending.is_some())
-            .unwrap_or(true)
+        self.pending_publication.is_uncertain()
     }
 
     pub fn snapshot(&self) -> Arc<OpenedSegmentSet> {
@@ -50,11 +49,8 @@ impl SegmentCatalog {
             .update
             .lock()
             .map_err(|_| failure("segment update lock poisoned".into()))?;
-        let pending = self
-            .pending_publication
-            .lock()
-            .map_err(|_| failure("segment publication lock poisoned".into()))?;
-        if pending.is_some() {
+        let pending = self.pending_publication.lock().map_err(failure)?;
+        if pending.manifest().is_some() {
             return Err(failure(
                 "segment publication is uncertain; reopen before recording a durable decision"
                     .into(),

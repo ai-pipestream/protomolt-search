@@ -122,7 +122,7 @@ impl SegmentCatalog {
             root,
             current: Arc::new(RwLock::new(Arc::new(current))),
             update,
-            pending_publication: Arc::new(Mutex::new(None)),
+            pending_publication: Arc::default(),
             expected_manifest: Arc::new(Mutex::new(expected)),
             load,
             shadow: Arc::default(),
@@ -195,17 +195,14 @@ impl SegmentCatalog {
         if self.is_shadow() {
             return Ok(());
         }
-        let pending = self
-            .pending_publication
-            .lock()
-            .map_err(|_| "segment publication lock poisoned")?;
+        let pending = self.pending_publication.lock()?;
         let expected = self
             .expected_manifest
             .lock()
             .map_err(|_| "segment generation lock poisoned")?;
         let disk = Self::read_manifest(&self.root)?;
         if !same_generation(disk.as_ref(), expected.as_ref())
-            && !(pending.is_some() && disk.as_ref() == pending.as_ref())
+            && !(pending.manifest().is_some() && disk.as_ref() == pending.manifest())
         {
             return Err("catalog generation changed; reopen before publication".into());
         }
@@ -274,13 +271,8 @@ impl SegmentCatalog {
     ) -> Result<Arc<OpenedSegmentSet>, String> {
         self.check_disk_identity()?;
         self.check_source_owner(None)?;
-        if self
-            .pending_publication
-            .lock()
-            .map_err(|_| "segment publication lock poisoned")?
-            .as_ref()
-            .is_some_and(|held| held != &manifest)
-        {
+        let pending = self.pending_publication.lock()?.manifest().cloned();
+        if pending.is_some_and(|held| held != manifest) {
             return Err(
                 "segment publication is uncertain; retry the same manifest or reopen for recovery"
                     .into(),
@@ -313,11 +305,8 @@ impl SegmentCatalog {
             return Err("source-managed index owner cannot be added, changed or removed by an unowned publication".into());
         }
         let manifest = opened.manifest();
-        let mut pending = self
-            .pending_publication
-            .lock()
-            .map_err(|_| "segment publication lock poisoned")?;
-        if pending.as_ref().is_some_and(|held| held != manifest) {
+        let mut pending = self.pending_publication.lock()?;
+        if pending.manifest().is_some_and(|held| held != manifest) {
             return Err(
                 "segment publication is uncertain; retry the same manifest or reopen for recovery"
                     .into(),
@@ -329,7 +318,7 @@ impl SegmentCatalog {
             .map_err(|_| "segment generation lock poisoned")?;
         let disk = Self::read_manifest(&self.root)?;
         if !same_generation(disk.as_ref(), expected.as_ref())
-            && !(pending.as_ref() == Some(manifest) && disk.as_ref() == Some(manifest))
+            && !(pending.manifest() == Some(manifest) && disk.as_ref() == Some(manifest))
         {
             return Err("catalog generation changed; reopen before publication".into());
         }
@@ -339,17 +328,16 @@ impl SegmentCatalog {
         {
             return Err("catalog publication must advance the durable generation epoch".into());
         }
-        let mut current = self
-            .current
-            .write()
-            .map_err(|_| "segment catalog lock poisoned")?;
         if let Err(error) = write_json_atomic(&self.root.join(SET_FILE), manifest) {
-            *pending = Some(manifest.clone());
+            pending.failed(manifest);
             return Err(error);
         }
         *expected = Some(manifest.clone());
-        *current = Arc::clone(&opened);
-        *pending = None;
+        // Only now: a write asks for the current set with its shard's lock held, and
+        // must not wait for the disk.
+        let current = self.current.write();
+        *current.unwrap_or_else(PoisonError::into_inner) = Arc::clone(&opened);
+        pending.went_through();
         Ok(opened)
     }
 }

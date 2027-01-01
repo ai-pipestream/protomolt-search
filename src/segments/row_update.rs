@@ -82,12 +82,7 @@ impl SegmentCatalog {
             .update
             .lock()
             .map_err(|_| "segment update lock poisoned".to_string())?;
-        if self
-            .pending_publication
-            .lock()
-            .map_err(|_| "segment publication lock poisoned".to_string())?
-            .is_some()
-        {
+        if self.pending_publication.lock()?.manifest().is_some() {
             return Err(
                 "segment publication is uncertain; reopen for recovery before another row update"
                     .into(),
