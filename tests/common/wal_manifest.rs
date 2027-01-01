@@ -28,5 +28,6 @@ pub fn wal_manifest(dim: u32, bucket_count: u32) -> WalManifest {
         made_from: None,
         took_in: Vec::new(),
         first_log_id: String::new(),
+        vector_embedding: Vec::new(),
     }
 }

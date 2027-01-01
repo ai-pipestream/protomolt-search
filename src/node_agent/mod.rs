@@ -22,6 +22,7 @@ mod collection_root_tests;
 mod connections;
 mod control;
 mod copy;
+mod copy_model;
 #[cfg(test)]
 mod cut_off_round_tests;
 #[cfg(test)]

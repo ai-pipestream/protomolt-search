@@ -31,6 +31,7 @@ mod catalog;
 mod catalog_fence;
 mod claim;
 mod compact;
+mod embedding;
 pub(crate) mod generation;
 mod maintenance;
 mod manifest;
@@ -59,6 +60,7 @@ use begin::{begin_catalog, missing_manifest, same_generation};
 pub(crate) use catalog_fence::CatalogCutover;
 pub(crate) use claim::{clear_compaction_leftovers, StageClaim, COMPACTED};
 use claim::{clear_leftovers, private_stage};
+pub use embedding::SegmentEmbedding;
 pub use generation::SegmentGenerationDeclaration;
 pub use manifest::{
     IntColumnSummary, NumericColumnSummary, PartitionRange, SegmentArtifact, SegmentBinding,

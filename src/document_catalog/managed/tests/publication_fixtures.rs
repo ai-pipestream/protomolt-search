@@ -185,28 +185,33 @@ fn append_candidate(
     let directory =
         crate::segments::SegmentCatalog::segment_dir(staged.root(), &metadata.segment_id);
     let artifact = |file: &str| directory.join(file);
+    // What the node's commit records with the vectors it publishes.
+    let embedding = crate::pb::VectorEmbedding::dot_product("test-model", 8);
     catalog
-        .append(crate::segments::SegmentSource {
-            multi_res_path: metadata
-                .multi_res
-                .as_ref()
-                .map(|a| artifact(&a.file))
-                .as_deref(),
-            segment_id: &metadata.segment_id,
-            generation: 1,
-            base_label: 0,
-            backend_kind: &metadata.backend_kind,
-            vector_path: (!metadata.vector.file.is_empty())
-                .then(|| artifact(&metadata.vector.file))
-                .as_deref(),
-            exact_vector_path: (!metadata.exact_vectors.file.is_empty())
-                .then(|| artifact(&metadata.exact_vectors.file))
-                .as_deref(),
-            bm25_path: &artifact(&metadata.bm25.file),
-            live_docs_path: &artifact(&metadata.live_docs.file),
-            partition_column: None,
-            parents_colocated: metadata.parents_colocated,
-        })
+        .append_recording(
+            crate::segments::SegmentSource {
+                multi_res_path: metadata
+                    .multi_res
+                    .as_ref()
+                    .map(|a| artifact(&a.file))
+                    .as_deref(),
+                segment_id: &metadata.segment_id,
+                generation: 1,
+                base_label: 0,
+                backend_kind: &metadata.backend_kind,
+                vector_path: (!metadata.vector.file.is_empty())
+                    .then(|| artifact(&metadata.vector.file))
+                    .as_deref(),
+                exact_vector_path: (!metadata.exact_vectors.file.is_empty())
+                    .then(|| artifact(&metadata.exact_vectors.file))
+                    .as_deref(),
+                bm25_path: &artifact(&metadata.bm25.file),
+                live_docs_path: &artifact(&metadata.live_docs.file),
+                partition_column: None,
+                parents_colocated: metadata.parents_colocated,
+            },
+            Some(&embedding),
+        )
         .unwrap()
 }
 

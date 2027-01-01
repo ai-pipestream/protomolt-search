@@ -256,6 +256,7 @@ pub(super) fn same_backend_config(a: &WalManifest, b: &WalManifest) -> bool {
     // One dataset, one provider state: generations of two collections
     // never merge, whatever their vectors look like.
     a.collection == b.collection
+        && a.vector_embedding == b.vector_embedding
         && a.dim == b.dim
         && a.backend_config().ok() == b.backend_config().ok()
 }

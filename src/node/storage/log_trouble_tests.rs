@@ -145,7 +145,11 @@ fn a_write_that_cannot_be_logged_is_refused_whole() {
 /// A first write that is refused doesn't bind the shard to its dimension.
 #[test]
 fn a_refused_first_vector_leaves_the_dimension_open() {
-    let config = shard_config("refused-first", 0);
+    // A node that states an embedding has its dimension from it, open or not.
+    let config = NodeConfig {
+        vector_embedding: None,
+        ..shard_config("refused-first", 0)
+    };
     let node = NodeServiceImpl::open(config.clone(), None).unwrap();
     faults::fail(shard_dir(&config), Step::Open, 0, 1);
     let refusal = node.apply_batch(vectors(0, 2), None).unwrap_err();

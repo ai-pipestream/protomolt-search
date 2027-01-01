@@ -46,7 +46,21 @@ none, or only some.
   one is refused with both named, and a node does not start over a stored
   binding that holds another.
 - `GetVectorBackend` and `Health` report the embedding (`vector_embedding`):
-  the binding's when the shard is bound, else the stated one.
+  the binding's when the shard is bound, else the stated one. `Health` also
+  names the field a bound shard's binding names (`bound_vector_field`).
+- A node takes no copy of a shard whose binding names another field than
+  its `--vector-field`, or whose vectors came from another embedding than it
+  states. It asks the source's `Health` before it fetches the image, so it
+  fetches none; the empty copy stays placed and not ready, the plan makes
+  the copy elsewhere, and the node takes the image once it starts with the
+  source's settings. An image it installs, and a placed copy it opens, is
+  held to the whole binding: field, embedding and width.
+- A source of an older release states neither the bound field nor whether
+  it holds vectors, and its vectors record no model. A node of this release
+  refuses its image when it holds vectors, but can't tell before the fetch,
+  so it fetches the whole image again in every round. When upgrading,
+  upgrade the node that leads each shard first, so that a large shard is
+  not sent round after round for nothing.
 - A relay, a dense query, a dense quality profile, a dense execution policy
   and a profile measurement hold every shard to one embedding. Shards that
   state different ones, or one that states none beside one that states

@@ -72,19 +72,25 @@ impl Fixture {
                 .unwrap();
             }
             catalog
-                .append(SegmentSource {
-                    multi_res_path: None,
-                    segment_id: &format!("part-{part}"),
-                    generation: part as u64 + 1,
-                    base_label: (part * 2) as u64,
-                    backend_kind: if has_vectors { EMBEDDED_TURBOVEC } else { "" },
-                    vector_path: has_vectors.then_some(image.as_path()),
-                    exact_vector_path: has_vectors.then_some(exact.as_path()),
-                    bm25_path: &bm25,
-                    live_docs_path: &live,
-                    partition_column: None,
-                    parents_colocated: false,
-                })
+                .append_recording(
+                    SegmentSource {
+                        multi_res_path: None,
+                        segment_id: &format!("part-{part}"),
+                        generation: part as u64 + 1,
+                        base_label: (part * 2) as u64,
+                        backend_kind: if has_vectors { EMBEDDED_TURBOVEC } else { "" },
+                        vector_path: has_vectors.then_some(image.as_path()),
+                        exact_vector_path: has_vectors.then_some(exact.as_path()),
+                        bm25_path: &bm25,
+                        live_docs_path: &live,
+                        partition_column: None,
+                        parents_colocated: false,
+                    },
+                    Some(&pipestream_search::harness::embedding(
+                        pipestream_search::harness::TEST_MODEL,
+                        DIM,
+                    )),
+                )
                 .unwrap();
         }
         Self {

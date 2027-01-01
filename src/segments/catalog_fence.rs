@@ -159,9 +159,14 @@ impl SegmentCatalog {
     pub(super) fn append_to_shadow(
         &self,
         source: SegmentSource<'_>,
+        embedding: Option<&crate::pb::VectorEmbedding>,
     ) -> Result<Arc<OpenedSegmentSet>, String> {
+        let current = self.snapshot();
+        let mut manifest = current.published_manifest();
+        if let Some(embedding) = embedding {
+            super::embedding::record_embedding(&current, &mut manifest, embedding)?;
+        }
         let staged = stage_segments(&self.root, vec![source])?;
-        let mut manifest = self.snapshot().published_manifest();
         manifest.epoch = manifest
             .epoch
             .checked_add(1)

@@ -36,6 +36,13 @@ fn bound_vectors() -> (StoredBinding, usize) {
     (binding, plan.dim as usize)
 }
 
+/// The vector field the binding names.
+fn bound_field() -> String {
+    let stored = binding();
+    let bound = crate::mapped_vector::decode(&stored.vector_binding, &stored.plan_fingerprint);
+    bound.unwrap().expect("a vector binding").field
+}
+
 /// A binding without a vector field, for a shard that takes documents.
 fn body_binding() -> StoredBinding {
     StoredBinding {
@@ -58,6 +65,12 @@ enum Log {
 fn bound_shard(label: &str, log: Log) -> NodeConfig {
     let (config, node) = wal_shard(&format!("bind-{label}-{log:?}"));
     drop(node);
+    // The node states the embedding its binding holds, as one it opens must.
+    let dims = bound_vectors().1;
+    let config = NodeConfig {
+        vector_embedding: Some(crate::harness::embedding("test-model", dims)),
+        ..config
+    };
     let index_path = config.index_path.as_ref().unwrap();
     let wal_dir = crate::wal::wal_dir(index_path);
     std::fs::remove_dir_all(&wal_dir).unwrap();
@@ -357,7 +370,12 @@ fn a_snapshot_without_rows_starts_its_log_with_the_binding() {
     let copy = shard_dir(&source).join("copy");
     let export = open(&source).export_snapshot_blocking(&copy).unwrap();
     let manifest = RepositoryManifest::from_pb(&export.manifest.unwrap()).unwrap();
-    let (receiver, node) = wal_shard("bind-snapshot-receiver");
+    let receiver = NodeConfig {
+        vector_field: bound_field(),
+        vector_embedding: source.vector_embedding.clone(),
+        ..shard_config("bind-snapshot-receiver", 0)
+    };
+    let node = NodeServiceImpl::new(Some(fresh_index()), receiver.clone());
     node.install_staged_repository(&copy, &manifest).unwrap();
     assert_logged_once(&receiver, &node, "installed");
     drop(node);

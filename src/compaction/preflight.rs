@@ -77,6 +77,7 @@ impl NodeServiceImpl {
         }
         let hnsw_sources = resolve_hnsw_sources(self.config.slot_offset, &backend_kind, &guard);
         let rows_now = crate::node::physical_rows(&guard);
+        let embedding = compacted_embedding(shard, &guard)?;
         Ok(Ok(PreflightKind::Wal(Box::new(Preflight {
             index_path,
             work_dir,
@@ -95,6 +96,7 @@ impl NodeServiceImpl {
             columns,
             layers: field_layers(shard),
             hnsw_sources,
+            embedding,
         }))))
     }
 
@@ -159,4 +161,30 @@ impl NodeServiceImpl {
             stats_epoch: guard.stats_epoch,
         }))
     }
+}
+
+/// The embedding the compacted set records: the live catalog's, else, when
+/// the shard holds vectors that are still only in its log, the one it
+/// states (the open held that to the log's record). Without it the
+/// compacted set would hold vectors that no record names.
+fn compacted_embedding(
+    shard: &crate::segmented::SegmentedShard,
+    guard: &crate::node::ShardState,
+) -> Result<Option<crate::segments::SegmentEmbedding>, Status> {
+    if let Some(held) = &shard.snapshot().manifest().embedding {
+        return Ok(Some(held.clone()));
+    }
+    // A sealed segment of documents only counts rows without a vector.
+    if guard.holds_no_vectors() {
+        return Ok(None);
+    }
+    let stated = guard.stated_embedding()?.ok_or_else(|| {
+        Status::failed_precondition(
+            "the shard holds vectors but states no embedding, so the compacted set could not \
+             record which model made them",
+        )
+    })?;
+    crate::segments::SegmentEmbedding::encode(&stated)
+        .map(Some)
+        .map_err(Status::failed_precondition)
 }
