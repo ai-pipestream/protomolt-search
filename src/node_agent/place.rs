@@ -1,0 +1,108 @@
+//! Whether the rows of a copy are still those that it noted its place with.
+//!
+//! A copy notes up to where it has read its source's log (`PlacedShard::cursor_clock`).
+//! That is true of the rows it has then. An operator can replace them without the agent:
+//! a backup restored onto the copy, or its files put back from one. The note would stay,
+//! and a copy with fewer rows would claim every record up to it.
+//!
+//! So the note also says where the copy's own log stood. Its rows are still those, or
+//! more, as long as its log has every record up to there. An image from outside begins
+//! another log, and older files bring one that ends before.
+
+use serde::{Deserialize, Serialize};
+
+use crate::node::NodeServiceImpl;
+use crate::pb::node_service_server::NodeService;
+use crate::pb::{HealthRequest, HealthResponse, LogPosition};
+
+use super::state::{HeldAtCursor, PlacedShard};
+
+/// Where a copy's own log stands.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OwnLog {
+    pub generation: u64,
+    /// Empty for a copy that writes no log.
+    pub log_id: String,
+    pub clock: u64,
+}
+
+/// What a copy holds, to be noted with its place.
+pub(super) struct Held {
+    pub(super) counts: HeldAtCursor,
+    pub(super) own_log: OwnLog,
+}
+
+impl Held {
+    pub(super) fn of(health: &HealthResponse) -> Self {
+        let own_log = match health.wal_clocked {
+            true => OwnLog {
+                generation: health.wal_generation,
+                log_id: health.wal_log_id.clone(),
+                clock: health.wal_high_watermark,
+            },
+            false => OwnLog::default(),
+        };
+        Self {
+            counts: HeldAtCursor::of(health),
+            own_log,
+        }
+    }
+}
+
+/// How the copy of `shard_id` that `node` serves is now.
+pub(super) async fn health_here(
+    shard_id: &str,
+    node: &NodeServiceImpl,
+) -> Result<HealthResponse, String> {
+    let health = node.health(tonic::Request::new(HealthRequest {})).await;
+    let health = health.map_err(|e| format!("health of shard {shard_id:?}: {e}"))?;
+    Ok(health.into_inner())
+}
+
+/// Where the log stands that the shard of `health` writes, with the logs that it has the
+/// records of.
+pub(super) fn end_of_its_log(health: &HealthResponse) -> LogPosition {
+    LogPosition {
+        wal_generation: health.wal_generation,
+        clock: health.wal_high_watermark,
+        log_id: health.wal_log_id.clone(),
+        made_from: health.wal_made_from.clone(),
+        earlier: health.wal_earlier_logs.clone(),
+        took_in: health.wal_took_in.clone(),
+    }
+}
+
+impl PlacedShard {
+    /// Note what the copy holds at the cursor.
+    pub(super) fn holds(&mut self, held: Held) {
+        self.held_at_cursor = Some(held.counts);
+        self.own_log_at_cursor = Some(held.own_log);
+    }
+
+    /// Whether the copy, which is as `health` says, has every row that it noted its
+    /// cursor with. Without a log on both sides its counts say so, as far as they can. A
+    /// note from before the copy's own log was in it is believed.
+    pub(super) fn has_its_place(&self, health: &HealthResponse) -> bool {
+        let Some(noted) = &self.own_log_at_cursor else {
+            return true;
+        };
+        if noted.log_id.is_empty() || !health.wal_clocked {
+            let now = HeldAtCursor::of(health);
+            let then = self.held_at_cursor.unwrap_or_default();
+            return now.whole_rows >= then.whole_rows && now.parts >= then.parts;
+        }
+        let noted = LogPosition {
+            wal_generation: noted.generation,
+            clock: noted.clock,
+            log_id: noted.log_id.clone(),
+            ..Default::default()
+        };
+        crate::control_plane::has_all_of(&end_of_its_log(health), &noted)
+    }
+
+    /// Whether the rows of a copy that follows another were replaced since it noted its
+    /// place, so that nobody knows which records they are from.
+    pub(super) fn was_put_back(&self, health: &HealthResponse) -> bool {
+        self.installed && !self.leads && !self.has_its_place(health)
+    }
+}

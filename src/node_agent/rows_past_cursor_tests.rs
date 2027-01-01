@@ -5,6 +5,7 @@ use super::closed_tests::over;
 use super::cut_off_round_tests::cursor_of;
 use super::lead_tests::started_again;
 use super::moves_tests::{lose, Move, Writes};
+use super::place::Held;
 use super::split::retry_tests::{add_rows, agent_with, ROWS};
 use super::state::HeldAtCursor;
 use super::{NodeAgent, PlacedShard};
@@ -270,7 +271,7 @@ fn an_image_notes_what_the_copy_holds_at_its_place() {
     let source = crate::pb::ShardReplicaState::default();
     let action = PlacementAction::default();
     let cutoff = (2, 40, "a".to_string());
-    let follows = Some((&cutoff, &[][..], HeldAtCursor::of(&held(3))));
+    let follows = Some((&cutoff, &[][..], Held::of(&held(3))));
     super::image::note_the_image(&mut placed, &source, &action, true, follows);
     assert_eq!(placed.cursor_clock, 40);
     assert_eq!(placed.past_cursor(&held(3)).whole_rows, 0);

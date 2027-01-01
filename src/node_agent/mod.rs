@@ -113,12 +113,15 @@ mod named_log_tests;
 mod overwrite;
 #[cfg(test)]
 mod overwrite_tests;
+mod place;
 mod placed;
 #[cfg(test)]
 mod placed_tests;
 mod ports;
 #[cfg(test)]
 mod ports_tests;
+#[cfg(test)]
+mod put_back_tests;
 mod reopen;
 mod replaced;
 #[cfg(test)]

@@ -20066,7 +20066,8 @@ export type ShardReplicaState = Message<"ai.protomolt.search.v1.ShardReplicaStat
   /**
    * The node turned the primary's image down and keeps this copy's rows, because they
    * can hold records that the image lacks (its log is apart from the primary's, or one
-   * the primary's log no longer names). The copy is not ready until an image goes in or
+   * the primary's log no longer names), or the rows were replaced from outside, as by a
+   * backup, and the node cannot say which records they are from. The copy is not ready until an image goes in or
    * an operator gives it up: the plane plans no image for it, gives the copy the shard
    * lacks to another node, and names this one with give-up-copy. A copy that is not
    * ready for another reason, such as one that is still catching up, leaves it false.
@@ -20577,7 +20578,8 @@ export type ForcePromoteReplicaRequest = Message<"ai.protomolt.search.v1.ForcePr
   shardId: string;
 
   /**
-   * The node whose ready replica becomes the primary.
+   * The node whose replica becomes the primary: a ready one, or one that keeps its rows
+   * (ShardReplicaState.keeps_its_rows).
    *
    * @generated from field: string node_id = 3;
    */

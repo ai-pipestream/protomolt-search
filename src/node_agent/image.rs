@@ -7,8 +7,7 @@ use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::{ClusterPlan, InstallSnapshotFromRequest, PlacementAction, ShardReplicaState};
 
 use super::began_anew::check_same_shard;
-use super::state::HeldAtCursor;
-use super::worker::held_now;
+use super::place::{health_here, Held};
 use super::{NodeAgent, PlacedShard};
 
 /// Keeps clients out of a copy while another image goes over it. A row that
@@ -106,7 +105,7 @@ impl NodeAgent {
         // A copy opened after the swap has rows of clients on this image: it
         // stays on record as leading, and no cursor names its rows.
         let _role = self.role_of(shard_id).await;
-        let held = held_now(shard_id, node).await?;
+        let held = Held::of(&health_here(shard_id, node).await?);
         let follows = node.follow_turn() == turn;
         let follows = follows.then_some((&cutoff, &earlier[..], held));
         self.update_placed(shard_id, |placed| {
@@ -218,7 +217,7 @@ pub(super) fn note_the_image(
     source: &ShardReplicaState,
     action: &PlacementAction,
     is_ready: bool,
-    follows: Option<(&Cutoff, &[crate::wal::EarlierLog], HeldAtCursor)>,
+    follows: Option<(&Cutoff, &[crate::wal::EarlierLog], Held)>,
 ) {
     if is_ready {
         placed
@@ -240,6 +239,6 @@ pub(super) fn note_the_image(
         ) = cutoff.clone();
         placed.cursor_log_made_from = None;
         placed.cursor_log_earlier = earlier.to_vec();
-        placed.held_at_cursor = Some(held);
+        placed.holds(held);
     }
 }
