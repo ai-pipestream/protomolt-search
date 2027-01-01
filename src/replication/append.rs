@@ -243,7 +243,11 @@ impl ReplicaWriter {
                 self.flush().await?;
             }
         }
-        self.send_vectors().await
+        self.send_vectors().await?;
+        if let Some(progress) = &self.progress {
+            progress.has_the_earlier();
+        }
+        Ok(())
     }
 
     /// Send the held documents as one stream and hold the replica to the ids

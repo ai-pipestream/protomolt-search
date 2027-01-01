@@ -14,7 +14,7 @@ use crate::replication::cut_off_round_tests::cut_off_round;
 use crate::replication::sync_once_within;
 
 /// `a` has the shard, `c` and a third node have copies of it.
-async fn three_copies(tag: &str) -> (std::sync::Arc<Move>, NodeAgent) {
+pub(super) async fn three_copies(tag: &str) -> (std::sync::Arc<Move>, NodeAgent) {
     let it = Move::to_come(tag, Writes::AsRouted, 3).await;
     it.c.set_before_complete(None);
     it.a.report_all().await.unwrap();

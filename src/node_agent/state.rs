@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::files::create_dir_durably;
+use super::place::further::{FurtherPlace, LiveRound};
 use super::place::{HeldAtCursor, OwnLog};
 use crate::pb::{HealthResponse, LogPosition};
 use crate::wal::{EarlierLog, MadeFrom};
@@ -104,6 +105,11 @@ pub struct PlacedShard {
     /// can be told (`node_agent::place`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_log_at_cursor: Option<OwnLog>,
+    /// How far past the cursor a round got that was cut off (`place::further`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub further: Option<FurtherPlace>,
+    #[serde(skip)]
+    pub round: LiveRound,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
     /// The action for which the copy asks its source to take no more writes; 0 for
