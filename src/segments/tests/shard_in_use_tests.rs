@@ -173,3 +173,38 @@ fn a_starting_process_is_looked_into_and_a_kernel_thread_is_not() {
         "{error}"
     );
 }
+
+/// Programs whose files can't be looked into and that take flags of a
+/// node's names for their own ends are named, not refused: a worker with a
+/// role of its own, a tool with an index of its own. A renamed node, or one
+/// started through a wrapper, is still refused by its role, by the shard as
+/// its index, or by a data directory the shard lies in.
+#[test]
+fn only_what_may_be_a_node_of_this_shard_is_refused() {
+    let host = host("flags");
+    let others: [&[&str]; 3] = [
+        &["grpc_pdfium", "--worker", "3", "--role", "text"],
+        &["grpc_pdfium", "--role=text", "--data-dir=/srv/pdf"],
+        &["indexer", "--index", "/srv/other/books.idx"],
+    ];
+    for (pid, command) in (60..).zip(others) {
+        hide(&host.process(pid, 'S', command, &[]));
+    }
+    let unseen = host.look(&host.index).unwrap();
+    assert_eq!(unseen.0.len(), 3, "{unseen:?}");
+    let disk = host.root.join("disk");
+    let nodes: [&[&str]; 5] = [
+        &["search-node", "--role", "node"],
+        &["tini", "--", "/opt/ps/search", "--role=both"],
+        &["/opt/ps/search", "--index=/mnt/elsewhere/s1.tv"],
+        &["/opt/ps/search", "--data-dir", "/mnt/disk"],
+        &["/opt/ps/search", &format!("--data-dir={}", disk.display())],
+    ];
+    for (pid, command) in (70..).zip(nodes) {
+        let dir = host.process(pid, 'S', command, &[]);
+        hide(&dir);
+        let error = host.look(&host.index).unwrap_err();
+        assert!(error.contains(&format!("{pid} (")), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
