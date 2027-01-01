@@ -3,6 +3,7 @@
 mod heap;
 mod map_stores;
 mod metadata;
+mod routing_keys;
 mod set;
 mod slices;
 mod stores;
@@ -20,6 +21,7 @@ pub(in crate::postings) use self::map_stores::{
 pub(in crate::postings) use self::metadata::{
     decode_binding_entry, decode_derived_entry, write_binding_entry, write_derived_entry,
 };
+pub(in crate::postings) use self::routing_keys::{RoutingKeySection, RoutingKeyStore};
 pub(in crate::postings) use self::set::{
     merge_analysis_fingerprint, validate_text_field_names, ColumnSet,
 };

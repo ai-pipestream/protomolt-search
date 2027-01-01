@@ -8,6 +8,7 @@ use crate::node_agent::closed_tests::over;
 use crate::node_agent::lead_tests::{started_again, two_copies};
 use crate::node_agent::lost_rows_tests::force;
 use crate::node_agent::moves_tests::{lose, Move};
+use crate::node_agent::place::further_tests::round_of;
 use crate::node_agent::split::retry_tests::{add_rows, directory, filled};
 use crate::node_agent::takeover_tests::{seal_at, texts_at};
 use crate::node_agent::{NodeAgent, PlacedShard};
@@ -153,6 +154,57 @@ async fn a_copy_past_a_restored_primary_leads_by_force() {
         assert_eq!(plan.topology[0].addr, it.c.shard_addr("s0").unwrap());
         let forced = plan.forced_promotions.last().unwrap();
         assert_eq!(forced.records_given_up, Some(lacks));
+        assert!(has(&it.c, "only on c").await);
+        write(&it.c, "on c").await;
+        it.ended();
+    }
+}
+
+/// The last round of the copy was cut off, and only the place that it got to in that round
+/// is past where the log of the restored primary went on. It is noted by that place, with
+/// the primary there and with the primary lost, and an operator can have it lead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_whose_round_was_cut_off_past_a_restored_primary_leads_by_force() {
+    for is_there in [true, false] {
+        let it = two_copies(&format!("spared-further-{is_there}")).await;
+        it.c.run_once().await.unwrap();
+        let files = saved(&it.a, "a-before").await;
+        write(&it.a, "only on c").await;
+        round_of(2, &it, &it.c).await;
+        let never = it.c.update_placed("s0", |placed| placed.ready = false);
+        never.unwrap();
+        it.c.report_all().await.unwrap();
+        let a = put_back(&it, &it.a, &files).await;
+        write(&a, "after the restore").await;
+        a.report_all().await.unwrap();
+
+        let plan = it.plan().await;
+        let stands_at = of(&plan, &it.c).log_position.unwrap();
+        let primary = of(&plan, &a).log_position.unwrap();
+        let mut before = primary.earlier.iter();
+        let went_on = before.find(|it| it.log_id == stands_at.log_id).unwrap();
+        let read_to = it.c.placed("s0").unwrap().cursor_clock;
+        assert!(read_to <= went_on.end_clock, "{read_to} {went_on:?}");
+        assert!(stands_at.clock > went_on.end_clock, "{stands_at:?}");
+
+        if is_there {
+            it.c.run_once().await.unwrap_err();
+            assert!(note_of(&it.c).contains("went on from it"));
+        }
+        lose(&it.record_of_the_plane, &a, &[&it.c]).await;
+        let shard = a.shards().remove("s0").unwrap();
+        shard.stop().await;
+        let _ = it.c.run_once().await;
+        let note = note_of(&it.c);
+        let place = format!("stands at record {} of", stands_at.clock);
+        assert!(note.contains(&place), "{note:?} {place}");
+        it.c.report_all().await.unwrap();
+
+        force(&it.plane, "c").await;
+        it.c.run_once().await.unwrap();
+        it.c.report_all().await.unwrap();
+        let c = of(&it.plan().await, &it.c);
+        assert!(c.role() == ShardReplicaRole::Primary && c.ready, "{c:?}");
         assert!(has(&it.c, "only on c").await);
         write(&it.c, "on c").await;
         it.ended();

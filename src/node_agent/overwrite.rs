@@ -11,7 +11,7 @@ use crate::pb::node_service_server::NodeService;
 use crate::pb::{HealthRequest, HealthResponse, LogPosition, ShardReplicaState};
 
 use super::host::node_health;
-use super::place::end_of_its_log;
+use super::place::{end_of_its_log, health_here};
 use super::{NodeAgent, PlacedShard};
 
 impl NodeAgent {
@@ -37,7 +37,8 @@ impl NodeAgent {
             super::began_anew::check_same_shard(&source.shard_id, node, first_log)?;
         }
         let of_source = end_of_its_log(&live);
-        self.lacks_rows_here(node, &of_source, source).await?;
+        self.lacks_rows_here(node, &of_source, source, leads(&live))
+            .await?;
         Ok(Some(live))
     }
 
@@ -68,19 +69,30 @@ impl NodeAgent {
             ));
         };
         let of_the_image = position_of_image(image, live);
-        self.lacks_rows_here(node, &of_the_image, source).await
+        self.lacks_rows_here(node, &of_the_image, source, leads(live))
+            .await
     }
 
-    /// Why a copy at `of_source` can lack records of the copy here, if it can.
-    async fn lacks_rows_here(
+    /// Why a copy at `of_source` can lack records of the copy here, if it can. One that
+    /// does not lead yet can't tell, and the copy here stays as ready as it is.
+    pub(super) async fn lacks_rows_here(
         &self,
         node: &NodeServiceImpl,
         of_source: &LogPosition,
         source: &ShardReplicaState,
+        source_leads: bool,
     ) -> Result<(), String> {
         let Some(why) = self.why_it_can_lack_rows(node, of_source, source).await? else {
             return Ok(());
         };
+        if !source_leads {
+            return Err(format!(
+                "node {:?} is to lead shard {:?} and does not yet, so its log does not name the \
+                 one it followed, and nothing shows that it has every record of the copy here; \
+                 the next round asks again",
+                source.node_id, source.shard_id
+            ));
+        }
         self.notes_that_it_keeps_them(source, &why)
     }
 
@@ -115,7 +127,7 @@ impl NodeAgent {
             .await
             .map_err(|e| format!("health of shard {shard_id:?}: {e}"))?
             .into_inner();
-        let here = position_here(&placed, &health);
+        let here = position_here(&placed.as_stated(&health), &health);
         let node_id = &source.node_id;
         Ok(why_it_keeps_its_rows(
             &placed, node_id, here, &health, of_source,
@@ -146,7 +158,8 @@ impl NodeAgent {
             // Its last report can lack a later name of its log, so only an end before the
             // place of the copy shows something.
             let mut reported = primary.log_position.iter();
-            let here = placed.cursor();
+            let health = health_here(shard_id, &shard.node).await?;
+            let here = placed.as_stated(&health).cursor();
             if is_noted || !reported.any(|it| crate::control_plane::went_on_before(it, &here)) {
                 return Ok(());
             }
@@ -161,7 +174,7 @@ impl NodeAgent {
         // anew is for the plane to judge.
         let first_log = &live.wal_first_log_id;
         let is_same = super::began_anew::check_same_shard(shard_id, &shard.node, first_log);
-        if live.follow_turn != 0 || is_same.is_err() {
+        if !leads(&live) || is_same.is_err() {
             return Ok(());
         }
         let of_primary = end_of_its_log(&live);
@@ -175,6 +188,12 @@ impl NodeAgent {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether the shard that is as `health` says takes the writes of clients. The plane names
+/// a copy as the primary before its node has heard of it.
+fn leads(health: &HealthResponse) -> bool {
+    health.follow_turn == 0
 }
 
 /// Why no image of node `node_id`, whose log stands at `of_source`, may go over the
@@ -239,7 +258,7 @@ pub(super) fn why_it_keeps_its_rows(
 }
 
 /// Where the copy here stands: one that led in its own log, as far as its log goes;
-/// one that follows, where its cursor is.
+/// one that follows, where it states to be.
 fn position_here(placed: &PlacedShard, health: &HealthResponse) -> Option<LogPosition> {
     if placed.leads {
         return health.wal_clocked.then(|| end_of_its_log(health));

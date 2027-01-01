@@ -34,6 +34,9 @@ mod live;
 mod live_fixture;
 #[cfg(test)]
 mod open_row_tests;
+pub(crate) mod progress;
+#[cfg(test)]
+mod progress_tests;
 #[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
@@ -56,6 +59,7 @@ pub use self::cutover::{atomic_live_cutover, source_range_in};
 pub use self::live::{
     catch_up_children_once, catch_up_children_once_within, initialize_live_reshard, LiveSource,
 };
+pub(crate) use self::sync::sync_round;
 pub use self::sync::{is_behind, is_behind_within, sync_once, sync_once_within};
 pub use crate::replication_wire::{
     decode_replay_first_id, decode_stable_keys, encode_replay_first_id, encode_stable_keys,

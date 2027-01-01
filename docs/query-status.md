@@ -62,6 +62,7 @@ BM25 rounds fail.
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
 | `ROWS_COMING_BACK` | yes | A shard has started again and does not hold all its rows yet ([below](#rows-that-are-coming-back)). |
 | `WIDENING_SKIPPED` | yes | On the streamed route a shard's graph walk had not settled, the shard waited for the other shards before going on with a wider one, and could not go on: its wait ended, or it failed after it had paused (`docs/hnsw.md`, "Widening together"). Its first walk is whole and in the answer, so the shard counts as complete and no row of it is missing that the first walk found. The answer may hold fewer of the best rows than the same search does when every shard goes on. For a relay the issue stands for the shards below it; `SearchResponse.widenings_skipped` counts them. |
+| `ROWS_BEFORE_CURSOR` | yes | A page asked for with a cursor searched deeper than the page before it, and its search (a graph walk or a staged scan, which are not exact) found rows that rank before the cursor and that the earlier search had missed. As a rule they are on no page of the list; `QueryResponse.rows_before_cursor` counts them, as the difference of two ranks, so a page without this reason is no proof that nothing was passed over. The page itself is whole, keeps its cursor and names no shard (`docs/query-api.md`, "Rows found before the cursor"). |
 | `CANCELLED` | no | The caller went away. |
 | `INVALID_REQUEST` | no | A shard or stage refused the request itself, for example a filter that does not compile. |
 | `UNAUTHORIZED` | no | A shard or stage refused the caller. |
@@ -270,12 +271,15 @@ reranker that did not run does to the query:
 - `true`: the rows of the shards that did answer come back with WARN.
 - `false`: the query fails with the error of the shard or stage.
 
-Four reasons give WARN even to a request that refuses a partial answer.
-With three of them every row is still in the answer: `REPLICA_FAILOVER`,
-`STARTED_OVER` and `MISSING_CANDIDATE`. With `WIDENING_SKIPPED` every shard
+Five reasons give WARN even to a request that refuses a partial answer.
+With `STARTED_OVER` and `MISSING_CANDIDATE` every row is still in the answer.
+With `REPLICA_FAILOVER` every shard answered, but the replica can still lack
+rows that its primary had taken. With `WIDENING_SKIPPED` every shard
 answered with a whole graph walk, and the answer says that a wider one may
 have found better rows: a graph walk promises no more than that, so the
-request is served and told. `PRUNED_BY_DROPPED_ROWS` is no such reason: a row may be
+request is served and told. With `ROWS_BEFORE_CURSOR` every shard answered
+too, and the page holds the rows after its cursor: what it says is that
+earlier pages of the list missed rows. `PRUNED_BY_DROPPED_ROWS` is no such reason: a row may be
 missing, so the query fails with the error of the copy that broke.
 
 A request that carries a cursor always refuses a partial answer, whatever it
@@ -374,8 +378,10 @@ not one is refused with `FAILED_PRECONDITION` ("a cursor continues only a
 complete answer, and this page is not one; restart from the first page"). A
 page drawn from part of the fleet has no well-defined next page. A SUCCESS
 answer is complete, and so is a WARN answer whose only issues are
-`REPLICA_ANSWERED` ([above](#answers-of-a-replica)) or `WIDENING_SKIPPED`:
-every shard answered that page.
+`REPLICA_ANSWERED` ([above](#answers-of-a-replica)), `WIDENING_SKIPPED` or
+`ROWS_BEFORE_CURSOR`: every shard answered that page. A list that ended at
+`ROWS_BEFORE_CURSOR` would hide the rows that follow, which is the fault the
+reason is there to tell apart.
 
 This includes `REPLICA_FAILOVER`: while a shard's primary is down and its
 replica answers, queries return complete rows under WARN and paging is not
@@ -990,6 +996,17 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   `tests/hnsw/widen_outdated.rs`: a paused shard the node can keep no longer
   goes on alone, through a relay too, and the search is a SUCCESS that counts
   it in `widenings_at_once`.
+- `tests/hnsw/pages.rs`: lists of pages over a graph search. Every page is
+  full and has a cursor while rows follow, no row comes twice, a page whose
+  search found rows before its cursor says so with `ROWS_BEFORE_CURSOR` and
+  the count, also to a request that refuses a partial answer, and a list
+  paged to its end stops at the search that came back short.
+- `tests/hnsw/pages_in_hand.rs`: the short page that such a page's first
+  search cut. It is served, with cursor, count and warning, when the search
+  for more is refused by a shard or not answered in time, when the
+  request's time or `max_k` allows no second search, and then every shard
+  stands behind it. A list of groups keeps its cursor while groups follow.
+  A list goes on when the walk does not find the cursor's own row again.
 - `tests/query_api/shard_faults.rs`: a shard lost in the BM25 scoring round
   with the statistics unchanged; a shard missing from both hybrid legs; a
   shard that hangs past the shard timeout; errors that fail the query

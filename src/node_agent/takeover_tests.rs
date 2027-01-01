@@ -6,11 +6,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::closed_tests::over;
 use super::lead_tests::two_copies;
-use super::moves_tests::{on_record_as_primary, Move, Writes};
-use super::split::retry_tests::add_rows;
-use super::{PlacedShard, TestPoint};
+use super::moves_tests::{lose, on_record_as_primary, Move, Writes};
+use super::split::retry_tests::{add_rows, agent_with};
+use super::{host::node_health, NodeAgent, PlacedShard, TestPoint};
 use crate::pb::cluster_control_client::ClusterControlClient;
+use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{
     DeleteDocumentsRequest, FlushRequest, GetDocumentsRequest, PlacementAction,
@@ -212,4 +214,118 @@ async fn a_former_primary_does_not_state_the_place_of_its_time_as_a_copy() {
         now != "c" || lacks.is_empty(),
         "c was made the primary by itself and lacks {lacks:?}"
     );
+}
+
+/// `a` is lost, and the plane has chosen one of its two copies, which has not heard of it.
+/// The chosen one, and the other, which has every row too.
+async fn with_a_chosen_copy(tag: &str) -> (Arc<Move>, NodeAgent, NodeAgent) {
+    let it = Move::to_come(tag, Writes::AsRouted, 3).await;
+    it.c.set_before_complete(None);
+    it.a.report_all().await.unwrap();
+    let dir = it.c.inner.config.data_dir.parent().unwrap().join("b");
+    let b = agent_with(&dir, "b", "http://plane", Vec::new());
+    let b = over(it.plane.clone(), b.inner.config.clone());
+    b.register().await.unwrap();
+    it.reconcile().await;
+    for node in [&it.c, &b] {
+        node.run_once().await.unwrap();
+        assert!(node.placed("s0").unwrap().ready);
+    }
+    // Past the images of both, whose logs name the log of `a` up to there.
+    add_rows(&it.old_addr, &["read by both".into()])
+        .await
+        .unwrap();
+    for node in [&it.c, &b] {
+        node.run_once().await.unwrap();
+    }
+    for node in [&it.a, &it.c, &b] {
+        node.report_all().await.unwrap();
+    }
+    lose(&it.record_of_the_plane, &it.a, &[&it.c, &b]).await;
+    it.reconcile().await;
+    let c = it.c.clone();
+    match it.primary().await.as_str() {
+        "b" => (it, b, c),
+        "c" => (it, c, b),
+        other => panic!("{other:?} leads"),
+    }
+}
+
+/// The plane orders an image of the chosen copy for the other one, which asks before the
+/// chosen one leads. Nobody can say then what that one has, and the other stays ready: it
+/// takes over when the chosen one is lost as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_asks_before_the_chosen_one_leads_can_still_take_over() {
+    let (it, chosen, other) = with_a_chosen_copy("asks-early-and-leads").await;
+    let refused = other.run_once().await.unwrap_err();
+    assert!(refused.contains("the next round asks again"), "{refused}");
+    assert!(!chosen.placed("s0").unwrap().leads);
+    assert_eq!(other.placed("s0").unwrap().keeps_its_rows, "");
+    other.report_all().await.unwrap();
+
+    lose(&it.record_of_the_plane, &chosen, &[&other]).await;
+    assert_eq!(it.primary().await, other.node_id());
+    other.run_once().await.unwrap();
+    assert!(other.placed("s0").unwrap().leads);
+    let addr = other.shard_addr("s0").unwrap();
+    add_rows(&addr, &["after both".into()]).await.unwrap();
+    chosen.stop();
+    other.stop();
+    it.ended();
+}
+
+/// Once the chosen one leads, its log names the one that both followed, and the image goes in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_asked_too_early_gets_the_image_once_the_chosen_one_leads() {
+    let (it, chosen, other) = with_a_chosen_copy("asks-early-and-follows").await;
+    other.run_once().await.unwrap_err();
+    chosen.run_once().await.unwrap();
+    let addr = chosen.shard_addr("s0").unwrap();
+    add_rows(&addr, &["on the chosen one".into()])
+        .await
+        .unwrap();
+    other.run_once().await.unwrap();
+    let texts = texts_at(&other.shard_addr("s0").unwrap()).await;
+    assert!(texts.iter().any(|it| it.contains("on the chosen one")));
+    chosen.stop();
+    other.stop();
+    it.ended();
+}
+
+/// The image is compared with the copy as well, after its source was. One that came from the
+/// chosen one before that leads is turned down with no mark on the copy, and the same image
+/// of a source that leads with the mark.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_image_from_before_the_chosen_one_leads_leaves_no_mark() {
+    let (it, chosen, other) = with_a_chosen_copy("image-before-the-lead").await;
+    let copies = it.plan().await.replicas;
+    let mut of_chosen = copies
+        .into_iter()
+        .filter(|it| it.node_id == chosen.node_id());
+    let record = of_chosen.next().unwrap();
+    let node = other.served("s0").unwrap().node;
+    let request = crate::pb::InstallSnapshotFromRequest {
+        source: Some(Source::PeerAddr(record.addr.clone())),
+        ..Default::default()
+    };
+    let mut live = node_health(&record.addr, other.keepalive()).await.unwrap();
+    let image = node.stage_image(request).await.unwrap();
+    assert_ne!(live.follow_turn, 0, "it leads already");
+    for (leads, says) in [
+        (false, "the next round asks again"),
+        (true, "follows no copy of node"),
+    ] {
+        if leads {
+            live.follow_turn = 0;
+        }
+        let refused = other.lacks_rows_of_image(&node, &image, &record, Some(&live));
+        let refused = refused.await.unwrap_err();
+        assert!(refused.contains(says), "{refused}");
+        let marked = !other.placed("s0").unwrap().keeps_its_rows.is_empty();
+        assert_eq!(marked, leads, "{refused}");
+    }
+    image.discard().await;
+    chosen.stop();
+    other.stop();
+    it.ended();
 }

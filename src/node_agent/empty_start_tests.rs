@@ -203,7 +203,8 @@ async fn an_empty_shard_takes_nothing_from_its_good_copy() {
 }
 
 /// `c` can reach the empty shard before `a` has found out, and `a` can be one that
-/// never does.
+/// never does. The log of the empty shard has nothing of what `c` holds, so the plan sends
+/// `c` no image. One planned on a report that names no log is refused by the node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_refuses_the_image_of_a_shard_that_began_anew() {
     let it = Pair::new("image", 2).await;
@@ -218,21 +219,34 @@ async fn a_copy_refuses_the_image_of_a_shard_that_began_anew() {
     assert!(report.ready && report.rows == 1, "{report:?}");
     // One that does not know which log it began with.
     report.first_log_id = None;
-    let report = ReportShardRequest {
-        node_id: "a".into(),
-        lease_token: again.lease().unwrap().lease_token,
-        replica: Some(report),
-        number: 1_000,
-        ..Default::default()
-    };
     let mut control = ClusterControlClient::new(it.plane.clone());
-    control.report_shard(report).await.unwrap();
-    let request = ReconcileClusterRequest::default();
-    control.reconcile_cluster(request).await.unwrap();
-    for _ in 0..2 {
-        let refused = it.c.run_once().await.unwrap_err();
-        assert!(refused.contains("began anew without the rows"), "{refused}");
-        assert_eq!(it.rows_of_c().await, ROWS);
+    // The second one is surely from after what `c` said.
+    for (number, names_its_log) in [(1_000, true), (1_001, true), (1_002, false)] {
+        if !names_its_log {
+            report.log_position = None;
+        }
+        let report = ReportShardRequest {
+            node_id: "a".into(),
+            lease_token: again.lease().unwrap().lease_token,
+            replica: Some(report.clone()),
+            number,
+            ..Default::default()
+        };
+        control.report_shard(report).await.unwrap();
+        let request = ReconcileClusterRequest::default();
+        control.reconcile_cluster(request).await.unwrap();
+        for _ in 0..2 {
+            let refused = it.c.run_once().await.unwrap_err();
+            let is_image = refused.contains("began anew without the rows");
+            assert_eq!(is_image, !names_its_log, "{refused}");
+            assert_eq!(it.rows_of_c().await, ROWS);
+        }
+        let plan = it.c.plan().await.unwrap();
+        let mut named = plan.refused_actions.iter();
+        let is_named = named.any(|it| it.reason.contains("on node \"c\" can't follow"));
+        assert_eq!(is_named, number == 1_001, "{plan:?}");
+        let of_c = it.record_of("c").await;
+        assert!(of_c.ready, "{of_c:?}");
     }
     it.end();
 }

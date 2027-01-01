@@ -201,6 +201,23 @@ impl StoredLogPosition {
         self.same_log(other) || goes_on(self, other) || goes_on(other, self)
     }
 
+    /// Whether a copy at `other` can't read on in this log: it stands in none of this
+    /// log's identities, or past the end of one, so nothing that this log takes reaches
+    /// it. When `other` names this log instead, this position was stated before the log
+    /// went on, and says nothing of where the copy stands now.
+    pub(super) fn has_left_behind(&self, other: &Self) -> bool {
+        !self.same_clocks(other) && !other.names_the_log_of(self)
+    }
+
+    /// Whether this log ends before where a copy at `other` stands: the two are one log and
+    /// the copy is further in it, or the copy's log went on from this one.
+    pub(super) fn ends_before(&self, other: &Self) -> bool {
+        match self.same_clocks(other) {
+            true => self.clock < other.clock,
+            false => other.names_the_log_of(self),
+        }
+    }
+
     /// The same position, with the earlier identities of `log`, which is in
     /// the same log: a copy that follows a primary stands in its log, and has
     /// its lineage.

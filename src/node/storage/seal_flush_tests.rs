@@ -55,6 +55,7 @@ impl Fixture {
             index_path: Some(directory.join("shard.vector")),
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             wal: true,
+            vector_embedding: crate::harness::test_embedding(DIM),
             ..Default::default()
         };
         change(&mut config);

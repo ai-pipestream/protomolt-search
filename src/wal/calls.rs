@@ -203,7 +203,7 @@ impl WriteCalls {
 
     /// The notes that make a new log know what this one does, but for the call that the next
     /// rows are of: a log is rewritten up to a point where one can be under way.
-    fn notes(&self) -> Vec<LoggedWriteCall> {
+    pub(super) fn notes(&self) -> Vec<LoggedWriteCall> {
         let mut writers: Vec<_> = self.writers.iter().collect();
         writers.sort_by_key(|(_, writer)| writer.last);
         let note = |id: &Vec<u8>, writer: &Writer, call: &Call, still_open| LoggedWriteCall {

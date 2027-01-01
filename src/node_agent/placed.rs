@@ -117,10 +117,12 @@ impl NodeAgent {
             }
         }
         std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        Ok(
-            NodeServiceImpl::open(config, self.inner.config.phrase_index.clone())?
-                .with_flush_notify(Arc::clone(&self.inner.flush_notify)),
-        )
+        let node = NodeServiceImpl::open(config, self.inner.config.phrase_index.clone())?;
+        // A placed copy is held to its binding as a configured shard is at
+        // the start: the field's name, its embedding and its width.
+        node.check_declared_vector_field()
+            .map_err(|status| format!("shard {:?}: {}", placed.shard_id, status.message()))?;
+        Ok(node.with_flush_notify(Arc::clone(&self.inner.flush_notify)))
     }
 
     fn spawn_server(

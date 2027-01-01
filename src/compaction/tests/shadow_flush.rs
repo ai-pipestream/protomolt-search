@@ -59,6 +59,7 @@ impl CutoverFixture {
                 index_path: Some(dir.join("shard.vector")),
                 analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
                 wal: true,
+                vector_embedding: crate::harness::test_embedding(64),
                 ..Default::default()
             },
         );

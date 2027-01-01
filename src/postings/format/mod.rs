@@ -182,6 +182,18 @@ pub(super) const SPLADE_ENTRY_PREFIX: &str = "splade:";
 /// within the row's stored text.
 pub(super) const COLUMN_KIND_VECTOR_SPAN: u8 = 20;
 
+/// Kind 21: the key a split routes each row by, one inline entry named
+/// `routing-keys` (`u64 off | u64 len`), present when any row has one. Its
+/// section, the last of the payload, is `u32 n_rows | u32 n_keys | n_rows x
+/// u32 number | n_keys x u64 end | bytes`: a row names its key by number,
+/// counted from 1, or 0 for none, and rows that follow one another with the
+/// same key share it. `n_rows` exceeds the slot count only in a file whose
+/// rows have vectors and no documents. A file without the entry knows no
+/// key of any row.
+pub(super) const COLUMN_KIND_ROUTING_KEYS: u8 = 21;
+pub(super) const ROUTING_KEYS_ENTRY_NAME: &str = "routing-keys";
+pub(super) const ROUTING_KEYS_ENTRY_BYTES: u64 = 2 + ROUTING_KEYS_ENTRY_NAME.len() as u64 + 1 + 16;
+
 /// v8 layout: a v6 or v7 payload, byte-identical, wearing integrity.
 /// The leading magic becomes `TVBM2508`; after the last payload byte
 /// sits an integrity section (u32 n_entries, then per entry u16
@@ -244,6 +256,8 @@ pub(crate) fn fsync_parent(path: &Path) -> io::Result<()> {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
+        #[cfg(test)]
+        crate::disk_watch::syncing(dir);
         std::fs::File::open(dir)?.sync_all()
     }
     #[cfg(not(unix))]

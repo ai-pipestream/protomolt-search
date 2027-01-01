@@ -23,6 +23,9 @@ pub(crate) fn redact_execution(response: &mut QueryResponse) {
         // whether a timeout ended part of it are never withheld.
         status: _,
         coverage: _,
+        // Nor how many rows before its cursor a page found: it is about the
+        // list of rows, not about how the search ran.
+        rows_before_cursor: _,
         issues,
         shard_stats,
     } = response;
@@ -354,6 +357,7 @@ mod tests {
             }],
             executed: "search:fp32_pool".into(),
             next_cursor: "opaque-cursor".into(),
+            rows_before_cursor: 2,
             served_topology_generation: 9,
             field_details_redacted: true,
             profile: Some(observed_profile()),
@@ -371,6 +375,7 @@ mod tests {
         assert_eq!(response.hits, before.hits);
         assert_eq!(response.executed, before.executed);
         assert_eq!(response.next_cursor, before.next_cursor);
+        assert_eq!(response.rows_before_cursor, 2);
         assert_eq!(
             response.served_topology_generation,
             before.served_topology_generation

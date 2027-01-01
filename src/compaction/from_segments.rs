@@ -10,6 +10,7 @@ use crate::pb::{CompactShardRequest, CompactShardResponse};
 use crate::segments::{SegmentCatalog, SegmentMetadata, SegmentSetManifest};
 use crate::vector::VectorIndex;
 
+use super::publish::Serving;
 #[cfg(test)]
 use super::segment_staging_hook::{self, Point};
 use super::shadow::{
@@ -304,12 +305,14 @@ impl NodeServiceImpl {
             }
             self.check_ingest_fence()?;
             guard.check_not_half_installed()?;
-            let carried_rows = prepared.carried_rows;
-            let previous =
-                self.install_segments(pre, prepared, commit, &mut guard, marker_written)?;
-            let write_lock_ms = started.elapsed().as_millis() as u64;
+            let serving = Serving::until_the_swap(&mut guard)?;
             drop(guard);
+            let checked = started.elapsed();
+            let carried_rows = prepared.carried_rows;
+            let (previous, swapped) =
+                self.install_segments(pre, prepared, commit, &serving, marker_written)?;
             drop(previous);
+            let write_lock_ms = (checked + swapped).as_millis() as u64;
             return Ok((write_lock_ms, carried_rows, mutation));
         }
     }
@@ -344,6 +347,7 @@ impl NodeServiceImpl {
                 segments: staged.clone(),
                 partition_key: Some(pre.partition.clone()),
                 generation_declaration: pre.set.manifest().generation_declaration.clone(),
+                embedding: pre.set.manifest().embedding.clone(),
                 ..Default::default()
             }
             .with_binding(build.binding.as_ref())
