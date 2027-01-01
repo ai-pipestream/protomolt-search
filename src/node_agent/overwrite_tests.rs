@@ -302,4 +302,7 @@ fn an_image_that_goes_in_clears_the_mark_that_the_copy_keeps_its_rows() {
     super::image::note_the_image(&mut placed, &source, &action, true, None);
     assert!(placed.keeps_its_rows.is_empty(), "{placed:?}");
     assert!(placed.ready, "{placed:?}");
+    // An operator had it lead while the image was on its way: it stays ready.
+    super::image::note_the_image(&mut placed, &source, &action, false, None);
+    assert!(placed.ready, "{placed:?}");
 }

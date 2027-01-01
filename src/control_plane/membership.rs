@@ -207,6 +207,7 @@ impl DurableControlPlane {
         let held = state.replicas.get(&key);
         let is_of_an_earlier_primary = held.is_some_and(|it| it.is_of_an_earlier_primary);
         let log_position = Self::position_of(&state, &replica, &request.node_id);
+        let ready = Self::counts_as_ready(&replica, role);
         state.replicas.insert(
             key,
             StoredReplica {
@@ -221,7 +222,7 @@ impl DurableControlPlane {
                 rows: replica.rows,
                 bytes: replica.bytes,
                 role,
-                ready: replica.ready,
+                ready,
                 scoring_fingerprint: replica.scoring_fingerprint,
                 analysis_fingerprint: replica.analysis_fingerprint,
                 immutable_segments: replica.immutable_segments,
@@ -243,6 +244,14 @@ impl DurableControlPlane {
         );
         state.revision = revision;
         self.persist_or_restore(&mut state, before)
+    }
+
+    /// A copy that keeps its rows is the primary only when an operator had it lead: its
+    /// rows are the shard's then, also in a report that its node made before it heard.
+    fn counts_as_ready(replica: &ShardReplicaState, role: StoredRole) -> bool {
+        let is_there = replica.closed.is_empty() && !replica.removed;
+        let leads_by_force = role == StoredRole::Primary && replica.keeps_its_rows && is_there;
+        replica.ready || leads_by_force
     }
 
     /// Keep the change of `state`, or take it back to `before`.

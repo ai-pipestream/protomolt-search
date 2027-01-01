@@ -88,6 +88,7 @@ impl NodeAgent {
             return Err(refused);
         }
         // A stop before the end of this can leave either image.
+        let had_one = self.placed(shard_id).is_some_and(|it| it.installed);
         self.update_placed(shard_id, |placed| placed.installed = false)?;
         let cutoff = (
             image.manifest.wal_generation,
@@ -98,9 +99,12 @@ impl NodeAgent {
         #[cfg(test)]
         self.before_install().await;
         // Refused under the shard's lock when the copy has been opened since.
-        node.install_image(image, Becomes::ACopy, turn)
-            .await
-            .map_err(|e| format!("install from {}: {e}", source.addr))?;
+        if let Err(error) = node.install_image(image, Becomes::ACopy, turn).await {
+            if had_one && node.follow_turn() != turn {
+                self.update_placed(shard_id, |placed| placed.installed = true)?;
+            }
+            return Err(format!("install from {}: {error}", source.addr));
+        }
         self.count_the_install().await;
         // A copy opened after the swap has rows of clients on this image: it
         // stays on record as leading, and no cursor names its rows.
@@ -231,7 +235,8 @@ pub(super) fn note_the_image(
             .generation_before
             .get_or_insert(placed.source_generation);
     }
-    placed.ready = is_ready;
+    // An operator can have made it the primary meanwhile.
+    placed.ready |= is_ready;
     placed.installed = true;
     placed.keeps_its_rows.clear();
     placed.image_of = source.node_id.clone();

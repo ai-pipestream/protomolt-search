@@ -116,6 +116,35 @@ async fn a_backup_on_a_copy_that_follows_is_for_the_operator_to_decide() {
     it.ended();
 }
 
+/// A copy that never caught up gets a backup, and an operator has it lead. Only its report
+/// says that it keeps its rows, its record has no reason: it is ready all the same, and
+/// the searches go to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forced_copy_with_a_backup_is_ready_with_no_mark_on_record() {
+    let (it, backup, _server) = with_a_backup("backup-then-force").await;
+    let c_addr = it.c.shard_addr("s0").unwrap();
+    let never = it.c.update_placed("s0", |placed| placed.ready = false);
+    never.unwrap();
+    install_from(&c_addr, &backup).await;
+    it.c.report_all().await.unwrap();
+    let c = record_of(&it, &it.c).await;
+    assert!(!c.ready && c.keeps_its_rows, "{c:?}");
+    it.lose(&it.a).await;
+    force(&it.plane, "c").await;
+    let on_record = it.c.placed("s0").unwrap();
+    assert_eq!(on_record.keeps_its_rows, "");
+    it.c.report_all().await.unwrap();
+    assert!(record_of(&it, &it.c).await.ready, "before it leads");
+    it.c.lead_once().await.unwrap();
+    assert!(it.c.placed("s0").unwrap().ready, "on its record");
+    it.c.report_all().await.unwrap();
+    let plan = it.plan().await;
+    assert!(record_of(&it, &it.c).await.ready, "{plan:?}");
+    assert_eq!(plan.topology[0].addr, c_addr, "{plan:?}");
+    it.a.stop();
+    it.ended();
+}
+
 /// A backup that comes when a round has read its records, and before the copy notes them,
 /// is not taken for what the round brought.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

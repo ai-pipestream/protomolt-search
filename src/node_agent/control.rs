@@ -10,6 +10,7 @@ use crate::pb::{
 };
 
 use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, shard_bytes};
+use super::leading::is_forced;
 use super::place::{end_of_its_log, health_here, PastCursor};
 use super::{NodeAgent, PlacedShard, ServedShard};
 use crate::slot_range::rows_of;
@@ -152,8 +153,9 @@ impl NodeAgent {
             None if shard.placed.is_some() => ShardReplicaRole::Replica as i32,
             None => ShardReplicaRole::Primary as i32,
         };
-        let (generation, ready) = generation_and_ready(shard, role, record, health);
+        let (generation, mut ready) = generation_and_ready(shard, role, record, health);
         let placed = shard.placed.as_ref();
+        ready |= placed.is_some_and(|it| is_forced(it, node_id, plan));
         let log_position = log_position_of(role, health, placed);
         let past = placed.map_or(PastCursor::default(), |placed| placed.past_cursor(health));
         let index_path = shard.node.config().index_path.clone();
@@ -185,7 +187,8 @@ impl NodeAgent {
             configured: shard.placed.is_none(),
             rows_past_position: past.whole_rows,
             parts_past_position: past.parts,
-            keeps_its_rows: placed.is_some_and(|it| keeps_its_rows(it, role, health)),
+            keeps_its_rows: role == ShardReplicaRole::Replica as i32
+                && placed.is_some_and(|it| it.is_kept(health)),
         }))
     }
 
@@ -256,13 +259,6 @@ pub(super) fn log_position_of(
     placed.filter(known).map(PlacedShard::cursor)
 }
 
-/// Whether a copy that follows has rows that no image may replace: it turned one down, or
-/// its rows were replaced from outside. The primary's rows are the shard's.
-fn keeps_its_rows(placed: &PlacedShard, role: i32, health: &HealthResponse) -> bool {
-    role == ShardReplicaRole::Replica as i32
-        && (!placed.keeps_its_rows.is_empty() || placed.was_put_back(health))
-}
-
 /// The generation and readiness that a served shard reports. A placed copy that keeps
 /// rows the plane's image would replace is not ready. The plane has a record of a child
 /// once it took the split, whatever this node has written down since.
@@ -278,6 +274,7 @@ fn generation_and_ready(
     let is_taken = placed.split_action != 0
         && record.is_some_and(|record| record.slot_offset == placed.slot_offset);
     let generation = placed.reported_generation(role == ShardReplicaRole::Primary as i32);
-    let keeps = keeps_its_rows(placed, role, health);
+    // An operator can have had such a copy lead. Its rows are the shard's then.
+    let keeps = role == ShardReplicaRole::Replica as i32 && placed.is_kept(health);
     (generation, placed.ready && !keeps || is_taken)
 }

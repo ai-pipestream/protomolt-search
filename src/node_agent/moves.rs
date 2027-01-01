@@ -231,6 +231,9 @@ impl NodeAgent {
         shard: &ServedShard,
         plan: &ClusterPlan,
     ) -> Result<bool, String> {
+        let shard_id = &shard.shard_id;
+        self.ready_by_force(shard_id, plan)?;
+        let shard = &self.served(shard_id).unwrap_or_else(|| shard.snapshot());
         shard.node.let_new_rows_in();
         let reopened = shard.node.keeps_clients_out(MOVES);
         let mut turn = self.turn().await;

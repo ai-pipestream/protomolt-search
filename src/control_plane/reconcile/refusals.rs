@@ -132,6 +132,21 @@ impl DurableControlPlane {
         lag.unwrap_or_else(unknown)
     }
 
+    /// What the plan says of `primary` while it is there and is not ready: no route leads
+    /// to it, whatever rows it takes.
+    fn leads_unready(state: &StoredState, primary: &StoredReplica) -> Option<String> {
+        let is_there = Self::holds_a_lease(state, &primary.node_id);
+        (is_there && !primary.removed && !primary.ready).then(|| {
+            format!(
+                "the primary of shard {:?} on node {:?} is not ready: searches go on by the route \
+                 from before, which can lack its rows, until its node reports it ready, as after \
+                 a start that builds the word index again. If that does not come, no ready copy \
+                 can take its place: stop that node, and bring back a node with a ready copy",
+                primary.shard_id, primary.node_id
+            )
+        })
+    }
+
     /// No copy takes over the shard: `reason` says why no ready one does, when there is
     /// one. Name with it each copy that keeps its rows, which only an operator can have
     /// lead, and how far it is known to lack the primary's records. Nothing while a
@@ -148,7 +163,7 @@ impl DurableControlPlane {
         let copies = state.replicas.values();
         let kept: Vec<String> = copies
             .filter(|it| it.shard_id == shard_id && it.role == StoredRole::Replica)
-            .filter(|it| it.keeps_its_rows && Self::active_node(state, &it.node_id))
+            .filter(|it| it.keeps_its_rows && Self::why_it_cannot_lead(state, it).is_none())
             .map(|it| Self::known_to_lack(state, it))
             .collect();
         let named = (!kept.is_empty()).then(|| {
@@ -158,6 +173,7 @@ impl DurableControlPlane {
                 kept.join("; ")
             )
         });
+        let reason = reason.or_else(|| Self::leads_unready(state, primary?));
         let reason = match (reason, named) {
             (None, None) => return,
             (Some(reason), None) => reason,
