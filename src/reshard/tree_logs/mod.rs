@@ -270,7 +270,8 @@ fn spill_segment_row(
     }
     let document = super::reconstruct::reconstruct_document(bm25, row, tables, true)
         .map_err(|e| format!("{}: {e}", segment.context()))?;
-    let (index, document) = spill.route_row(id, document, None)?;
+    let key = bm25.routing_key(row).map(<[u8]>::to_vec);
+    let (index, document) = spill.route_row(id, document, key.as_ref())?;
     let vector = segment.vector(row)?;
     let fields = transposed_fields(segment.transposes, row, &|| segment.context())?;
     spill.file_row(RoutedRow {
@@ -278,7 +279,7 @@ fn spill_segment_row(
         id,
         document,
         vector,
-        keys: Vec::new(),
+        keys: key.into_iter().collect(),
         fields: Some(&fields),
     })?;
     spill.stats.transplanted_rows += 1;

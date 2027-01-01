@@ -143,7 +143,7 @@ async fn a_cutover_without_a_log_leaves_a_shard_that_was_fenced_meanwhile() {
 
 /// Start a flush that seals and then waits; the function returned lets it
 /// replace the live-docs sidecar and waits until it has answered.
-fn flush_held_past_its_seal(
+pub(super) fn flush_held_past_its_seal(
     node: &NodeServiceImpl,
     index_path: &Path,
 ) -> impl FnOnce() -> Result<(), String> + Send + 'static {

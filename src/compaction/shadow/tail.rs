@@ -371,28 +371,49 @@ impl NodeServiceImpl {
         pre: &Preflight,
         shadow: &mut Shadow,
         watermark: u64,
-    ) -> Result<(), Status> {
+    ) -> Result<LogEnd, Status> {
         // Reading what the live log is changes nothing in the shard.
-        let origin = {
+        let (origin, log_id, mut took_in) = {
             let guard = crate::node::read_shard(&self.state);
             let wal = guard.wal.as_ref().ok_or_else(lost_wal)?;
             still_compacted(wal, pre)?;
-            // The new log has every record of the live one up to `watermark`,
-            // and of each log that one passed through: naming them all keeps
-            // a copy from before an earlier compaction comparable after the
-            // next one, which overwrites `made_from`.
-            let mut took_in = wal.manifest().passed_through();
-            took_in.push(crate::wal::EarlierLog {
-                log_id: wal.log_id().to_string(),
-                end_clock: watermark,
-            });
-            (wal.origin_at(watermark), took_in)
+            (
+                wal.origin_at(watermark),
+                wal.log_id().to_string(),
+                wal.manifest().passed_through(),
+            )
         };
-        let (origin, took_in) = origin;
+        let log_end = LogEnd {
+            watermark,
+            passed_through: took_in.clone(),
+        };
+        // The new log has every record of the live one up to `watermark`, and
+        // of each log that one passed through: naming them all keeps a copy
+        // from before an earlier compaction comparable after the next one,
+        // which overwrites `made_from`.
+        took_in.push(crate::wal::EarlierLog {
+            log_id,
+            end_clock: watermark,
+        });
         let wal = shadow.state.wal.as_mut();
         wal.expect("the shadow keeps its writer")
             .takes_over_from(origin, took_in)
-            .map_err(|e| Status::internal(format!("name the log before the compaction: {e}")))
+            .map_err(|e| Status::internal(format!("name the log before the compaction: {e}")))?;
+        Ok(log_end)
+    }
+}
+
+/// Where the live log stood when the shadow's log took over from it. A primary
+/// that takes over names the log before in its own, without a record.
+pub(in crate::compaction) struct LogEnd {
+    watermark: u64,
+    passed_through: Vec<crate::wal::EarlierLog>,
+}
+
+impl LogEnd {
+    pub(in crate::compaction) fn is_current(&self, live: &WalWriter) -> bool {
+        live.high_watermark() == self.watermark
+            && live.manifest().passed_through() == self.passed_through
     }
 }
 

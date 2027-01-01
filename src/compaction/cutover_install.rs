@@ -1,5 +1,8 @@
-//! Commit a caught-up shadow while holding the serving and catalog fences.
+//! Publish a caught-up shadow and serve its rows.
 
+use std::time::Duration;
+
+use super::super::publish::{changed_meanwhile, Serving, Steps};
 use super::super::recovery::{CommitMarker, PendingCommit};
 use super::super::rollback::roll_back_own_cutover;
 use super::super::staged_commit::{KeptInputs, StagedCommit};
@@ -11,73 +14,88 @@ use crate::vector::VectorIndex;
 use crate::wal;
 
 impl NodeServiceImpl {
+    /// Publish `shadow` behind the commit marker, with the shard open for
+    /// searches, and swap it in if the live log is still at `log_end`. Returns
+    /// the replaced state and how long the swap had the write lock.
     pub(super) fn install(
         &self,
         pre: &Preflight,
         shadow: &mut Shadow,
         commit: StagedCommit,
-        live: &mut ShardState,
-    ) -> Result<ShardState, Status> {
-        let Some(Bm25Shard::Segmented(serving)) = live.bm25.as_ref() else {
-            return Err(Status::aborted(
-                "serving shard changed layout before compaction cutover",
-            ));
-        };
+        serving: &Serving,
+        log_end: &LogEnd,
+    ) -> Result<(ShardState, Duration), Status> {
         let Some(Bm25Shard::Segmented(prepared)) = shadow.state.bm25.as_ref() else {
             return Err(Status::internal("the segmented shadow lost its catalog"));
         };
-        let serving_snapshot = serving.snapshot().clone();
-        let serving = serving.catalog().clone();
-        let prepared = prepared.catalog().clone();
-        prepared
-            .with_caught_up_shadow(&serving, &serving_snapshot, |cutover| {
-                self.install_and_activate(pre, shadow, commit, live, cutover)
-            })
-            .map_err(Status::aborted)?
+        let catalog = prepared.catalog().clone();
+        let shadow = std::cell::RefCell::new(shadow);
+        let steps = Steps {
+            publish: |cutover: &CatalogCutover<'_>| {
+                land_and_publish(pre, *shadow.borrow_mut(), commit, serving.epoch(), cutover)
+            },
+            is_unchanged: |guard: &mut ShardState, _: &CommitMarker| {
+                self.check_ingest_fence()?;
+                guard.check_not_half_installed()?;
+                match log_end.is_current(compacted_wal(guard, pre)?) {
+                    true => Ok(()),
+                    false => Err(changed_meanwhile()),
+                }
+            },
+            swap: |guard: &mut ShardState, marker| {
+                let pending = PendingCommit {
+                    index_path: pre.index_path.clone(),
+                    marker,
+                    settlement: Default::default(),
+                };
+                serve(*shadow.borrow_mut(), pending, guard)
+            },
+        };
+        self.publish_and_swap(&pre.index_path, &catalog, serving, steps)
     }
+}
 
-    fn install_and_activate(
-        &self,
-        pre: &Preflight,
-        shadow: &mut Shadow,
-        commit: StagedCommit,
-        live: &mut ShardState,
-        cutover: &CatalogCutover<'_>,
-    ) -> Result<ShardState, Status> {
-        // The caller removes the staged outputs after any failure, and keeps
-        // the work directory once a marker landed.
-        shadow.marker_landed = true;
-        let marker = commit.land().map_err(|failed| {
-            shadow.marker_landed = failed.landed;
-            failed.status
-        })?;
-        let result = move_shadow_generation(pre, shadow)
-            .and_then(|()| publish_segment_shadow(shadow, live, cutover));
-        if let Err(status) = result {
-            roll_back_own_cutover(&pre.index_path);
-            return Err(status);
-        }
-        shadow.state.pending_compaction = Some(PendingCommit {
-            index_path: pre.index_path.clone(),
-            marker,
-            settlement: Default::default(),
-        });
-        carry_acknowledged_retirements(shadow, live);
-        if let (Some(wal), Some(replaced)) = (shadow.state.wal.as_mut(), live.wal.as_ref()) {
-            // A stream can have its place here and no row yet.
-            wal.take_next_call(replaced);
-        }
-        shadow.state.stats_epoch = live.stats_epoch;
-        shadow.state.advance_stats_epoch();
-        shadow.state.parents = Default::default();
-        shadow.state.renumbered = Renumbered::between(live, &shadow.state);
-        if let Some(moved) = &shadow.state.renumbered {
-            shadow.state.waiting.go_on_at(&live.waiting, moved.to);
-        }
-        let previous = std::mem::replace(live, std::mem::take(&mut shadow.state));
-        live.count_after_cutover();
-        Ok(previous)
+fn land_and_publish(
+    pre: &Preflight,
+    shadow: &mut Shadow,
+    commit: StagedCommit,
+    serving_epoch: u64,
+    cutover: &CatalogCutover<'_>,
+) -> Result<CommitMarker, Status> {
+    // The caller removes the staged outputs after any failure, and keeps
+    // the work directory once a marker landed.
+    shadow.marker_landed = true;
+    let marker = commit.land().map_err(|failed| {
+        shadow.marker_landed = failed.landed;
+        failed.status
+    })?;
+    let result = move_shadow_generation(pre, shadow)
+        .and_then(|()| publish_segment_shadow(shadow, serving_epoch, cutover));
+    if let Err(status) = result {
+        roll_back_own_cutover(&pre.index_path);
+        return Err(status);
     }
+    Ok(marker)
+}
+
+/// Put the published shadow in place of `live`, which it returns.
+fn serve(shadow: &mut Shadow, pending: PendingCommit, live: &mut ShardState) -> ShardState {
+    shadow.state.pending_compaction = Some(pending);
+    carry_acknowledged_retirements(shadow, live);
+    if let (Some(wal), Some(replaced)) = (shadow.state.wal.as_mut(), live.wal.as_ref()) {
+        // A stream can have its place here and no row yet.
+        wal.take_next_call(replaced);
+    }
+    shadow.state.stats_epoch = live.stats_epoch;
+    shadow.state.advance_stats_epoch();
+    shadow.state.parents = Default::default();
+    shadow.state.renumbered = Renumbered::between(live, &shadow.state);
+    if let Some(moved) = &shadow.state.renumbered {
+        shadow.state.waiting.go_on_at(&live.waiting, moved.to);
+    }
+    let previous = std::mem::replace(live, std::mem::take(&mut shadow.state));
+    live.count_after_cutover();
+    previous
 }
 
 /// The deletes and replacements a flush reported durable in the
@@ -147,15 +165,15 @@ fn move_shadow_generation(pre: &Preflight, shadow: &mut Shadow) -> Result<(), St
 
 fn publish_segment_shadow(
     shadow: &mut Shadow,
-    live: &ShardState,
+    serving_epoch: u64,
     cutover: &CatalogCutover<'_>,
 ) -> Result<(), Status> {
-    let epoch_of = |state: &ShardState| match state.bm25.as_ref() {
+    let shadow_epoch = match shadow.state.bm25.as_ref() {
         Some(Bm25Shard::Segmented(shard)) => shard.snapshot().epoch(),
         _ => 0,
     };
-    let epoch = epoch_of(live)
-        .max(epoch_of(&shadow.state))
+    let epoch = serving_epoch
+        .max(shadow_epoch)
         .checked_add(1)
         .ok_or_else(|| Status::out_of_range("compaction publication epoch exhausted"))?;
     let published = cutover

@@ -202,6 +202,30 @@ pub(crate) fn court_of(id: usize) -> &'static str {
 /// Two graph shards, each larger than one scan chunk, whose documents carry
 /// a `court` facet.
 pub(crate) async fn start_filtered_fixture() -> (Fixture, Vec<String>) {
+    start_faceted_fixture(graph_index, None).await
+}
+
+/// How many values the `grp` facet of [`start_grouped_fixture`] has: about
+/// three documents of the fleet to each.
+pub(crate) const GROUPS: usize = 5000;
+
+/// As [`start_filtered_fixture`], on a graph of few links, and each
+/// document also carries one of [`GROUPS`] values of a `grp` facet: groups
+/// of about three rows, of which a deeper walk finds some late.
+pub(crate) async fn start_grouped_fixture() -> (Fixture, Vec<String>) {
+    start_faceted_fixture(sparse_graph_index, Some(GROUPS)).await
+}
+
+async fn start_faceted_fixture(
+    index: fn() -> VectorIndex,
+    groups: Option<usize>,
+) -> (Fixture, Vec<String>) {
+    let facet = |field: &str, value: String| FacetValue {
+        field: field.into(),
+        value,
+    };
+    let mut facet_fields = vec!["court".to_string()];
+    facet_fields.extend(groups.map(|_| "grp".to_string()));
     let total = FILTERED_SHARD_DOCS * SHARDS;
     let corpus = unit_vectors(total, DIM, 0x4A5E_0055);
     let mut addrs = Vec::new();
@@ -209,12 +233,12 @@ pub(crate) async fn start_filtered_fixture() -> (Fixture, Vec<String>) {
     for shard in 0..SHARDS {
         let start = shard * FILTERED_SHARD_DOCS;
         let (addr, handle) = start_node(
-            graph_index(),
+            index(),
             NodeConfig {
                 vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 slot_offset: start as u64,
                 analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-                facet_fields: vec!["court".to_string()],
+                facet_fields: facet_fields.clone(),
                 ..Default::default()
             },
         )
@@ -223,13 +247,12 @@ pub(crate) async fn start_filtered_fixture() -> (Fixture, Vec<String>) {
         let (tx, rx) = mpsc::channel(8);
         let feeder = tokio::spawn(async move {
             for id in start..start + FILTERED_SHARD_DOCS {
+                let mut facets = vec![facet("court", court_of(id).into())];
+                facets.extend(groups.map(|groups| facet("grp", format!("g{}", id % groups))));
                 tx.send(AddDocumentsRequest {
                     text: format!("opinion {id}"),
                     analysis: Some(body_spec()),
-                    facets: vec![FacetValue {
-                        field: "court".into(),
-                        value: court_of(id).into(),
-                    }],
+                    facets,
                     ..Default::default()
                 })
                 .await

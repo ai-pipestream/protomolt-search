@@ -72,8 +72,9 @@ pub struct PlacedShard {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replaced: bool,
     /// Why no image may go over the copy: it can have records that the image of its
-    /// source lacks (`node_agent::overwrite`). Until an image goes in, or the copy is
-    /// given up, it is reported not ready, so nothing counts on it as a copy.
+    /// source lacks (`node_agent::overwrite`). Until an image goes in, the copy has read
+    /// on in its primary's log, or it is given up, it is reported not ready, so nothing
+    /// counts on it as a copy.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub keeps_its_rows: String,
     /// The replication cursor after the last successful catch-up.
