@@ -20632,7 +20632,8 @@ export type ForcePromoteReplicaRequest = Message<"ai.protomolt.search.v1.ForcePr
   shardId: string;
 
   /**
-   * The node whose ready replica becomes the primary.
+   * The node whose replica becomes the primary: a ready one, or one that keeps its rows
+   * (ShardReplicaState.keeps_its_rows).
    *
    * @generated from field: string node_id = 3;
    */

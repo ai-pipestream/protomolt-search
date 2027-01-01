@@ -12,6 +12,7 @@ use crate::pb::{
 };
 
 use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, shard_bytes};
+use super::leading::is_forced;
 use super::state::PastCursor;
 use super::{NodeAgent, PlacedShard, ServedShard};
 use crate::slot_range::rows_of;
@@ -156,8 +157,9 @@ impl NodeAgent {
             None if shard.placed.is_some() => ShardReplicaRole::Replica as i32,
             None => ShardReplicaRole::Primary as i32,
         };
-        let (generation, ready) = generation_and_ready(shard, role, record, &health);
+        let (generation, mut ready) = generation_and_ready(shard, role, record, &health);
         let placed = shard.placed.as_ref();
+        ready |= placed.is_some_and(|it| is_forced(it, node_id, plan));
         let log_position = log_position_of(role, &health, placed);
         let past = placed.map_or(PastCursor::default(), |placed| placed.past_cursor(&health));
         let index_path = shard.node.config().index_path.clone();
@@ -189,7 +191,7 @@ impl NodeAgent {
             configured: shard.placed.is_none(),
             rows_past_position: past.whole_rows,
             parts_past_position: past.parts,
-            keeps_its_rows: placed.is_some_and(|it| !it.keeps_its_rows.is_empty()),
+            keeps_its_rows: placed.is_some_and(PlacedShard::is_kept),
         }))
     }
 
@@ -260,6 +262,7 @@ fn generation_and_ready(
     let is_taken = placed.split_action != 0
         && record.is_some_and(|record| record.slot_offset == placed.slot_offset);
     let generation = placed.reported_generation(role == ShardReplicaRole::Primary as i32);
-    let keeps = !placed.keeps_its_rows.is_empty();
+    // An operator can have had such a copy lead. Its rows are the shard's then.
+    let keeps = role == ShardReplicaRole::Replica as i32 && placed.is_kept();
     (generation, placed.ready && !keeps || is_taken)
 }
