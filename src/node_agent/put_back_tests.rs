@@ -328,6 +328,7 @@ fn without_a_log_the_counts_tell_rows_that_were_put_back() {
             String::new()
         },
         num_vectors: vectors,
+        holds_vectors: true,
         document_slots: 5,
         deleted_docs,
         ..Default::default()
@@ -352,7 +353,8 @@ fn what_is_noted_with_an_image_is_what_the_image_has() {
         wal_high_watermark: 9,
         ..crate::snapshot_repository::tests::manifest()
     };
-    let here = |wal_clocked, rows, has_read| HealthResponse {
+    let here = |wal_clocked, holds_vectors, rows, has_read| HealthResponse {
+        holds_vectors,
         wal_clocked,
         wal_log_id: "own".into(),
         num_vectors: rows,
@@ -364,10 +366,13 @@ fn what_is_noted_with_an_image_is_what_the_image_has() {
         ..Default::default()
     };
     for (now, has_it) in [
-        (here(true, 2, 9), true),
-        (here(true, 2, 8), false),
-        (here(false, 2, 0), true),
-        (here(false, 1, 0), false),
+        (here(true, true, 2, 9), true),
+        (here(true, true, 2, 8), false),
+        (here(false, true, 2, 0), true),
+        (here(false, true, 1, 0), false),
+        // A shard of words alone.
+        (here(false, false, 2, 0), true),
+        (here(false, false, 1, 0), false),
     ] {
         let mut placed = PlacedShard::default();
         placed.holds(Held::of_image(&now, &manifest));

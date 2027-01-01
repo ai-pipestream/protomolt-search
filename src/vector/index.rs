@@ -220,6 +220,12 @@ impl VectorIndex {
         }
     }
 
+    /// Whether a row holds a vector. A sealed segment of documents only
+    /// counts in [`Self::len`] and holds none.
+    pub fn holds_a_vector(&self) -> bool {
+        self.vector_rows().iter().any(|(_, rows)| *rows != 0)
+    }
+
     /// `(parts_total, parts_skipped)` across non-empty vector-bearing parts.
     pub fn part_counts(&self, allow: Option<Mask<'_>>) -> (u32, u32) {
         let mut total = 0u32;

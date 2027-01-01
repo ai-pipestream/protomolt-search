@@ -17,7 +17,8 @@ use super::place::{health_here, Held};
 use super::state::PlacedShard;
 use super::NodeAgent;
 
-/// A placed copy has read the log of its source up to `cursor`, and holds what `held` says.
+/// A placed copy has read the log of its source up to `cursor`, which the source has just
+/// served, and holds what `held` says.
 fn stands_at(placed: &mut PlacedShard, cursor: &ReplicaCursor, held: Held) {
     // The note belongs to the log it was read for: under another name
     // it says nothing until the source states it for that one.

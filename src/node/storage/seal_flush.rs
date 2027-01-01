@@ -243,7 +243,7 @@ impl NodeServiceImpl {
         }
         #[cfg(test)]
         segment_staging_hook::run_in_call(Point::FlushSealed, self, &config_path)?;
-        let mut guard = write_shard(&self.state);
+        let mut guard = self.write_beside_no_cutover();
         guard.check_catalog_publication()?;
         // The seal checked under a lock it has since dropped; a cutover may
         // have left its marker in between, and this lock covers the ack.
@@ -324,6 +324,23 @@ impl NodeServiceImpl {
             acknowledged: wal.high_watermark(),
             rows,
         })
+    }
+
+    /// The shard's write lock while no cutover is publishing. A rollback puts
+    /// back the files as the cutover found them, so a flush that replaces one
+    /// of them waits until the cutover is over. Never call it with the seal
+    /// lock held.
+    pub(in crate::node) fn write_beside_no_cutover(
+        &self,
+    ) -> std::sync::RwLockWriteGuard<'_, ShardState> {
+        loop {
+            let guard = write_shard(&self.state);
+            if !guard.cutover_under_way {
+                return guard;
+            }
+            drop(guard);
+            drop(self.seal_lock.lock().expect("seal lock poisoned"));
+        }
     }
 
     /// Whether the catalog lacks one of the first `rows` rows, or a delete logged up to

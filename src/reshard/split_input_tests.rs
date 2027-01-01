@@ -36,6 +36,7 @@ impl Directory {
     fn log(&self, shard: u64, records: Vec<Op>) -> WalWriter {
         let config = crate::node::NodeConfig {
             slot_offset: 100 * shard,
+            vector_embedding: crate::harness::test_embedding(8),
             ..Default::default()
         };
         let mut manifest = crate::node::wal_manifest(None, &config, 0, (0, 0));

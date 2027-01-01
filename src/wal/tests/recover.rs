@@ -19,7 +19,11 @@ fn replace_op(old_doc_id: u64, new_doc_id: u64) -> wal_record::Op {
 }
 
 /// A synced generation holding `ops` at clocks `1..=ops.len()`.
-fn generation_of(tag: &str, manifest: WalManifest, ops: Vec<wal_record::Op>) -> (PathBuf, PathBuf) {
+pub(super) fn generation_of(
+    tag: &str,
+    manifest: WalManifest,
+    ops: Vec<wal_record::Op>,
+) -> (PathBuf, PathBuf) {
     let dir = tempdir(tag);
     let mut writer = WalWriter::create(&dir, manifest).unwrap();
     for op in ops {
@@ -31,9 +35,10 @@ fn generation_of(tag: &str, manifest: WalManifest, ops: Vec<wal_record::Op>) -> 
     (dir, generation)
 }
 
-fn cut(generation: &Path, sealed_rows: u64) -> io::Result<Recovery> {
+pub(super) fn cut(generation: &Path, sealed_rows: u64) -> io::Result<Recovery> {
     let manifest = read_manifest(generation).unwrap();
-    let (recovery, kept) = cut_to_durable_point(generation, &manifest, sealed_rows)?;
+    let (recovery, kept) =
+        cut_to_durable_point(generation, &manifest, sealed_rows, || Box::new(Unknown))?;
     assert!(kept.is_none(), "no stop left a note");
     Ok(recovery)
 }
@@ -86,6 +91,7 @@ fn the_cut_keeps_every_file_through_the_marker_for_the_sealed_rows() {
             fence_clock: 13,
             dropped: 2,
             tombstones: vec![1, 2, 3],
+            damage: None,
             calls: WriteCalls::default(),
         }
     );
@@ -117,6 +123,7 @@ fn the_cut_is_at_the_last_marker_for_the_sealed_rows() {
             fence_clock: 7,
             dropped: 1,
             tombstones: vec![1],
+            damage: None,
             calls: WriteCalls::default(),
         }
     );
@@ -136,6 +143,7 @@ fn a_cut_log_is_cut_no_further_by_a_second_open() {
             fence_clock: 13,
             dropped: 0,
             tombstones: vec![1, 2, 3],
+            damage: None,
             calls: WriteCalls::default(),
         }
     );
@@ -200,6 +208,7 @@ fn a_log_with_no_marker_is_cut_whole_over_the_rows_it_started_over() {
             fence_clock: 0,
             dropped: 3,
             tombstones: Vec::new(),
+            damage: None,
             calls: WriteCalls::default(),
         }
     );
@@ -272,6 +281,7 @@ fn a_row_that_would_strand_a_delete_is_preceded_by_a_marker() {
             fence_clock: 2,
             dropped: 3,
             tombstones: vec![2],
+            damage: None,
             calls: WriteCalls::default(),
         }
     );
@@ -320,6 +330,7 @@ fn a_bind_is_a_durable_point_of_a_shard_with_no_row() {
             fence_clock: 1,
             dropped: 2,
             tombstones: Vec::new(),
+            damage: None,
             calls: WriteCalls::default(),
         }
     );
@@ -340,8 +351,8 @@ fn a_bind_logged_after_a_row_is_no_durable_point() {
 }
 
 /// A split asks where a restart would go on, and many rows can lie behind
-/// that point. It has the answer at the last mark. A restart reads on,
-/// because it cuts those rows.
+/// that point. It has the answer at the last mark. A restart cuts those rows,
+/// and says so if it can't read them.
 #[test]
 fn the_durable_clock_is_found_without_the_rows_behind_it() {
     let mut ops: Vec<_> = (0..4).map(add_op).collect();
@@ -357,7 +368,7 @@ fn the_durable_clock_is_found_without_the_rows_behind_it() {
         let clock = durable_clock(&generation, &held, sealed_rows).unwrap();
         assert_eq!(clock, 5, "{sealed_rows:?}");
     }
-    let refused = cut(&generation, 4).unwrap_err().to_string();
-    assert!(refused.contains("crc mismatch"), "{refused}");
+    let damage = cut(&generation, 4).unwrap().damage.unwrap();
+    assert!(damage.contains("crc mismatch"), "{damage}");
     std::fs::remove_dir_all(&dir).ok();
 }

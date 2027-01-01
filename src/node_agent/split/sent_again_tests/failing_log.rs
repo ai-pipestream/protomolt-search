@@ -26,6 +26,7 @@ struct Met {
     refused_in_part: usize,
     broken: usize,
     lost_answers: usize,
+    lost_logs: usize,
 }
 
 /// The node has `stored` rows of the call that it answers with `refusal`.
@@ -56,11 +57,34 @@ async fn heal(node: &NodeServiceImpl) {
     healing.abort();
 }
 
+/// No file of the log can be synced, and none can be read back. The shard has every row, so
+/// it goes on in a new log, which knows the calls.
+pub(super) async fn lose_the_log(dir: &Path, node: &(NodeServiceImpl, String, Server)) {
+    let logs = crate::wal::wal_dir(&dir.join("shard"));
+    let log = crate::wal::newest_gen(&logs).unwrap().unwrap().dir;
+    assert!(faults::fail_every_file(&log) > 0);
+    let mut client = client_of(&node.1).await.unwrap();
+    client.flush(FlushRequest::default()).await.unwrap_err();
+    for entry in std::fs::read_dir(&log).unwrap() {
+        let path = entry.unwrap().path();
+        let mut bytes = std::fs::read(&path).unwrap();
+        if path.extension().is_some_and(|it| it == "wal") && !bytes.is_empty() {
+            *bytes.last_mut().unwrap() ^= 0xff;
+            std::fs::write(&path, bytes).unwrap();
+        }
+    }
+    faults::clear(dir);
+    heal(&node.0).await;
+    let next = crate::wal::newest_gen(&logs).unwrap().unwrap().dir;
+    assert_ne!(next, log, "a new one");
+}
+
 /// Between two tries: a start after a stop or a crash, or a flush whose sync fails.
 async fn pass_time(
     random: &mut Random,
     dir: &Path,
     node: (NodeServiceImpl, String, Server),
+    met: &mut Met,
 ) -> (NodeServiceImpl, String, Server) {
     let index = dir.join("shard");
     match random.below(8) {
@@ -75,6 +99,11 @@ async fn pass_time(
             if random.below(2) == 0 {
                 heal(&node.0).await;
             }
+            node
+        }
+        4 => {
+            lose_the_log(dir, &node).await;
+            met.lost_logs += 1;
             node
         }
         _ => node,
@@ -95,7 +124,7 @@ macro_rules! repeats {
         client.$call(sent).await.expect(&label);
         client.flush(FlushRequest::default()).await.expect(&label);
 
-        let mut is_over = false;
+        let (mut is_over, lost_before) = (false, $met.lost_logs);
         for number in 2.. {
             assert!(number < 200, "{label}: the call never ends");
             let first_try = if number == 2 { 0 } else { 2 };
@@ -143,13 +172,16 @@ macro_rules! repeats {
             if is_over {
                 break;
             }
-            node = pass_time(&mut random, &dir, node).await;
+            node = pass_time(&mut random, &dir, node, $met).await;
         }
         let mut client = client_of(&node.1).await.unwrap();
         heal(&node.0).await;
         client.flush(FlushRequest::default()).await.expect(&label);
         let expected: Vec<_> = std::iter::once(9).chain(0..ROWS).collect();
-        assert_eq!(logged(&index), expected, "{label}");
+        // A log that began over the rows doesn't have them.
+        if $met.lost_logs == lost_before {
+            assert_eq!(logged(&index), expected, "{label}");
+        }
         assert_eq!(stored(&node.0).await, 1 + ROWS, "{label}");
         node.2.abort();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -176,6 +208,42 @@ async fn a_repeated_write_is_stored_once_whatever_fails() {
         met.refused_in_part,
         met.broken,
         met.lost_answers,
+        met.lost_logs,
     ];
     assert!(all.iter().all(|count| *count > 0), "{met:?}");
+}
+
+/// Older versions went on without a log after a failure. The next start begins one, which
+/// can't tell whether the shard has every row of a call: a call that comes again is refused,
+/// and nothing is stored twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_log_that_begins_after_a_loss_knows_no_call() {
+    let dir = directory("again-after-loss");
+    let index = dir.join("shard");
+    let node = open_node(&index).await;
+    let documents = |rows: std::ops::Range<u64>| rows.map(document).collect::<Vec<_>>();
+    let mut client = client_of(&node.1).await.unwrap();
+    let (open, sent) = named(1, 0, documents(0..3));
+    drop(open);
+    client.add_documents(sent).await.unwrap();
+    client.flush(FlushRequest::default()).await.unwrap();
+    node.2.abort();
+    drop((client, node.0));
+    let log = crate::wal::gen_dir(&crate::wal::wal_dir(&index), 0);
+    std::fs::rename(&log, log.with_extension("broken")).unwrap();
+
+    let node = open_node(&index).await;
+    let mut client = client_of(&node.1).await.unwrap();
+    for (number, first_try, is_new) in [(2, 1, false), (3, 0, true), (4, 1, false), (5, 3, true)] {
+        let (open, sent) = named(number, first_try, documents(0..3));
+        drop(open);
+        let answer = client.add_documents(sent).await;
+        match is_new {
+            true => drop(answer.unwrap()),
+            false => assert_eq!(answer.unwrap_err().code(), Code::FailedPrecondition),
+        }
+    }
+    assert_eq!(stored(&node.0).await, 6);
+    node.2.abort();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

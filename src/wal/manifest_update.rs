@@ -85,6 +85,21 @@ impl WalWriter {
         held == 0 || held == dim || !holds_some
     }
 
+    /// Record `embedding` (canonical `VectorEmbedding` bytes) as the one
+    /// the log's vectors come from, records or not. The caller proves the
+    /// log holds no vector record: a node opening a shard that seals no
+    /// vector, whose log the open cut back to the sealed rows.
+    pub fn restate_embedding(&mut self, embedding: Vec<u8>) -> io::Result<()> {
+        if self.manifest.vector_embedding == embedding {
+            return Ok(());
+        }
+        let mut updated = self.manifest.clone();
+        updated.vector_embedding = embedding;
+        write_manifest(&self.dir, &updated)?;
+        self.manifest = updated;
+        Ok(())
+    }
+
     /// Change what the manifest says about the rows of the log and rewrite
     /// `manifest.toml` atomically when anything did. Returns false once a
     /// vector or document is logged: those records were written under the

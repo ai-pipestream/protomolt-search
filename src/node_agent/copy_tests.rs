@@ -12,6 +12,8 @@ use crate::pb::{AddDocumentsRequest, AddVectorsRequest, GetDocumentsRequest, Sto
 
 #[path = "image_tests.rs"]
 mod image;
+#[path = "copy_model_tests.rs"]
+mod model;
 
 /// Whole rows, with the ids from [`ROWS`] on.
 async fn add(addr: &str, texts: [&str; 2]) {

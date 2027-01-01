@@ -268,8 +268,12 @@ two analyzer treatments of the same text are just two columns in one file.
 The v7 column table carries typed per-document columns: string facets, f64,
 i64, u64, and geo-point columns, string, f64, i64, and u64 map columns, token
 positions for phrase and proximity scoring, sentence spans, `(pos, pos_len)`
-lattices, SPLADE postings, and derived columns. An unknown column kind is
-refused at open by number.
+lattices, SPLADE postings, and derived columns. It also has the stable
+routing key of each row that came with one, for every row of the segment: a
+row with a vector and no document has its key at its own place too. Rows in
+a row with the same key share one copy, at four bytes a row, and a shard
+whose rows have no keys stores nothing. An unknown column kind is refused at
+open by number.
 
 The vector side of a shard is turbovec's own format and moves with the
 upstream library; the pending change there is the per-block v7 format,

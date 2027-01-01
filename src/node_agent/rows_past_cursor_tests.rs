@@ -202,6 +202,7 @@ fn rows_are_counted_within_one_generation_of_a_follower() {
         wal_generation,
         num_vectors,
         document_slots,
+        holds_vectors: num_vectors > 0,
         ..Default::default()
     };
     let placed = |leads, held_at_cursor: Option<HealthResponse>| PlacedShard {
@@ -223,6 +224,27 @@ fn rows_are_counted_within_one_generation_of_a_follower() {
     );
 }
 
+/// A shard with words only counts its sealed rows as vectors, and others not. They are no
+/// vectors, and each document is a whole row whether it is sealed or not.
+#[test]
+fn a_document_of_a_shard_without_vectors_is_one_row_and_one_part() {
+    let held = |sealed, document_slots| HealthResponse {
+        wal_generation: 1,
+        num_vectors: sealed,
+        document_slots,
+        holds_vectors: false,
+        ..Default::default()
+    };
+    let placed = PlacedShard {
+        held_at_cursor: Some(HeldAtCursor::of(&held(5, 5))),
+        ..Default::default()
+    };
+    for now in [held(5, 8), held(8, 8)] {
+        let past = placed.past_cursor(&now);
+        assert_eq!((past.whole_rows, past.parts), (3, 3), "{now:?}");
+    }
+}
+
 /// Each document, vector and delete past the noted place is a part, also where it makes no
 /// row whole. A note from before parts were counted shows none.
 #[test]
@@ -232,6 +254,7 @@ fn parts_are_counted_past_the_place() {
         num_vectors,
         document_slots,
         deleted_docs,
+        holds_vectors: true,
         ..Default::default()
     };
     let mut placed = PlacedShard {

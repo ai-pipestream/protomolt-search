@@ -4,6 +4,7 @@ use crate::node::*;
 
 mod chain;
 mod map_columns;
+mod routing_keys;
 mod scalar_columns;
 mod vector_spans;
 

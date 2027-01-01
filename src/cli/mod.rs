@@ -11,6 +11,7 @@ mod membership;
 mod node_role;
 mod raft_member;
 mod raft_ops;
+mod record_embedding;
 mod run;
 mod transport;
 mod turbo;
@@ -22,6 +23,7 @@ use pipestream_search::phrases::PhraseIndex;
 
 pub(crate) use backend::configure_backend;
 pub(crate) use raft_ops::{raft_operator_cli, raft_prepare};
+pub(crate) use record_embedding::record_embedding_command;
 pub(crate) use run::run;
 
 /// `set-slot-limit --data-dir=DIR --shard=ID --slot-limit=N`: give a

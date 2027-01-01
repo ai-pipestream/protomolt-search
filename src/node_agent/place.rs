@@ -40,13 +40,14 @@ pub(super) struct PastCursor {
 
 impl HeldAtCursor {
     pub(super) fn of(health: &HealthResponse) -> Self {
+        let filled = Filled::of(health);
         Self {
             generation: health.wal_generation,
-            whole_rows: match health.num_vectors {
-                0 => health.document_slots,
-                vectors => vectors.min(health.document_slots),
+            whole_rows: match filled.vectors {
+                0 => filled.documents,
+                vectors => vectors.min(filled.documents),
             },
-            filled: Some(Filled::of(health)),
+            filled: Some(filled),
         }
     }
 }
@@ -143,7 +144,10 @@ impl Held {
         }
         if let Some(filled) = &mut held.counts.filled {
             filled.documents = filled.documents.max(manifest.document_rows);
-            filled.vectors = filled.vectors.max(manifest.vector_rows);
+            // The image counts a row without a vector as well.
+            if health.holds_vectors {
+                filled.vectors = filled.vectors.max(manifest.vector_rows);
+            }
         }
         held
     }

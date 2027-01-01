@@ -1,6 +1,7 @@
 //! Vector backend configuration, Matryoshka tier rescoring, and batch entry.
 
 mod batch;
+mod keys;
 mod request;
 mod spans;
 mod splade;
@@ -214,6 +215,9 @@ impl NodeServiceImpl {
             return Err(Status::invalid_argument(
                 "first_row goes with the first vectors of a stream",
             ));
+        }
+        if !matches!(self.stream_brings, Brings::Replay(_)) {
+            keys::check_batch_key(&guard, stable_routing_key.as_deref())?;
         }
         self.apply_batch_locked(&mut guard, batch, stable_routing_key)
     }
