@@ -7,6 +7,7 @@ use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::{ClusterPlan, InstallSnapshotFromRequest, PlacementAction, ShardReplicaState};
 
 use super::began_anew::check_same_shard;
+use super::place::{health_here, Held};
 use super::{NodeAgent, PlacedShard};
 
 /// Keeps clients out of a copy while another image goes over it. A row that
@@ -87,25 +88,30 @@ impl NodeAgent {
             return Err(refused);
         }
         // A stop before the end of this can leave either image.
+        let had_one = self.placed(shard_id).is_some_and(|it| it.installed);
         self.update_placed(shard_id, |placed| placed.installed = false)?;
         let cutoff = (
             image.manifest.wal_generation,
             image.manifest.wal_high_watermark,
             image.manifest.wal_log_id.clone(),
         );
-        let earlier = image.manifest.wal_earlier_logs.clone();
+        let manifest = image.manifest.clone();
         #[cfg(test)]
         self.before_install().await;
         // Refused under the shard's lock when the copy has been opened since.
-        node.install_image(image, Becomes::ACopy, turn)
-            .await
-            .map_err(|e| format!("install from {}: {e}", source.addr))?;
+        if let Err(error) = node.install_image(image, Becomes::ACopy, turn).await {
+            if had_one && node.follow_turn() != turn {
+                self.update_placed(shard_id, |placed| placed.installed = true)?;
+            }
+            return Err(format!("install from {}: {error}", source.addr));
+        }
         self.count_the_install().await;
         // A copy opened after the swap has rows of clients on this image: it
         // stays on record as leading, and no cursor names its rows.
         let _role = self.role_of(shard_id).await;
+        let held = Held::of_image(&health_here(shard_id, node).await?, &manifest);
         let follows = node.follow_turn() == turn;
-        let follows = follows.then_some((&cutoff, &earlier[..]));
+        let follows = follows.then_some((&cutoff, &manifest.wal_earlier_logs[..], held));
         self.update_placed(shard_id, |placed| {
             note_the_image(placed, source, action, is_ready, follows);
         })?;
@@ -215,19 +221,20 @@ pub(super) fn note_the_image(
     source: &ShardReplicaState,
     action: &PlacementAction,
     is_ready: bool,
-    follows: Option<(&Cutoff, &[crate::wal::EarlierLog])>,
+    follows: Option<(&Cutoff, &[crate::wal::EarlierLog], Held)>,
 ) {
     if is_ready {
         placed
             .generation_before
             .get_or_insert(placed.source_generation);
     }
-    placed.ready = is_ready;
+    // An operator can have made it the primary meanwhile.
+    placed.ready |= is_ready;
     placed.installed = true;
     placed.keeps_its_rows.clear();
     placed.image_of = source.node_id.clone();
     placed.source_generation = action.target_generation;
-    if let Some((cutoff, earlier)) = follows {
+    if let Some((cutoff, earlier, held)) = follows {
         placed.leads = false;
         placed.opened_with = None;
         (
@@ -237,5 +244,6 @@ pub(super) fn note_the_image(
         ) = cutoff.clone();
         placed.cursor_log_made_from = None;
         placed.cursor_log_earlier = earlier.to_vec();
+        placed.holds(held);
     }
 }

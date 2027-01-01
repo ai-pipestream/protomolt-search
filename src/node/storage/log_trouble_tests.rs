@@ -13,6 +13,8 @@ use crate::write_outcome::has_stored_nothing;
 mod healing;
 #[path = "log_trouble_random_tests.rs"]
 mod random;
+#[path = "log_stops_random_tests.rs"]
+mod stops;
 
 const STEPS: [Step; 4] = [Step::Open, Step::Write, Step::Cut, Step::Sync];
 
@@ -43,7 +45,7 @@ fn all_of(node: &NodeServiceImpl) -> (Vec<String>, Vec<Key>, usize, usize, u64) 
     (texts.collect(), keys.collect(), vectors, exact, clock)
 }
 
-fn vectors(first: u64, rows: u64) -> AddVectorsRequest {
+pub(super) fn vectors(first: u64, rows: u64) -> AddVectorsRequest {
     let values = (0..rows).flat_map(|i| crate::harness::unit_vectors(1, DIM, first + i));
     AddVectorsRequest {
         vectors: values.collect(),
@@ -52,7 +54,7 @@ fn vectors(first: u64, rows: u64) -> AddVectorsRequest {
     }
 }
 
-fn delete(node: &NodeServiceImpl, ids: &[u64]) -> Result<(), Status> {
+pub(super) fn delete(node: &NodeServiceImpl, ids: &[u64]) -> Result<(), Status> {
     let mut guard = write_shard(&node.state);
     node.delete_documents_locked(&mut guard, ids, None)
         .map(drop)
@@ -145,7 +147,11 @@ fn a_write_that_cannot_be_logged_is_refused_whole() {
 /// A first write that is refused doesn't bind the shard to its dimension.
 #[test]
 fn a_refused_first_vector_leaves_the_dimension_open() {
-    let config = shard_config("refused-first", 0);
+    // A node that states an embedding has its dimension from it, open or not.
+    let config = NodeConfig {
+        vector_embedding: None,
+        ..shard_config("refused-first", 0)
+    };
     let node = NodeServiceImpl::open(config.clone(), None).unwrap();
     faults::fail(shard_dir(&config), Step::Open, 0, 1);
     let refusal = node.apply_batch(vectors(0, 2), None).unwrap_err();
@@ -193,10 +199,10 @@ fn the_log_goes_on_by_itself() {
         assert!(trouble(&node).is_some(), "{step:?}");
         // The cause is still there: a look changes nothing.
         faults::fail(&dir, Step::Write, 0, usize::MAX);
-        look_after(&node.state);
+        look_after(&node.sealer);
         assert!(trouble(&node).is_some(), "{step:?}");
         faults::clear(&dir);
-        look_after(&node.state);
+        look_after(&node.sealer);
         assert_eq!(trouble(&node), None, "{step:?}");
         assert_eq!(all_of(&node), before);
         replayable_log(&config, &node);
@@ -245,7 +251,7 @@ fn after_a_failed_sync_nothing_is_confirmed_before_the_files_are_new() {
         delete(&node, &[1]).unwrap_err();
         assert_eq!(all_of(&node), before);
     }
-    look_after(&node.state);
+    look_after(&node.sealer);
     node.flush_index().unwrap();
     assert!(!faults::clear(shard_dir(&config)));
     drop(node);
@@ -256,30 +262,42 @@ fn after_a_failed_sync_nothing_is_confirmed_before_the_files_are_new() {
     remove_shard(&config);
 }
 
-/// Records that can't be read back are gone. The shard says so and takes no write, also
-/// after a look.
-#[test]
-fn records_that_are_gone_are_said_to_be_lost() {
-    let (config, node) = wal_shard("lost-records");
-    append_rows(&node, "row", 4);
-    faults::fail(shard_dir(&config), Step::Sync, 0, 1);
+/// Append a document that has no vector yet.
+pub(super) fn append_text(node: &NodeServiceImpl, text: &str) -> Result<(), Status> {
+    append_row(node, text.into(), None)
+}
+
+/// Have a sync of the log fail, and its records gone when they are read back.
+pub(super) fn loses_records(config: &NodeConfig, node: &NodeServiceImpl) {
+    faults::fail(shard_dir(config), Step::Sync, 0, 1);
     node.flush_index().unwrap_err();
-    let wal_dir = crate::wal::wal_dir(config.index_path.as_ref().unwrap());
-    let generation = crate::wal::latest_gen(&wal_dir).unwrap().unwrap().1;
+    let generation = read_shard(&node.state)
+        .wal
+        .as_ref()
+        .unwrap()
+        .dir()
+        .to_path_buf();
     for entry in std::fs::read_dir(&generation).unwrap() {
         let path = entry.unwrap().path();
         let length = std::fs::metadata(&path).unwrap().len();
         if path.extension().is_some_and(|it| it == "wal") && length > 0 {
-            let file = std::fs::File::options().write(true).open(&path).unwrap();
-            std::os::unix::fs::FileExt::write_all_at(&file, &[0xff], length - 1).unwrap();
+            let mut bytes = std::fs::read(&path).unwrap();
+            *bytes.last_mut().unwrap() ^= 0xff;
+            std::fs::write(&path, bytes).unwrap();
         }
     }
-    for _ in 0..2 {
-        look_after(&node.state);
-        let said = trouble(&node).unwrap();
-        assert_eq!(said.state(), LogState::Lost, "{}", said.cause);
-        append_row(&node, "late".into(), None).unwrap_err();
-    }
+    let anew = write_shard(&node.state).wal.as_mut().unwrap().begin_anew();
+    assert!(anew.unwrap().unwrap().write().is_err());
+    assert_eq!(trouble(node).unwrap().state(), LogState::Lost);
+}
+
+/// Records that can't be read back are gone. The shard says so and takes no write.
+#[test]
+fn records_that_are_gone_are_said_to_be_lost() {
+    let (config, node) = wal_shard("lost-records");
+    append_rows(&node, "row", 4);
+    loses_records(&config, &node);
+    append_text(&node, "late").unwrap_err();
     assert_eq!(served_texts(&node).len(), 4, "searches go on");
     drop(node);
     remove_shard(&config);
@@ -315,7 +333,7 @@ fn a_seal_that_fails_does_not_fail_the_write_before_it() {
     append_rows(&node, "row", 2);
     faults::fail(shard_dir(&config), Step::Sync, 0, 1);
     assert!(!node.seal_if_due_blocking());
-    look_after(&node.state);
+    look_after(&node.sealer);
     append_rows(&node, "more", 2);
     assert!(!node.seal_if_due_blocking(), "not at once");
     std::thread::sleep(std::time::Duration::from_millis(1100));

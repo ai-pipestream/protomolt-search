@@ -228,7 +228,7 @@ impl Fixture {
             })
             .collect();
         self.target
-            .commit_rows_prepared(before.epoch(), &retired, sources, |after| {
+            .commit_rows_prepared(before.epoch(), &retired, sources, None, |after| {
                 let intent = self
                     .source
                     .prepare_index_publication(index, candidate, &before, after)

@@ -165,6 +165,15 @@ impl ShardState {
         bound: &crate::pb::MappedVectorBinding,
     ) -> Result<(), Status> {
         self.check_bound_vector_field(&bound.field)?;
+        self.check_bound_embedding(bound)
+    }
+
+    /// A mapped binding and the node's settings must state the same
+    /// embedding, when both state one.
+    pub(crate) fn check_bound_embedding(
+        &self,
+        bound: &crate::pb::MappedVectorBinding,
+    ) -> Result<(), Status> {
         let (Some(node), Some(held)) = (&self.vector_embedding, &bound.embedding) else {
             return Ok(());
         };

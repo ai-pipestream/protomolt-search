@@ -16,21 +16,25 @@ async fn held_by(node: &NodeAgent) -> HealthResponse {
     node_health(&addr, Default::default()).await.unwrap()
 }
 
+/// Where the copy on `node` has noted that it stands in the log of `a`.
+pub(super) fn cursor_of(it: &Move, node: &NodeAgent) -> ReplicaCursor {
+    let placed = node.placed("s0").unwrap();
+    ReplicaCursor {
+        primary: it.old_addr.clone(),
+        replica: node.shard_addr("s0").unwrap(),
+        wal_generation: placed.cursor_generation,
+        clock: placed.cursor_clock,
+        log_id: placed.cursor_log,
+        log_earlier: Vec::new(),
+    }
+}
+
 /// `a` takes two rows, and `c` gets their documents alone.
 async fn cut_off(it: &Move) {
     let keys = ["first", "second"].map(String::from);
     add_rows(&it.old_addr, &keys).await.unwrap();
-    let placed = it.c.placed("s0").unwrap();
-    let cursor = ReplicaCursor {
-        primary: it.old_addr.clone(),
-        replica: it.c.shard_addr("s0").unwrap(),
-        wal_generation: placed.cursor_generation,
-        clock: placed.cursor_clock,
-        log_id: placed.cursor_log.clone(),
-        log_earlier: Vec::new(),
-    };
     let node = it.c.shards()["s0"].node.clone();
-    cut_off_round(&cursor, &node).await;
+    cut_off_round(&cursor_of(it, &it.c), &node).await;
     let held = held_by(&it.c).await;
     assert_eq!((held.num_vectors, held.document_slots), (ROWS, ROWS + 2));
 }

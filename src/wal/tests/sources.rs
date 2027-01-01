@@ -1,6 +1,6 @@
 use super::*;
 
-fn source_op(id: u64, source: &crate::pb::ProtobufSource) -> wal_record::Op {
+pub(super) fn source_op(id: u64, source: &crate::pb::ProtobufSource) -> wal_record::Op {
     let wal_record::Op::AddDocuments(mut batch) = doc_op(id) else {
         unreachable!()
     };

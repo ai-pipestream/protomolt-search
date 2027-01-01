@@ -11,6 +11,7 @@
 
 use crate::pb::ClusterPlan;
 
+use super::place::health_here;
 use super::reports::Turn;
 use super::{NodeAgent, ServedShard};
 
@@ -30,8 +31,14 @@ impl NodeAgent {
         // The log names the one it followed before the report states it, and
         // before any row of a client is in it: the clock is where this copy
         // stands there, not where that primary last reported.
+        // Rows from outside are none of that log's.
+        let here = health_here(&shard.shard_id, &shard.node).await?;
+        let has_read = match placed.was_put_back(&here) {
+            true => Vec::new(),
+            false => placed.as_stated(&here).has_read(),
+        };
         let node = shard.node.clone();
-        let named = move || node.takes_in(placed.has_read());
+        let named = move || node.takes_in(has_read);
         tokio::task::spawn_blocking(named)
             .await
             .map_err(|error| format!("name the log of the primary before: {error}"))??;

@@ -151,6 +151,13 @@ pub(super) struct StoredReplica {
     /// copy stated no position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) log_position: Option<StoredLogPosition>,
+    /// How many whole rows the copy has past that position, as last reported.
+    #[serde(default)]
+    pub(super) rows_past_position: u64,
+    /// How many documents, vectors and deletes the copy has past that position, as last
+    /// reported.
+    #[serde(default)]
+    pub(super) parts_past_position: u64,
     /// The first log of the shard that this is a copy of, as its node stated it: empty
     /// when the shard has none, and nothing when the node did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,7 +197,16 @@ pub(super) struct StoredReplica {
     /// (`ShardReplicaState.keeps_its_rows`), as last reported.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) keeps_its_rows: bool,
+    /// How many reports of the shard's primary the plane has taken since this copy came
+    /// to stand where it does, up to [`PRIMARY_HAS_SPOKEN`].
+    #[serde(default)]
+    pub(super) primary_reports: u8,
 }
+
+/// The reports of a primary after which the last one was made later than the report of a
+/// copy that came before them. The first can have been on its way already, and a node
+/// makes the next one only when that one has ended.
+pub(super) const PRIMARY_HAS_SPOKEN: u8 = 2;
 
 /// A promotion an operator forced, with what it gave up.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -212,8 +228,29 @@ impl StoredReplica {
         self.ready && self.confirmed
     }
 
+    /// The reports of the primary that count for this copy when it stands at `now`: none
+    /// once it has moved.
+    pub(super) fn primary_reports_at(&self, now: Option<&StoredLogPosition>) -> u8 {
+        let has_moved = match (&self.log_position, now) {
+            (Some(was), Some(now)) => !was.same_log(now) || was.clock != now.clock,
+            _ => true,
+        };
+        match has_moved {
+            true => 0,
+            false => self.primary_reports,
+        }
+    }
+
     pub(super) fn is_closed(&self) -> bool {
         !self.closed.is_empty()
+    }
+
+    /// How much the copy has past the place that it states, to compare with a copy at the
+    /// same place. Whole rows go first: two rounds that began at different times join
+    /// documents and vectors otherwise, and then one copy can have whole rows, the other
+    /// more documents, and neither has all of the other.
+    pub(super) fn past_its_place(&self) -> (u64, u64) {
+        (self.rows_past_position, self.parts_past_position)
     }
 
     /// Whether the node neither replaces nor removes this copy for the plane.

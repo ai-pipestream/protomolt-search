@@ -27,11 +27,10 @@ impl SegmentCatalog {
         Ok(())
     }
 
+    /// Whether a publication failed and the disk can have either list. Waits for none
+    /// that is under way.
     pub(crate) fn publication_is_uncertain(&self) -> bool {
-        self.pending_publication
-            .lock()
-            .map(|pending| pending.is_some())
-            .unwrap_or(true)
+        self.pending_publication.is_uncertain()
     }
 
     pub fn snapshot(&self) -> Arc<OpenedSegmentSet> {
@@ -50,11 +49,8 @@ impl SegmentCatalog {
             .update
             .lock()
             .map_err(|_| failure("segment update lock poisoned".into()))?;
-        let pending = self
-            .pending_publication
-            .lock()
-            .map_err(|_| failure("segment publication lock poisoned".into()))?;
-        if pending.is_some() {
+        let pending = self.pending_publication.lock().map_err(failure)?;
+        if pending.manifest().is_some() {
             return Err(failure(
                 "segment publication is uncertain; reopen before recording a durable decision"
                     .into(),
@@ -202,8 +198,21 @@ impl SegmentCatalog {
     }
 
     pub fn append(&self, source: SegmentSource<'_>) -> Result<Arc<OpenedSegmentSet>, String> {
+        self.append_recording(source, None)
+    }
+
+    /// [`Self::append`], recording in the same manifest the model of the
+    /// vectors the segment adds, so no crash leaves the vectors published
+    /// without it. A catalog that records another model, or holds vectors
+    /// under no record, refuses the segment.
+    pub fn append_recording(
+        &self,
+        source: SegmentSource<'_>,
+        embedding: Option<&crate::pb::VectorEmbedding>,
+    ) -> Result<Arc<OpenedSegmentSet>, String> {
+        let embedding = embedding.filter(|_| source.vector_path.is_some());
         if self.is_shadow() {
-            return self.append_to_shadow(source);
+            return self.append_to_shadow(source, embedding);
         }
         let _guard = self
             .update
@@ -221,9 +230,15 @@ impl SegmentCatalog {
                 return self.publish(manifest);
             }
         }
-        let (metadata, _claim) = stage_over_leftovers(&self.root, source)?;
         let current = self.snapshot();
         let mut manifest = current.published_manifest();
+        if source.vector_path.is_some() {
+            super::embedding::vectors_added(&mut manifest);
+        }
+        if let Some(embedding) = embedding {
+            super::embedding::record_embedding(&current, &mut manifest, embedding)?;
+        }
+        let (metadata, _claim) = stage_over_leftovers(&self.root, source)?;
         manifest.epoch = manifest
             .epoch
             .checked_add(1)

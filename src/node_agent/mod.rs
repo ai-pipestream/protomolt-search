@@ -22,6 +22,7 @@ mod collection_root_tests;
 mod connections;
 mod control;
 mod copy;
+mod copy_model;
 #[cfg(test)]
 mod cut_off_round_tests;
 #[cfg(test)]
@@ -67,9 +68,13 @@ mod replaced_generation_tests;
 #[cfg(test)]
 mod restored_plane_tests;
 #[cfg(test)]
+mod rows_past_cursor_tests;
+#[cfg(test)]
 mod takeover_report_tests;
 #[cfg(test)]
 mod takeover_tests;
+#[cfg(test)]
+mod test_hooks;
 
 /// The control state of hand-made test plans.
 #[cfg(test)]
@@ -88,6 +93,8 @@ mod failover_return_tests;
 #[cfg(test)]
 mod lead_tests;
 mod lease;
+#[cfg(test)]
+mod left_behind_tests;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
@@ -111,12 +118,15 @@ mod named_log_tests;
 mod overwrite;
 #[cfg(test)]
 mod overwrite_tests;
+mod place;
 mod placed;
 #[cfg(test)]
 mod placed_tests;
 mod ports;
 #[cfg(test)]
 mod ports_tests;
+#[cfg(test)]
+mod put_back_tests;
 mod reopen;
 mod replaced;
 #[cfg(test)]
@@ -500,43 +510,6 @@ impl NodeAgent {
     fn split_dir(&self, shard_id: &str) -> Result<PathBuf, String> {
         let config = &self.inner.config;
         state::split_dir(&config.data_dir, &config.collection, shard_id)
-    }
-
-    /// Await the test hook installed before an image is laid in, if any.
-    #[cfg(test)]
-    pub(super) async fn before_install(&self) {
-        let hook = self.inner.before_install.lock().expect("hook lock").clone();
-        if let Some(hook) = hook {
-            hook().await;
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_before_install(&self, hook: Option<Hook>) {
-        *self.inner.before_install.lock().expect("hook lock") = hook;
-    }
-
-    /// Await, once, the test hook set at `point`, if any.
-    #[cfg(test)]
-    pub(super) async fn at_point(&self, point: TestPoint) {
-        let hook = self
-            .inner
-            .at_points
-            .lock()
-            .expect("hook lock")
-            .remove(&point);
-        if let Some(hook) = hook {
-            hook().await;
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_at_point(&self, point: TestPoint, hook: Hook) {
-        self.inner
-            .at_points
-            .lock()
-            .expect("hook lock")
-            .insert(point, hook);
     }
 
     /// Await the test hook installed before completions, if any.

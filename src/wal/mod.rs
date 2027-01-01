@@ -37,8 +37,11 @@
 //! reopening node truncates the tail before appending again. Corruption
 //! INSIDE a complete frame (CRC mismatch, seq gap) is a hard error with
 //! the byte offset — and is scoped to the one bucket file it happened
-//! in.
+//! in. A reopening node takes it for the end of the file if it is behind
+//! the last durable point, where nothing says that a sync has succeeded,
+//! and says what is gone.
 
+mod after_loss;
 mod anew;
 mod append;
 mod bucket;
@@ -48,11 +51,13 @@ mod crc;
 pub(crate) mod faults;
 mod fence;
 mod frames;
+mod hand_over;
 mod kept;
 mod layout;
 mod manifest;
 mod manifest_update;
 mod merge;
+mod newest;
 mod origin;
 mod recover;
 mod sources;
@@ -64,6 +69,7 @@ mod writer;
 #[cfg(test)]
 mod tests;
 
+pub use after_loss::{AfterLoss, HeldRows};
 pub(crate) use anew::Anew;
 #[cfg(test)]
 pub(crate) use append::{MarkerFault, FAIL_MARKER_SYNC};
@@ -71,14 +77,17 @@ pub(crate) use calls::{CallRows, Known, WriteCalls};
 pub use crc::crc32;
 pub(crate) use fence::{LogSync, Synced};
 pub use frames::{scan_records, RecordReader, RecordScan};
+pub(crate) use hand_over::NextLog;
 pub(crate) use kept::{note_path, KeptRecords, KeptRows};
 pub use layout::{
-    bucket_path, gen_dir, latest_gen, manifest_path, markers_path, wal_dir, FORMAT_VERSION,
+    bucket_path, gen_dir, is_lost_gen, is_no_log, latest_gen, manifest_path, markers_path,
+    newest_gen, wal_dir, NewestGen, FORMAT_VERSION,
 };
 pub use manifest::{
-    check_manifest_tables, new_log_id, read_manifest, write_manifest, ColumnTable, EarlierLog,
-    WalManifest, EARLIER_LOGS,
+    check_manifest_tables, describe_embedding, new_log_id, read_manifest, write_manifest,
+    ColumnTable, EarlierLog, WalManifest, EARLIER_LOGS,
 };
+pub use newest::remember;
 pub use origin::{MadeFrom, TakenIn, REMEMBERED};
 pub use recover::durable_clock;
 pub(crate) use stage::Staged;
@@ -87,4 +96,4 @@ pub(crate) use tail::LARGEST_READ;
 pub use tail::{read_clocked_records, ClockedTail};
 pub(crate) use trouble::try_disk;
 pub use trouble::CannotLog;
-pub use writer::{open_or_create, WalWriter};
+pub use writer::{open_or_create, open_over, WalWriter};

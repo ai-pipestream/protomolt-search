@@ -133,6 +133,14 @@ impl Cluster {
         }
     }
 
+    /// `b` says twice more where it stands, surely after what the first node said.
+    fn b_speaks(&self) {
+        for _ in 0..2 {
+            let of_b = took_in_log_a(copy_of(Primary, self.rows, self.log));
+            report_replica(&self.plane, &self.b, of_b, BACK);
+        }
+    }
+
     fn plan(&self, now: u64) -> ClusterPlan {
         self.plane.reconcile(false, now).unwrap().0
     }
@@ -219,6 +227,33 @@ fn the_copy_that_has_every_row_takes_over() {
         let plan = it.lose_b();
         assert_eq!(primary(&plan), ("c", 150), "{first}, {old:?}");
         assert_eq!(route(&plan), ("c", ""), "{first}, {old:?}");
+    }
+}
+
+/// The copies say how many rows they have past their place. That never makes up for a
+/// record that one lacks: not for those that `c` has from `b`, and not for those that the
+/// old copy has and `b` never had. Then nobody takes over.
+#[test]
+fn rows_past_a_place_do_not_stand_for_records() {
+    for first in ["a", "z"] {
+        for (old_clock, old_past, past_of_c, best) in [
+            (100, 9, 0, "c"),
+            (100, 0, 9, "c"),
+            (130, 0, 9, "b"),
+            (130, 9, 0, "b"),
+        ] {
+            let it = Cluster::new(first, Some("log-b"), Some("log-a"));
+            it.copied(&it.ordered(CopyReplica, "c", MISSING), BACK);
+            let mut old = copy_of(Replica, old_clock, Some("log-a"));
+            old.rows_past_position = old_past;
+            report_replica(&it.plane, &it.first, old, BACK);
+            let mut copy = copy_of(Replica, 150, Some("log-b"));
+            copy.rows_past_position = past_of_c;
+            report_replica(&it.plane, &it.c, copy, BACK);
+            let plan = it.lose_b();
+            let what = format!("{first} at {old_clock}, {old_past} and {past_of_c} rows past");
+            assert_eq!(primary(&plan), (best, 150), "{what}");
+        }
     }
 }
 
@@ -328,6 +363,7 @@ fn copies_planned(plan: &ClusterPlan) -> Vec<PlacementAction> {
 fn a_copy_of_an_earlier_primary_does_not_count_as_one() {
     for (first, old) in CASES {
         let it = Cluster::new(first, Some("log-b"), old);
+        it.b_speaks();
         let plan = it.plan(BACK);
         let copy = action(&plan, CopyReplica);
         let made = (&*copy.source_node_id, &*copy.reason);
@@ -492,3 +528,4 @@ fn an_old_copy_is_not_replaced_while_the_new_primary_is_away() {
 }
 
 mod apart;
+mod left_behind;

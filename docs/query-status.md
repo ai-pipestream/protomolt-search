@@ -272,8 +272,9 @@ reranker that did not run does to the query:
 - `false`: the query fails with the error of the shard or stage.
 
 Five reasons give WARN even to a request that refuses a partial answer.
-With three of them every row is still in the answer: `REPLICA_FAILOVER`,
-`STARTED_OVER` and `MISSING_CANDIDATE`. With `WIDENING_SKIPPED` every shard
+With `STARTED_OVER` and `MISSING_CANDIDATE` every row is still in the answer.
+With `REPLICA_FAILOVER` every shard answered, but the replica can still lack
+rows that its primary had taken. With `WIDENING_SKIPPED` every shard
 answered with a whole graph walk, and the answer says that a wider one may
 have found better rows: a graph walk promises no more than that, so the
 request is served and told. With `ROWS_BEFORE_CURSOR` every shard answered
