@@ -50,6 +50,19 @@ pub(super) enum Shape<'a> {
     },
 }
 
+impl Shape<'_> {
+    /// The stage that selects this shape's rows.
+    pub(super) fn stage(&self) -> crate::pb::QueryStage {
+        use crate::pb::QueryStage;
+        match self {
+            Shape::Browse => QueryStage::Browse,
+            Shape::Lexical { .. } => QueryStage::Lexical,
+            Shape::Dense { .. } => QueryStage::Dense,
+            Shape::Composite { .. } => QueryStage::Hybrid,
+        }
+    }
+}
+
 impl<'a> Plan<'a> {
     /// The selection's dense leaf: the single dense leaf or the
     /// composite's dense leg.
