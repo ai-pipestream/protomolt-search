@@ -51,6 +51,12 @@ impl NodeServiceImpl {
         self.plane_hears_of_writes(Brings::Other).await
     }
 
+    /// For a test that runs no plane: as if the plane had heard of the writes.
+    #[cfg(test)]
+    pub(crate) fn stand_in_for_the_plane(&self) {
+        self.change_log(WalWriter::plane_has_heard);
+    }
+
     /// Whether a control plane names the writers of this shard: only then can it
     /// keep a quiet report of the log.
     pub(in crate::node) fn under_a_plane(&self) -> bool {

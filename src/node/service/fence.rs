@@ -350,7 +350,10 @@ impl NodeServiceImpl {
         self.ingest_fence
             .send_modify(|fences| fences.plane = Some(plane));
         // A node that starts again takes writes by its record before it leads.
-        self.hold_a_log_that_took_over(&mut between_rows);
+        // A copy that follows already takes only its primary's records.
+        if !self.ingest_fence.borrow().follows() {
+            self.hold_a_log_that_took_over(&mut between_rows);
+        }
     }
 
     fn raise_fence(&self, reason: String, lets_in: LetsIn) {

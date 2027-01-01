@@ -74,6 +74,14 @@ impl Running {
         add_vector(&mut self.client().await, ROWS + 1).await
     }
 
+    /// These tests run no plane: stand in for it where the source has to take a
+    /// write after a compaction and a restart.
+    pub(super) fn plane_heard_of_the_source(&self) {
+        if let Some(source) = self.agent.served("s0") {
+            source.node.stand_in_for_the_plane();
+        }
+    }
+
     pub(super) async fn assert_source_is_closed(&self, when: &str) {
         let answer = self.write_to_source().await;
         let refused = answer.expect_err(when);

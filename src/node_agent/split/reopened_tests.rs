@@ -218,10 +218,12 @@ async fn a_source_opens_again_when_its_split_cannot_go_on() {
         let stopped = stopped.unwrap_err();
         assert!(stopped.contains(reason), "{left}: {stopped}");
         assert!(!fence_on_record(&running.agent), "{left}");
+        running.plane_heard_of_the_source();
         running.write_to_source().await.expect(left);
         running.stop().await;
 
         let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+        running.plane_heard_of_the_source();
         running.write_to_source().await.expect("after a restart");
         running.stop().await;
         std::fs::remove_dir_all(&dir).unwrap();

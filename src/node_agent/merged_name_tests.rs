@@ -6,7 +6,6 @@
 //! copy is not the replaced one: it stays, with its rows, and is not noted as
 //! replaced. It takes no new ones: that state routes searches to the parts.
 use super::lead_tests::{started_again, two_copies};
-use super::moves_tests::Move;
 use super::replaced::REPLACED;
 use super::split::retry_tests::add_rows;
 use super::takeover_tests::{seal_at, texts_at};
@@ -21,11 +20,11 @@ async fn take(agent: &NodeAgent, key: &str) -> Result<(), String> {
     added.map_err(|it| it.message().to_string())
 }
 
-/// The state of `it` as between the split and the merge: `s0` replaced at the
+/// The state `then` as between the split and the merge: `s0` replaced at the
 /// generation of `c`'s copy then, with the copies left behind at `left` (or
 /// none), and the removal of `c`'s copy listed when `listed`.
-fn between(it: &Move, left: Option<u64>, listed: bool) -> String {
-    let mut state: Value = serde_json::from_str(&it.record_of_the_plane.backup()).unwrap();
+fn between(then: &str, left: Option<u64>, listed: bool) -> String {
+    let mut state: Value = serde_json::from_str(then).unwrap();
     let mut records = state["replicas"].as_object().unwrap().clone();
     let old = records
         .values()
@@ -80,6 +79,8 @@ async fn merged_under_the_old_name(tag: &str, left: Option<u64>, listed: bool, m
     let it = two_copies(tag).await;
     it.lose(&it.a).await;
     it.c.run_once().await.unwrap();
+    // Before `c` writes: the first write tells the plane of the merged generation.
+    let then = it.record_of_the_plane.backup();
     let at_merged = |placed: &mut super::state::PlacedShard| {
         placed.source_generation = merged;
         placed.generation_before = None;
@@ -87,7 +88,8 @@ async fn merged_under_the_old_name(tag: &str, left: Option<u64>, listed: bool, m
     it.c.update_placed("s0", at_merged).unwrap();
     take(&it.c, "by c").await.unwrap();
     seal_at(&it.c.shard_addr("s0").unwrap()).await;
-    it.record_of_the_plane.restore(&between(&it, left, listed));
+    it.record_of_the_plane
+        .restore(&between(&then, left, listed));
     let c = started_again(&it, &it.c).await;
     for round in 0..3 {
         c.register().await.unwrap();

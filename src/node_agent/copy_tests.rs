@@ -170,6 +170,8 @@ async fn a_copy_that_has_led_keeps_its_rows_from_an_image() {
     let none = crate::node_agent::named_plan();
     agent.install_copy(&action, &source, &none).await.unwrap();
     agent.lead(&agent.served("s0").unwrap()).await.unwrap();
+    // The plane of this agent is not there: stand in for it.
+    agent.served("s0").unwrap().node.stand_in_for_the_plane();
     let addr = agent.shard_addr("s0").unwrap();
     add(&addr, ["one of c", "two of c"]).await;
     assert!(!agent.placed("s0").unwrap().goes_on_from("a"));
