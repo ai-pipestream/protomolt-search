@@ -131,7 +131,8 @@ impl NodeServiceImpl {
     /// Built only with the node agent, whose split calls it, and in tests.
     #[cfg(any(feature = "net", test))]
     pub(crate) fn settle_log_for_copy(&self) -> Result<std::path::PathBuf, Status> {
-        let pending = read_shard(&self.state).pending_compaction.is_some();
+        // A cutover that began before the caller's fence ends first.
+        let pending = (self.write_beside_no_cutover().pending_compaction).is_some();
         if pending {
             self.flush_closing_cutover()?;
         }
@@ -160,7 +161,7 @@ impl NodeServiceImpl {
         // The next open would roll a pending cutover back and remove the
         // generation these records live in, or roll a stranded marker's
         // cutover back and cut off the records past its manifest.
-        if guard.pending_compaction.is_some() {
+        if guard.pending_compaction.is_some() || guard.cutover_under_way {
             return Err(Status::failed_precondition(
                 "a compaction cutover is pending its closing flush on this shard; call Flush \
                  before reading the WAL",

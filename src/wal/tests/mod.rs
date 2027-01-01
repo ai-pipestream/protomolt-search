@@ -56,6 +56,7 @@ fn manifest(bucket_count: u32) -> WalManifest {
         after_loss: None,
         took_in: Vec::new(),
         first_log_id: String::new(),
+        vector_embedding: Vec::new(),
     }
 }
 

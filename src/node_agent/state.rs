@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::files::create_dir_durably;
-use crate::pb::LogPosition;
+use crate::pb::{HealthResponse, LogPosition};
 use crate::wal::{EarlierLog, MadeFrom};
 
 /// The durable record of a dynamically placed shard
@@ -71,6 +71,12 @@ pub struct PlacedShard {
     /// shard back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replaced: bool,
+    /// Why no image may go over the copy: it can have records that the image of its
+    /// source lacks (`node_agent::overwrite`). Until an image goes in, the copy has read
+    /// on in its primary's log, or it is given up, it is reported not ready, so nothing
+    /// counts on it as a copy.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub keeps_its_rows: String,
     /// The replication cursor after the last successful catch-up.
     pub cursor_generation: u64,
     pub cursor_clock: u64,
@@ -89,6 +95,10 @@ pub struct PlacedShard {
     /// log as a copy that is still in one of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cursor_log_earlier: Vec<EarlierLog>,
+    /// What the copy held at the cursor, so that the rows of a round that was cut
+    /// off can be told from those before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_at_cursor: Option<HeldAtCursor>,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
     /// The action for which the copy asks its source to take no more writes; 0 for
@@ -129,7 +139,55 @@ pub struct OpenedWith {
     pub deleted: u64,
 }
 
+/// The whole rows of a copy, and the parts that its records brought: each document, each
+/// vector and each delete is one. A compaction of the copy, which drops rows, starts
+/// another generation of its own log, and the numbers of two generations say nothing
+/// about each other.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HeldAtCursor {
+    pub generation: u64,
+    pub whole_rows: u64,
+    /// Nothing in a note from before parts were counted, which shows none past it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<u64>,
+}
+
+/// What a copy has past the place that it states, from a round of its catch-up that was
+/// cut off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PastCursor {
+    pub(super) whole_rows: u64,
+    pub(super) parts: u64,
+}
+
+impl HeldAtCursor {
+    pub(super) fn of(health: &HealthResponse) -> Self {
+        Self {
+            generation: health.wal_generation,
+            whole_rows: match health.num_vectors {
+                0 => health.document_slots,
+                vectors => vectors.min(health.document_slots),
+            },
+            parts: Some(health.num_vectors + health.document_slots + health.deleted_docs),
+        }
+    }
+}
+
 impl PlacedShard {
+    /// What the copy, which is as `health` says, has past the cursor.
+    pub(super) fn past_cursor(&self, health: &HealthResponse) -> PastCursor {
+        let now = HeldAtCursor::of(health);
+        let then = self.held_at_cursor.filter(|_| !self.leads);
+        let then = then.filter(|then| then.generation == now.generation);
+        then.map_or(PastCursor::default(), |then| PastCursor {
+            whole_rows: now.whole_rows.saturating_sub(then.whole_rows),
+            parts: match (now.parts, then.parts) {
+                (Some(now), Some(then)) => now.saturating_sub(then),
+                _ => 0,
+            },
+        })
+    }
+
     /// The logs that the copy has every record of, each up to its end, by where it
     /// has read them: the one its cursor is in, and that one's identities before
     /// restarts. None while no image of it is installed.

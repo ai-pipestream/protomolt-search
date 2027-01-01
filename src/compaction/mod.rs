@@ -8,6 +8,7 @@
 mod cutover;
 mod from_segments;
 mod preflight;
+mod publish;
 mod recovery;
 mod rollback;
 mod settlement;
@@ -143,6 +144,9 @@ struct Preflight {
     /// Sealed HNSW segments available for donor transplant and join-set
     /// graph merge during compaction.
     hnsw_sources: Option<crate::reshard::HnswCompactionSources>,
+    /// The embedding the live catalog records, carried into the
+    /// compacted set.
+    embedding: Option<crate::segments::SegmentEmbedding>,
 }
 
 /// Row source selected at preflight: either the WAL or sealed segments on a

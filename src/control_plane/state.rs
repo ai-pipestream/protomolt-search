@@ -138,6 +138,10 @@ pub(super) struct StoredReplica {
     pub(super) rows: u64,
     pub(super) bytes: u64,
     pub(super) role: StoredRole,
+    /// The copy has its data and may be chosen to take over or be forced: not
+    /// that searches go to it. A copy of an earlier primary stays ready, since it
+    /// can hold the only copy of a row, while routes and the count of copies leave
+    /// it out until it has the new primary's image (`is_of_an_earlier_primary`).
     pub(super) ready: bool,
     pub(super) scoring_fingerprint: String,
     pub(super) analysis_fingerprint: String,
@@ -147,6 +151,13 @@ pub(super) struct StoredReplica {
     /// copy stated no position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) log_position: Option<StoredLogPosition>,
+    /// How many whole rows the copy has past that position, as last reported.
+    #[serde(default)]
+    pub(super) rows_past_position: u64,
+    /// How many documents, vectors and deletes the copy has past that position, as last
+    /// reported.
+    #[serde(default)]
+    pub(super) parts_past_position: u64,
     /// The first log of the shard that this is a copy of, as its node stated it: empty
     /// when the shard has none, and nothing when the node did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,6 +193,10 @@ pub(super) struct StoredReplica {
     /// goes to it before it is made again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) is_of_an_earlier_primary: bool,
+    /// The node keeps the copy's rows and turned the primary's image down
+    /// (`ShardReplicaState.keeps_its_rows`), as last reported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) keeps_its_rows: bool,
 }
 
 /// A promotion an operator forced, with what it gave up.
@@ -206,6 +221,14 @@ impl StoredReplica {
 
     pub(super) fn is_closed(&self) -> bool {
         !self.closed.is_empty()
+    }
+
+    /// How much the copy has past the place that it states, to compare with a copy at the
+    /// same place. Whole rows go first: two rounds that began at different times join
+    /// documents and vectors otherwise, and then one copy can have whole rows, the other
+    /// more documents, and neither has all of the other.
+    pub(super) fn past_its_place(&self) -> (u64, u64) {
+        (self.rows_past_position, self.parts_past_position)
     }
 
     /// Whether the node neither replaces nor removes this copy for the plane.

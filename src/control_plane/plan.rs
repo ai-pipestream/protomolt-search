@@ -148,6 +148,8 @@ impl DurableControlPlane {
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
                 log_position: replica.log_position.clone().map(Into::into),
+                rows_past_position: replica.rows_past_position,
+                parts_past_position: replica.parts_past_position,
                 first_log_id: replica.first_log_id.clone(),
                 closed: replica.closed.clone(),
                 closed_for: replica.closed_for,
@@ -155,11 +157,12 @@ impl DurableControlPlane {
                 removed: replica.removed,
                 given_up: replica.given_up,
                 configured: replica.configured,
+                keeps_its_rows: replica.keeps_its_rows,
             })
             .collect()
     }
 
-    fn plan_actions(state: &StoredState) -> Vec<PlacementAction> {
+    pub(super) fn plan_actions(state: &StoredState) -> Vec<PlacementAction> {
         state
             .actions
             .iter()

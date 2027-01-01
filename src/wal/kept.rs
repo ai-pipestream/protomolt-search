@@ -234,6 +234,11 @@ impl KeptRows {
         (slots(self.vector_tip), slots(self.document_tip))
     }
 
+    /// Whether the kept records add a vector.
+    pub(crate) fn hold_vectors(&self) -> bool {
+        self.vector_tip != 0
+    }
+
     /// The slot of a row that the log names.
     pub(crate) fn slot_of(&self, row: u64) -> u64 {
         row.wrapping_sub(self.slot_offset)

@@ -133,6 +133,7 @@ pub(super) fn spill_manifest(
         made_from: None,
         after_loss: None,
         first_log_id: String::new(),
+        vector_embedding: Vec::new(),
     };
     manifest.set_backend_config(shape.backend_config.clone());
     if let Some(derived) = &shape.derived {
@@ -238,6 +239,13 @@ impl<'a> CutSpill<'a> {
             .collect()
     }
 
+    /// The key row `row` of segment `i` is routed by, as a logged record
+    /// carries it.
+    fn key_of(&self, i: usize, row: u32) -> Vec<Vec<u8>> {
+        let key = self.rows.set.bm25(i).routing_key(row);
+        key.map(<[u8]>::to_vec).into_iter().collect()
+    }
+
     /// The cut that a row with `key` goes to, counted there.
     fn bucket_of(&mut self, key: Option<i64>, plan: &mut ChildCutPlan) -> u32 {
         let bucket = plan.bucket(key, self.spec.bound as u64);
@@ -264,12 +272,13 @@ impl<'a> CutSpill<'a> {
             })?;
         let key = partition_key_of(&document, self.spec.column)?;
         let bucket = self.bucket_of(key, plan);
+        let keys = self.key_of(i, row);
         self.spills[bucket as usize]
             .append(wal_record::Op::AddDocuments(LoggedAddDocuments {
                 source_references: Vec::new(),
                 first_id: id,
                 documents: vec![document],
-                stable_routing_keys: Vec::new(),
+                stable_routing_keys: keys,
             }))
             .map_err(|error| format!("spill document {id}: {error}"))?;
         self.spill_vector(i, row, id, bucket, fields)
@@ -287,7 +296,7 @@ impl<'a> CutSpill<'a> {
         fields: &[crate::postings::AnalyzedField],
     ) -> Result<(), String> {
         let set = self.rows.set;
-        let span = self.span_of(i, row);
+        let (span, key) = (self.span_of(i, row), self.key_of(i, row));
         let store = set
             .exact_vectors(i)
             .expect("checked above: every segment has exact rows");
@@ -312,7 +321,7 @@ impl<'a> CutSpill<'a> {
                     embedding_model: String::new(),
                     first_row: None,
                 }),
-                stable_routing_keys: Vec::new(),
+                stable_routing_keys: key,
             }))
             .map_err(|error| format!("spill vector {id}: {error}"))?;
         let dir = spill.dir().to_path_buf();

@@ -276,6 +276,7 @@ fn replay_manifest() -> pipestream_search::wal::WalManifest {
         after_loss: None,
         took_in: Vec::new(),
         first_log_id: String::new(),
+        vector_embedding: Vec::new(),
     }
 }
 

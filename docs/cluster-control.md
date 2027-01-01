@@ -587,9 +587,16 @@ plane has given it a lease that names the shard ("When a node takes writes" belo
 A copy that has led can have rows that no other copy has, and lack some that the
 next primary took under the same ids. So when it is a replica again, the log of the
 primary does not make it whole. A copy action for it installs another image first,
-whatever the counts say. Until then it gets no further rows, and the log of its
-node says why. The plane still lists it as ready and does not plan that action for
-its own sake (see the end of "Shard split" for how to install an image by hand).
+whatever the counts say. Until then it gets no further rows and no searches, its
+node still reports it as ready (it has its data, so it may be chosen to take over
+or be forced), and it states the tip of its own log, as a primary does. When the new
+primary read all of that log before it took over (its log names that one up to the
+tip), the plane plans the image and the copy is ready again with no step by an
+operator. A copy past that tip has records the new primary lacks: no image is
+planned for it, the plan names it with the `give-up-copy` way out, and it takes over
+only by the rules for any copy, which compare logs and never clocks of two logs.
+Nodes of releases before this one state no position for such a copy, so with those
+the plane waits for an operator: upgrade the nodes first.
 
 ### Roles and turns
 
@@ -739,6 +746,48 @@ now is refused, because it has a lower number than the one with 0. No row can co
 to the old copy after the target has read the last one, in whatever order the
 reports arrive and however old the plan is that a node goes by.
 
+No image goes over a copy that can have records the primary lacks: one made before
+the primary took over, unless confirmed reports of both show that the primary has
+every record of it, and one that stands past where the primary's log went on from its
+log (as after a restore of the primary from an older image). A copy with no row, in a
+log that names no record, has none of its own; one with rows in such a log does not
+count as empty. The plane plans no copy onto such a node
+and calls off one planned earlier; the node checks again, with the source's answer
+from before the fetch and the image's own log, and turns the image down when it
+cannot show that the image has every record of the copy. A copy that only followed
+the source, in a log that the source's log names (as that log, an identity before a
+restart, the log a compaction made it from, or one it took in), is turned down only
+on evidence: the source's log names the copy's log with an end before the copy's
+place. A copy that led, followed another node, or names no source has to be shown to
+lack nothing, and so does a follower whose log the source's log no longer names: the
+source keeps its latest 32 identities before restarts and 128 other logs, and one
+restored from an image older than the copy's log never named it. Such a copy keeps
+its files and is reported as no ready copy until an image goes in, so nothing counts
+on it. Its report says why (`keeps_its_rows`): the plane then plans no image for it,
+gives the copy that the shard lacks to another node, and names it in
+`refused_actions` with the command that frees its node. Once the primary's log
+covers the copy again, as when the right backup goes in after a wrong one, the plane
+plans its image, and the node takes it by the same comparison. A copy that still follows
+the primary needs none, as when the node it turned down had taken over for a while and
+the former primary leads again: it is a ready copy once it has read on in that
+primary's log, which refuses a copy that stands past a cut. A copy that is only not
+ready, such as one still catching up, does not say so and is waited for. Since a
+kept copy is not ready, `ForcePromoteReplica`, which takes only a ready copy, cannot
+make it the primary: if the primary is then lost for good, its rows can be kept only
+by bringing that primary back (a planned change lets an operator force such a copy
+and names what may be missing). A known limit: a takeover takes in the log that the new primary read, not the
+logs that the old primary took in, so a third copy that fell behind before two
+takeovers in a row stands in a log that the second new primary does not name, and is
+turned down though it lacks nothing; `give-up-copy` is the way out until the takeover
+carries those names too. This holds for a drain
+too: with no other node free, the node stays undrained, and `refused_actions` and
+the plane's log name the copy with the command that lets it go,
+`pipestream-search give-up-copy --data-dir=DIR --collection=NAME --shard=ID`, to run
+on that copy's node once its files are moved away. The command does nothing while
+anything is in the shard's place, keeps no file, and records that the copy is given
+up, so the node takes an image of the primary as for a new copy. The node's own
+refusal names the command with its data directory and collection.
+
 A refused call gets `UNAVAILABLE`, which says that nothing of it was stored and that
 it can be sent again. A delete or a replacement that names a log generation
 (`expected_wal_generation`) needs the one of the new node then, whose log counts for
@@ -796,6 +845,10 @@ A copy to a node that is itself to be emptied is called off, and the shard goes 
 another one. So is a copy to a node that has the shard closed or in its own
 configuration (`configured` in its report): that node neither replaces nor removes
 what it has.
+
+A copy that is ready follows its primary, whether its action is done, still listed or
+called off. So one that was only waiting for the last rows of the old node when the
+move was called off gets every later write, and searches can go on using it.
 
 The old node writes down the action for which it has stopped the writes,
 `<root>/moves/<shard_id>`, before it reports it. It looks at that file before the
@@ -1256,10 +1309,23 @@ promoted until it is copied from the new primary again. Of the
 qualifying replicas on active nodes, the plane sets aside each one that
 another has all of and more: in one log the one further along, across a
 compaction the one the note shows to hold all the other has. Clocks of two
-logs are never compared. Of the rest, which are alike, one with no removal
-queued wins, then the higher generation, then the lower node id. So a copy
-with more acknowledged records takes over even when its removal is queued,
-and the removal waits. When two qualifying copies stand in logs of which
+logs are never compared. Of the rest, which are alike, the one with the most
+whole rows past its position wins (`rows_past_position`: a round that was cut
+off with the old primary can have brought rows with document and vector), then
+the one with the most documents, vectors and deletes past it
+(`parts_past_position`: a document whose vector had not come, a vector whose
+document had not come, and a delete make no row whole, and the client had its
+answer for them too), then one with no removal queued, then the higher generation, then the lower node id.
+So a copy with more acknowledged records or rows takes over even when its
+removal is queued, and the removal waits. One on a node that is being emptied
+takes over too when it has more than each of them, and the emptying then moves
+the shard on. A copy on a node that is lost with the primary, or that signed on
+again without a report since, holds the takeover back when its last report had
+more records, or as many and more past them, whole rows first and then
+documents, vectors and deletes: `refused_actions` names
+it and how much more it had, and it takes over once it is back. A node from
+before one of these fields reports 0 for it, so its copy can be passed over
+until it is upgraded. When two qualifying copies stand in logs of which
 neither has all the other has, the plane chooses neither: the shard waits
 and `refused_actions` names both, until a report settles it or an operator
 forces one.

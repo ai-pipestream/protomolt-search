@@ -99,6 +99,8 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
             earlier: Vec::new(),
             took_in: Vec::new(),
         }),
+        rows_past_position: (1u64 << 53) + 13,
+        parts_past_position: (1u64 << 53) + 15,
         first_log_id: Some("log-first".into()),
         confirmed: true,
         closed: String::new(),
@@ -108,6 +110,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         given_up: false,
         configured: false,
         is_of_an_earlier_primary: false,
+        keeps_its_rows: false,
     };
     let replica_b = StoredReplica {
         shard_id: "shard-a".into(),
@@ -127,6 +130,8 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         immutable_segments: 2,
         tombstones: (1u64 << 53) + 3,
         log_position: None,
+        rows_past_position: 0,
+        parts_past_position: 0,
         first_log_id: None,
         confirmed: false,
         closed: "the log is damaged".into(),
@@ -136,6 +141,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         given_up: true,
         configured: true,
         is_of_an_earlier_primary: true,
+        keeps_its_rows: false,
     };
     (replica_a, replica_b)
 }

@@ -34,6 +34,7 @@ impl DurableControlPlane {
         state: &StoredState,
         primary: &StoredReplica,
         kept: &BTreeSet<String>,
+        own: &BTreeSet<String>,
     ) -> Option<StoredRefusal> {
         let shard_id = &primary.shard_id;
         let node = state.nodes.get(&primary.node_id)?;
@@ -43,7 +44,7 @@ impl DurableControlPlane {
                  node is there to take a copy",
                 primary.node_id
             ),
-            _ if kept.is_empty() => return None,
+            _ if kept.is_empty() && own.is_empty() => return None,
             _ => format!(
                 "shard {shard_id:?} has too few copies, and no other active node is there to \
                  take one"
@@ -56,14 +57,89 @@ impl DurableControlPlane {
                 false if copy.begins_unlike(primary) => {
                     format!("; the one on node {node_id:?} has rows of another shard")
                 }
+                false if copy.is_of_an_earlier_primary => format!(
+                    "; the one on node {node_id:?} is in its configuration and was made before \
+                     the primary took over, so it lacks the rows taken since and takes no image; \
+                     another active node can take the copy that the shard lacks"
+                ),
                 false => format!("; the one on node {node_id:?} is in its configuration"),
             };
+        }
+        for node_id in own.iter().filter(|id| !kept.contains(*id)) {
+            reason += &Self::spared_copy(state, primary, node_id)?;
         }
         Some(StoredRefusal {
             shard_id: shard_id.clone(),
             kind: PlacementActionKind::CopyReplica as i32,
             reason,
         })
+    }
+}
+
+impl DurableControlPlane {
+    /// Name each copy in `own` whose node keeps its rows, while the copy that the shard
+    /// lacks goes to `target`, or while the shard has its copies on other nodes (`None`):
+    /// the operator frees its node with the command.
+    pub(super) fn name_turned_down(
+        state: &mut StoredState,
+        primary: &StoredReplica,
+        own: &BTreeSet<String>,
+        target: Option<&str>,
+    ) {
+        let shard_id = &primary.shard_id;
+        let turned_down = |id: &&String| {
+            let copy = state.replicas.get(&replica_key(shard_id, id));
+            copy.is_some_and(|copy| copy.keeps_its_rows)
+        };
+        let named: Vec<String> = (own.iter().filter(turned_down))
+            .filter_map(|id| Self::spared_copy(state, primary, id))
+            .collect();
+        if named.is_empty() {
+            return;
+        }
+        state.refused.push(StoredRefusal {
+            shard_id: shard_id.clone(),
+            kind: PlacementActionKind::CopyReplica as i32,
+            reason: match target {
+                Some(target) => format!(
+                    "shard {shard_id:?} gets the copy that it lacks on node {target:?}{}",
+                    named.concat()
+                ),
+                None => format!(
+                    "shard {shard_id:?} has its copies on other nodes{}",
+                    named.concat()
+                ),
+            },
+        });
+    }
+
+    /// How the plan names the copy on `node_id` that no image replaces, because it can
+    /// have records that `primary` lacks, and the command that frees its node.
+    pub(super) fn spared_copy(
+        state: &StoredState,
+        primary: &StoredReplica,
+        node_id: &str,
+    ) -> Option<String> {
+        let shard_id = &primary.shard_id;
+        let copy = state.replicas.get(&replica_key(shard_id, node_id))?;
+        let how = match () {
+            () if copy.is_of_an_earlier_primary => "was made before the primary took over",
+            () if super::old_copies::stands_apart(copy, primary) => {
+                "stands past where the primary's log went on from its own, as after a restore \
+                 of the primary from an older image,"
+            }
+            () => {
+                "was turned down by its node, whose log the primary's does not name, as after \
+                 a restore of the primary from a backup,"
+            }
+        };
+        Some(format!(
+            "; the one on node {node_id:?} {how} and can have records that the primary lacks, \
+             so no image replaces it: if they are not needed, move its files away and run \
+             `pipestream-search give-up-copy --data-dir=DIR --collection={} --shard={shard_id}` \
+             on node {node_id:?}, with its data directory",
+            state.collection
+        ))
     }
 }
 

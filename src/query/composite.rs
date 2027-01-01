@@ -116,9 +116,9 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
     {
         route = "hybrid_search:turbo_rerank";
     }
-    let mut answer = match answer_pool(&mut run, hits, route, response.request_id).await? {
+    let (mut answer, again) = match answer_pool(&mut run, hits, route, response.request_id).await? {
         Answer::Deepen(depth) => return Ok(Routed::Deepen(depth)),
-        Answer::Paged(response) => *response,
+        Answer::Paged(response, again) => (*response, again),
     };
     answer.dense_execution = if leg_opts.vector_weight == Some(0.0) {
         None
@@ -134,7 +134,7 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
             .synonym_expansions
             .extend(bound.synonym_expansions.iter().cloned());
     }
-    Ok(Routed::Done(Box::new(answer)))
+    Ok(Routed::page(answer, again))
 }
 
 /// Validate the hybrid vector leg's shard-reported execution evidence against

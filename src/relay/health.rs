@@ -117,6 +117,7 @@ pub fn merge_health(
         exact_vectors_mmap: true,
         ..Default::default()
     };
+    merged.holds_vectors = reports.iter().any(|report| report.holds_vectors);
     merged.log_trouble = order
         .iter()
         .find_map(|&child| reports[child].log_trouble.clone());

@@ -1,8 +1,7 @@
 //! What a cutover puts on disk before it takes the shard's write lock: the
 //! copies a rollback restores, and the commit marker that names them,
 //! synced beside its final name. Under the lock the cutover checks that the
-//! copies still match and lands the marker, so readers do not wait for the
-//! syncs made here.
+//! copies still match, and it lands the marker once it has let go of the lock.
 
 use std::os::unix::fs::MetadataExt;
 
