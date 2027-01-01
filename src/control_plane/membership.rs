@@ -228,6 +228,7 @@ impl DurableControlPlane {
                 tombstones: replica.tombstones,
                 log_position,
                 rows_past_position: replica.rows_past_position,
+                parts_past_position: replica.parts_past_position,
                 first_log_id: replica.first_log_id,
                 confirmed: true,
                 closed: replica.closed,

@@ -19,7 +19,7 @@ fn can_hold_back(copy: &StoredReplica, shard_id: &str) -> bool {
 
 /// `chosen` unless a ready copy that the plane could not choose reported every
 /// record of the primary's last report and more than `chosen` has: more records, or as
-/// many and more whole rows past them. Its node expired, signed on again without a
+/// many and more past them (`StoredReplica::past_its_place`). Its node expired, signed on again without a
 /// report since, or is being emptied. Such a copy can hold records or rows that the
 /// primary confirmed and `chosen` lacks.
 ///
@@ -43,11 +43,11 @@ pub(super) fn unless_held_back<'a>(
         return Ok(chosen);
     };
     let shard = &chosen.shard_id;
-    // Rows past a place compare only between copies at the same place.
+    // What is past a place compares only between copies at the same place.
     let all_of = |one: &StoredReplica, other: &StoredReplica| {
         let same_place = || has_all_of(other, one, target);
         has_all_of(one, other, target)
-            && (one.rows_past_position >= other.rows_past_position || !same_place())
+            && (one.past_its_place() >= other.past_its_place() || !same_place())
     };
     let further = |copy: &&StoredReplica| {
         copy.log_position.as_ref().is_some_and(|position| {
@@ -109,13 +109,12 @@ fn describe(state: &StoredState, copy: &StoredReplica, chosen: &StoredReplica) -
         Some((StoredNodeState::Active, _)) => "not a candidate now".to_string(),
         None => "on a node the plane no longer has".to_string(),
     };
-    let rows_past = (copy.rows_past_position).saturating_sub(chosen.rows_past_position);
     let records = match (&copy.log_position, &chosen.log_position) {
         (Some(one), Some(other)) if one.same_clocks(other) && one.clock == other.clock => {
             return format!(
-                "the copy on node {:?}, {why}, reported as many records and {rows_past} more \
-                 whole rows past them",
-                copy.node_id
+                "the copy on node {:?}, {why}, reported as many records and {} past them",
+                copy.node_id,
+                more_past(copy, chosen)
             );
         }
         (Some(one), Some(other)) if one.same_clocks(other) => {
@@ -130,6 +129,16 @@ fn describe(state: &StoredState, copy: &StoredReplica, chosen: &StoredReplica) -
         copy.rows,
         chosen.rows
     )
+}
+
+/// What `copy` has more of than `chosen` past the same place.
+fn more_past(copy: &StoredReplica, chosen: &StoredReplica) -> String {
+    let rows = (copy.rows_past_position).saturating_sub(chosen.rows_past_position);
+    let parts = (copy.parts_past_position).saturating_sub(chosen.parts_past_position);
+    match rows {
+        0 => format!("{parts} more documents, vectors and deletes"),
+        rows => format!("{rows} more whole rows"),
+    }
 }
 
 /// Whether the copy `one` has every record that `other` has. A copy in the

@@ -138,13 +138,25 @@ pub struct OpenedWith {
     pub deleted: u64,
 }
 
-/// The whole rows of a copy. A compaction of the copy, which drops rows, starts
+/// The whole rows of a copy, and the parts that its records brought: each document, each
+/// vector and each delete is one. A compaction of the copy, which drops rows, starts
 /// another generation of its own log, and the numbers of two generations say nothing
 /// about each other.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HeldAtCursor {
     pub generation: u64,
     pub whole_rows: u64,
+    /// Nothing in a note from before parts were counted, which shows none past it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<u64>,
+}
+
+/// What a copy has past the place that it states, from a round of its catch-up that was
+/// cut off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PastCursor {
+    pub(super) whole_rows: u64,
+    pub(super) parts: u64,
 }
 
 impl HeldAtCursor {
@@ -155,17 +167,24 @@ impl HeldAtCursor {
                 0 => health.document_slots,
                 vectors => vectors.min(health.document_slots),
             },
+            parts: Some(health.num_vectors + health.document_slots + health.deleted_docs),
         }
     }
 }
 
 impl PlacedShard {
-    /// How many whole rows the copy, which is as `health` says, has past the cursor.
-    pub(super) fn rows_past_cursor(&self, health: &HealthResponse) -> u64 {
+    /// What the copy, which is as `health` says, has past the cursor.
+    pub(super) fn past_cursor(&self, health: &HealthResponse) -> PastCursor {
         let now = HeldAtCursor::of(health);
         let then = self.held_at_cursor.filter(|_| !self.leads);
         let then = then.filter(|then| then.generation == now.generation);
-        then.map_or(0, |then| now.whole_rows.saturating_sub(then.whole_rows))
+        then.map_or(PastCursor::default(), |then| PastCursor {
+            whole_rows: now.whole_rows.saturating_sub(then.whole_rows),
+            parts: match (now.parts, then.parts) {
+                (Some(now), Some(then)) => now.saturating_sub(then),
+                _ => 0,
+            },
+        })
     }
 
     /// The logs that the copy has every record of, each up to its end, by where it

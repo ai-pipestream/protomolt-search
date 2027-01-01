@@ -8891,6 +8891,13 @@ message ShardReplicaState {
   // lacks to another node, and names this one with give-up-copy. A copy that is not
   // ready for another reason, such as one that is still catching up, leaves it false.
   bool keeps_its_rows = 27;
+  // How many documents, vectors and deletes the copy has past its log_position, each
+  // counted as one: those of a round of catching up that was cut off, also where they
+  // make no whole row. All copies read the log in one order, so of copies at the same
+  // place the one with more of them has what the others have. They decide between copies
+  // with as many rows_past_position, in the same cases. 0 from a node that does not know
+  // the field: such a copy can be passed over though it has more.
+  uint64 parts_past_position = 30;
 }
 
 // A position in a shard's write-ahead log. Two positions compare only

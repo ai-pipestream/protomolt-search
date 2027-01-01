@@ -12,6 +12,7 @@ use crate::pb::{
 };
 
 use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, shard_bytes};
+use super::state::PastCursor;
 use super::{NodeAgent, PlacedShard, ServedShard};
 use crate::slot_range::rows_of;
 
@@ -158,6 +159,7 @@ impl NodeAgent {
         let (generation, ready) = generation_and_ready(shard, role, record, &health);
         let placed = shard.placed.as_ref();
         let log_position = log_position_of(role, &health, placed);
+        let past = placed.map_or(PastCursor::default(), |placed| placed.past_cursor(&health));
         let index_path = shard.node.config().index_path.clone();
         Ok(Some(ShardReplicaState {
             shard_id: shard.shard_id.clone(),
@@ -185,7 +187,8 @@ impl NodeAgent {
             removed: false,
             given_up: false,
             configured: shard.placed.is_none(),
-            rows_past_position: rows_past_position_of(shard, &health),
+            rows_past_position: past.whole_rows,
+            parts_past_position: past.parts,
             keeps_its_rows: placed.is_some_and(|it| !it.keeps_its_rows.is_empty()),
         }))
     }
@@ -205,12 +208,6 @@ impl NodeAgent {
             );
         }
     }
-}
-
-/// How many whole rows a copy has past the position that it states.
-fn rows_past_position_of(shard: &ServedShard, health: &HealthResponse) -> u64 {
-    let placed = shard.placed.as_ref();
-    placed.map_or(0, |placed| placed.rows_past_cursor(health))
 }
 
 /// Which shard the copy is one of. Before its first image it is one of none, and without a

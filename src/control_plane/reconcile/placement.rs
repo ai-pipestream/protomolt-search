@@ -552,8 +552,8 @@ fn caught_up_replica<'a>(
     if furthest.iter().all(alike) {
         let best = furthest.into_iter().max_by_key(|replica| {
             let node = std::cmp::Reverse(replica.node_id.clone());
-            let rows_past = replica.rows_past_position;
-            (rows_past, stays(replica), replica.generation, node)
+            let past = replica.past_its_place();
+            (past, stays(replica), replica.generation, node)
         });
         if let Some(best) = best {
             return Ok(best);

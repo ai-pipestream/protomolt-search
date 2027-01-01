@@ -9,7 +9,7 @@ use super::split::retry_tests::{add_rows, agent_with, ROWS};
 use super::state::HeldAtCursor;
 use super::{NodeAgent, PlacedShard};
 use crate::pb::node_service_client::NodeServiceClient;
-use crate::pb::{FlushRequest, HealthResponse, PlacementAction};
+use crate::pb::{DeleteDocumentsRequest, FlushRequest, HealthResponse, PlacementAction};
 use crate::replication::cut_off_round_tests::cut_off_round;
 use crate::replication::sync_once_within;
 
@@ -81,6 +81,50 @@ async fn the_copy_with_more_whole_rows_takes_over() {
     }
 }
 
+/// A round of a client's call that the log of `a` gets after the rows of both copies.
+/// A document without its vector and a delete make no row whole, and the client had its
+/// answer for both. Of copies with as many whole rows the one that got it takes over, by
+/// whichever name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_copy_with_more_of_the_cut_off_round_takes_over() {
+    for is_delete in [true, false] {
+        for first_by_name in [true, false] {
+            let tag = format!("parts-{is_delete}-{first_by_name}");
+            let (it, b) = three_copies(&tag).await;
+            let further = if first_by_name { &b } else { &it.c };
+            if is_delete {
+                let mut client = NodeServiceClient::connect(it.old_addr.clone())
+                    .await
+                    .unwrap();
+                let delete = DeleteDocumentsRequest {
+                    doc_ids: vec![3],
+                    ..Default::default()
+                };
+                client.delete_documents(delete).await.unwrap();
+                has_all_but_the_note(&it, further).await;
+            } else {
+                add_rows(&it.old_addr, &["alone".into()]).await.unwrap();
+                let node = further.shards()["s0"].node.clone();
+                cut_off_round(&cursor_of(&it, further), &node).await;
+            }
+            for node in [&b, &it.c] {
+                node.report_all().await.unwrap();
+                assert_eq!(rows_past(&it, node).await, 0);
+            }
+            lose(&it.record_of_the_plane, &it.a, &[&b, &it.c]).await;
+            assert_eq!(it.primary().await, further.node_id(), "{tag}");
+            let addr = further.shard_addr("s0").unwrap();
+            let held = super::host::node_health(&addr, Default::default()).await;
+            let held = held.unwrap();
+            let (slots, deleted) = (held.document_slots, held.deleted_docs);
+            let expected = if is_delete { (ROWS, 1) } else { (ROWS + 1, 0) };
+            assert_eq!((slots, deleted), expected, "{tag}");
+            b.stop();
+            it.ended();
+        }
+    }
+}
+
 /// The number is of the rows past the noted place, over a restart of the copy, and none is
 /// left once a round is noted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -113,7 +157,10 @@ async fn rows_count_from_a_new_image_on() {
     let past = |b: NodeAgent| async move {
         let addr = b.shard_addr("s0").unwrap();
         let held = super::host::node_health(&addr, Default::default()).await;
-        b.placed("s0").unwrap().rows_past_cursor(&held.unwrap())
+        b.placed("s0")
+            .unwrap()
+            .past_cursor(&held.unwrap())
+            .whole_rows
     };
     add_rows(&it.old_addr, &["first".into()]).await.unwrap();
     has_all_but_the_note(&it, &b).await;
@@ -163,14 +210,47 @@ fn rows_are_counted_within_one_generation_of_a_follower() {
         ..Default::default()
     };
     let follower = placed(false, Some(held(1, 5, 5)));
-    assert_eq!(follower.rows_past_cursor(&held(1, 7, 9)), 2);
-    assert_eq!(follower.rows_past_cursor(&held(1, 7, 6)), 1);
-    assert_eq!(follower.rows_past_cursor(&held(2, 7, 7)), 0);
+    assert_eq!(follower.past_cursor(&held(1, 7, 9)).whole_rows, 2);
+    assert_eq!(follower.past_cursor(&held(1, 7, 6)).whole_rows, 1);
+    assert_eq!(follower.past_cursor(&held(2, 7, 7)).whole_rows, 0);
     let of_text = placed(false, Some(held(1, 0, 5)));
-    assert_eq!(of_text.rows_past_cursor(&held(1, 0, 8)), 3);
+    assert_eq!(of_text.past_cursor(&held(1, 0, 8)).whole_rows, 3);
     let primary = placed(true, Some(held(1, 5, 5)));
-    assert_eq!(primary.rows_past_cursor(&held(1, 7, 7)), 0);
-    assert_eq!(placed(false, None).rows_past_cursor(&held(1, 7, 7)), 0);
+    assert_eq!(primary.past_cursor(&held(1, 7, 7)).whole_rows, 0);
+    assert_eq!(
+        placed(false, None).past_cursor(&held(1, 7, 7)).whole_rows,
+        0
+    );
+}
+
+/// Each document, vector and delete past the noted place is a part, also where it makes no
+/// row whole. A note from before parts were counted shows none.
+#[test]
+fn parts_are_counted_past_the_place() {
+    let held = |num_vectors, document_slots, deleted_docs| HealthResponse {
+        wal_generation: 1,
+        num_vectors,
+        document_slots,
+        deleted_docs,
+        ..Default::default()
+    };
+    let mut placed = PlacedShard {
+        held_at_cursor: Some(HeldAtCursor::of(&held(5, 5, 1))),
+        ..Default::default()
+    };
+    for (now, whole_rows, parts) in [
+        (held(5, 5, 1), 0, 0),
+        (held(5, 8, 1), 0, 3),
+        (held(7, 5, 1), 0, 2),
+        (held(5, 5, 4), 0, 3),
+        (held(7, 8, 2), 2, 6),
+    ] {
+        let past = placed.past_cursor(&now);
+        assert_eq!((past.whole_rows, past.parts), (whole_rows, parts));
+    }
+    placed.held_at_cursor.as_mut().unwrap().parts = None;
+    let past = placed.past_cursor(&held(7, 8, 2));
+    assert_eq!((past.whole_rows, past.parts), (2, 0));
 }
 
 /// An image puts the copy at the place in the log where it was cut off, so rows are counted
@@ -193,6 +273,6 @@ fn an_image_notes_what_the_copy_holds_at_its_place() {
     let follows = Some((&cutoff, &[][..], HeldAtCursor::of(&held(3))));
     super::image::note_the_image(&mut placed, &source, &action, true, follows);
     assert_eq!(placed.cursor_clock, 40);
-    assert_eq!(placed.rows_past_cursor(&held(3)), 0);
-    assert_eq!(placed.rows_past_cursor(&held(4)), 1);
+    assert_eq!(placed.past_cursor(&held(3)).whole_rows, 0);
+    assert_eq!(placed.past_cursor(&held(4)).whole_rows, 1);
 }

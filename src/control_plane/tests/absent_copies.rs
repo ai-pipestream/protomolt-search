@@ -310,23 +310,31 @@ fn a_copy_on_a_node_being_emptied_with_fewer_rows_does_not_take_over() {
     assert!(promote_refusal(&plan).is_some_and(|it| it.contains("node \"d\"")));
 }
 
-/// Copies at one place in the log, each with some whole rows past it. The one with the
-/// most takes over, though its node is being emptied or its removal is queued: a client
+/// Copies at one place in the log, each with some whole rows or parts of rows past it. The
+/// one with the most takes over, though its node is being emptied or its removal is queued: a client
 /// was told that they are stored.
 #[test]
-fn a_copy_that_is_to_go_takes_over_with_more_rows_past_its_place() {
+fn a_copy_that_is_to_go_takes_over_with_more_past_its_place() {
     use super::needed_copies::queue_removal;
-    // The rows past the place of `b`, `c` and `d`. `b` stays.
-    for (rows_past, best) in [([0, 2, 1], "c"), ([0, 1, 2], "d"), ([2, 2, 2], "b")] {
+    // The whole rows and the parts past the place of `b`, `c` and `d`. `b` stays.
+    for (past, best) in [
+        ([(0, 0), (2, 0), (1, 0)], "c"),
+        ([(0, 0), (1, 0), (2, 0)], "d"),
+        ([(2, 0), (2, 0), (2, 0)], "b"),
+        ([(0, 0), (0, 2), (0, 1)], "c"),
+        ([(1, 2), (1, 3), (1, 4)], "d"),
+        ([(1, 4), (1, 4), (1, 4)], "b"),
+    ] {
         // Whether `c` and `d` are on nodes being emptied; their removal is queued if not.
         for emptied in [[true, true], [true, false], [false, true], [false, false]] {
             let plane = plane();
             let a = register(&plane, "a", "http://a", "a", 0);
             report_replica(&plane, &a, copy(ShardReplicaRole::Primary, 15, "log-a"), 0);
             let nodes = ["b", "c", "d"].map(|id| register(&plane, id, "http://x", id, 0));
-            for (node, rows_past_position) in nodes.iter().zip(rows_past) {
+            for (node, (rows_past_position, parts_past_position)) in nodes.iter().zip(past) {
                 let held = ShardReplicaState {
                     rows_past_position,
+                    parts_past_position,
                     ..copy(ShardReplicaRole::Replica, 15, "log-a")
                 };
                 report_replica(&plane, node, held, 0);
@@ -344,7 +352,7 @@ fn a_copy_that_is_to_go_takes_over_with_more_rows_past_its_place() {
                 }
             }
             let (plan, _) = plane.reconcile(false, AFTER_THE_LEASES).unwrap();
-            let case = format!("{rows_past:?}, emptied {emptied:?}");
+            let case = format!("{past:?}, emptied {emptied:?}");
             assert_eq!(
                 primary_of(&plan),
                 best,
@@ -387,6 +395,56 @@ fn a_lost_copy_with_more_rows_past_its_place_holds_the_takeover_back() {
     let (plan, _) = plane.reconcile(false, 11_000).unwrap();
     assert_eq!(primary_of(&plan), "d");
     assert_eq!(promote_refusal(&plan), None);
+}
+
+/// A copy at clock 15 with so many whole rows and so many parts past it.
+fn with_past(rows_past_position: u64, parts_past_position: u64) -> ShardReplicaState {
+    ShardReplicaState {
+        parts_past_position,
+        ..with_rows_past(rows_past_position)
+    }
+}
+
+/// With as many whole rows past the place, the copy with more documents, vectors and
+/// deletes there takes over. When it is the lost one, the plane names what it has more.
+#[test]
+fn parts_past_the_place_decide_between_copies_with_as_many_whole_rows() {
+    for (c, d, best) in [
+        ((0, 1), (0, 3), "d"),
+        ((0, 3), (0, 1), "c"),
+        ((2, 5), (2, 6), "d"),
+        ((2, 4), (1, 9), "c"),
+        ((1, 9), (2, 4), "d"),
+    ] {
+        let both = [with_past(c.0, c.1), with_past(d.0, d.1)];
+        let plan = both_there(both.clone());
+        assert_eq!(primary_of(&plan), best, "c {c:?}, d {d:?}");
+        let [c_held, d_held] = both;
+        let (_, plan) = lost_with(c_held, d_held);
+        // `d` is lost with the primary: it holds `c` back when it has more.
+        let expected = if best == "d" { "a" } else { "c" };
+        assert_eq!(primary_of(&plan), expected, "c {c:?}, lost d {d:?}");
+        if c.0 == d.0 && best == "d" {
+            let reason = promote_refusal(&plan).expect("a refused promotion");
+            let more = format!("{} more documents, vectors and deletes past", d.1 - c.1);
+            for part in ["the copy on node \"d\"", &more, "ForcePromoteReplica"] {
+                assert!(reason.contains(part), "{part:?} in {reason}");
+            }
+        }
+    }
+}
+
+/// The plan after the primary of `c` and `d` is lost.
+fn both_there(copies: [ShardReplicaState; 2]) -> ClusterPlan {
+    let plane = plane();
+    let a = register(&plane, "a", "http://a", "a", 0);
+    report_replica(&plane, &a, copy(ShardReplicaRole::Primary, 15, "log-a"), 0);
+    for (id, held) in ["c", "d"].into_iter().zip(copies) {
+        let node = register(&plane, id, &format!("http://{id}"), id, 0);
+        report_replica(&plane, &node, held, 0);
+        renew(&plane, &node, 5_000);
+    }
+    plane.reconcile(false, AFTER_THE_LEASES).unwrap().0
 }
 
 /// A lost copy with as many or fewer rows past the same place holds nothing back, nor
@@ -459,18 +517,23 @@ fn a_copy_back_on_a_node_being_emptied_takes_over_once_it_reports() {
 }
 
 /// Both copies further than `c` are on nodes being emptied. At one place the one with more
-/// whole rows past it takes over, and rows past a place never make up for a record.
+/// past it takes over, and nothing past a place makes up for a record.
 #[test]
 fn of_further_copies_being_emptied_records_go_before_rows_past_them() {
-    let at = |clock, rows_past_position| ShardReplicaState {
+    let at = |clock, rows_past_position, parts_past_position| ShardReplicaState {
         rows_past_position,
+        parts_past_position,
         ..copy(ShardReplicaRole::Replica, clock, "log-a")
     };
     for (d, e, best) in [
-        (at(20, 0), at(20, 2), "e"),
-        (at(20, 2), at(20, 0), "d"),
-        (at(20, 0), at(17, 9), "d"),
-        (at(17, 9), at(20, 0), "e"),
+        (at(20, 0, 0), at(20, 2, 0), "e"),
+        (at(20, 2, 0), at(20, 0, 0), "d"),
+        (at(20, 0, 0), at(17, 9, 0), "d"),
+        (at(17, 9, 0), at(20, 0, 0), "e"),
+        (at(20, 0, 1), at(20, 0, 2), "e"),
+        (at(20, 0, 2), at(20, 0, 1), "d"),
+        (at(20, 0, 0), at(17, 0, 9), "d"),
+        (at(17, 0, 9), at(20, 0, 0), "e"),
     ] {
         let plan = emptied_with(d, e);
         assert_eq!(primary_of(&plan), best, "{:?}", promote_refusal(&plan));
