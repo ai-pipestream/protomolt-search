@@ -3,15 +3,13 @@
 
 use super::host::node_health;
 use super::lead_tests::{started_again, two_copies};
+use super::lost_rows_tests::force;
 use super::moves_tests::Move;
 use super::place::Held;
 use super::split::retry_tests::{add_rows, copied, directory, install_from};
 use super::takeover_tests::texts_at;
 use super::{NodeAgent, PlacedShard};
-use crate::pb::{
-    ForcePromoteReplicaRequest, HealthResponse, LogEnd, LogOrigin, ShardReplicaRole,
-    ShardReplicaState,
-};
+use crate::pb::{HealthResponse, LogEnd, LogOrigin, ShardReplicaRole, ShardReplicaState};
 
 async fn record_of(it: &Move, node: &NodeAgent) -> ShardReplicaState {
     let copies = it.plan().await.replicas;
@@ -94,22 +92,42 @@ async fn a_backup_on_a_copy_that_follows_is_for_the_operator_to_decide() {
         let _ = it.c.run_once().await;
         it.reconcile().await;
     }
+    // Nor by an action from before the backup.
+    let primary = record_of(&it, &it.a).await;
+    let refused = it.c.catch_up("s0", &primary, 1, None).await;
+    let refused = refused.err().expect("the copy read on");
+    assert!(refused.contains("were replaced since"), "{refused}");
+    let (plan, node) = (it.plan().await, it.c.served("s0").unwrap().node);
+    let action = it.record_of_the_plane.order_copy("s0", "c");
+    let refused = it.c.take_image(&action, &primary, &plan, &node).await;
+    let refused = refused.expect_err("an image went over the backup");
+    assert!(refused.contains("had its rows replaced"), "{refused}");
     assert!(!has_the_later_row(&c_addr).await);
 
     it.lose(&it.a).await;
     assert_eq!(it.primary().await, "a", "nothing shows what c has");
-    let force = ForcePromoteReplicaRequest {
-        shard_id: "s0".into(),
-        node_id: "c".into(),
-        accept_record_loss: true,
-        ..Default::default()
-    };
-    it.control().force_promote_replica(force).await.unwrap();
+    force(&it.plane, "c").await;
     it.c.run_once().await.unwrap();
     it.c.report_all().await.unwrap();
     let c = record_of(&it, &it.c).await;
     assert!(c.role() == ShardReplicaRole::Primary && c.ready, "{c:?}");
     add_rows(&c_addr, &["on c".into()]).await.unwrap();
+    it.a.stop();
+    it.ended();
+}
+
+/// The agent lays an image in between its look at the record and the one at the rows: the
+/// two are of different logs, and the report goes by the later record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_during_an_image_does_not_take_it_for_a_backup() {
+    let it = two_copies("report-during-an-image").await;
+    let mut before = it.c.served("s0").unwrap();
+    let noted = before.placed.as_mut().unwrap();
+    noted.own_log_at_cursor.as_mut().unwrap().log_id = "before the image".into();
+    let plan = it.plan().await;
+    let says = it.c.replica_state(&before, &plan).await.unwrap().unwrap();
+    assert!(says.ready && !says.keeps_its_rows, "{says:?}");
+    assert!(says.log_position.is_some(), "{says:?}");
     it.a.stop();
     it.ended();
 }

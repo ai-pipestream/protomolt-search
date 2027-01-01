@@ -13,7 +13,6 @@ use crate::pb::{ClusterPlan, HealthRequest, PlacementAction, ShardReplicaRole, S
 use super::host::node_health;
 use super::last_rows::Asks;
 use super::leaving::Goes;
-use super::place::health_here;
 use super::reports::Turn;
 use super::{NodeAgent, PlacedShard, CATCH_UP_ROUNDS, COMPLETION_ROUNDS};
 use crate::slot_range::rows_of;
@@ -198,7 +197,6 @@ impl NodeAgent {
         let is_current = placed.installed
             && placed.source_generation == action.target_generation
             && placed.goes_on_from(&source.node_id)
-            && !placed.was_put_back(&health_here(&action.shard_id, &node).await?)
             && self.follows_the_log(&placed, source).await?;
         let has_rows = placed.installed || placed.ready;
         if !is_current && !(has_rows && self.is_primary_of(&action.shard_id, plan)) {
