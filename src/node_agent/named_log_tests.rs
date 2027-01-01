@@ -288,16 +288,19 @@ async fn a_copy_that_never_caught_up_is_ready_once_it_is_forced() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_between_two_images_is_not_forced() {
     let it = two_copies("between-images").await;
-    let cut_off = it.c.update_placed("s0", |placed| {
-        placed.keeps_its_rows = "its log is apart from the source's".into();
-        placed.installed = false;
-        placed.ready = false;
-    });
-    cut_off.unwrap();
-    it.c.report_all().await.unwrap();
+    // One that was ready before had a whole shard.
+    for was_ready in [true, false] {
+        let cut_off = it.c.update_placed("s0", |placed| {
+            placed.keeps_its_rows = "its log is apart from the source's".into();
+            placed.installed = false;
+            placed.ready = was_ready;
+        });
+        cut_off.unwrap();
+        it.c.report_all().await.unwrap();
+        let c = copy_of(&it, "c").await;
+        assert_eq!((c.ready, c.keeps_its_rows), (false, was_ready), "{c:?}");
+    }
     it.lose(&it.a).await;
-    let c = copy_of(&it, "c").await;
-    assert!(!c.ready && !c.keeps_its_rows, "{c:?}");
     let mut control = it.c.control().await.unwrap();
     let request = crate::pb::ForcePromoteReplicaRequest {
         shard_id: "s0".into(),
@@ -315,13 +318,28 @@ async fn a_copy_between_two_images_is_not_forced() {
     for copy in &mut plan.replicas {
         copy.role = 2 - i32::from(copy.node_id == "c");
     }
-    plan.forced_promotions.push(crate::pb::ForcedPromotion {
+    let forced = |node_id: &str| crate::pb::ForcedPromotion {
         shard_id: "s0".into(),
-        node_id: "c".into(),
+        node_id: node_id.into(),
         ..Default::default()
-    });
+    };
+    plan.forced_promotions = vec![forced("a"), forced("c")];
     it.c.ready_by_force("s0", &plan).unwrap();
     assert!(!it.c.placed("s0").unwrap().ready);
+
+    // Nor with a whole one, when an operator had another copy lead since, or the plan has
+    // another as the primary.
+    let whole = it.c.update_placed("s0", |placed| placed.installed = true);
+    whole.unwrap();
+    let (mut since, mut elsewhere) = (plan.clone(), plan.clone());
+    since.forced_promotions.reverse();
+    for copy in &mut elsewhere.replicas {
+        copy.role = 1 + i32::from(copy.node_id == "c");
+    }
+    for (plan, is_ready) in [(&since, false), (&elsewhere, false), (&plan, true)] {
+        it.c.ready_by_force("s0", plan).unwrap();
+        assert_eq!(it.c.placed("s0").unwrap().ready, is_ready, "{plan:?}");
+    }
     it.a.stop();
     it.ended();
 }

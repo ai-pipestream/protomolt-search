@@ -774,7 +774,11 @@ copy, with how far it is known to lack the primary's records or that this can't 
 and `ForcePromoteReplica` makes it the primary: the operator says with it that its rows
 are to be the shard's. Without `accept_record_loss` the call is refused and says the
 same about what the copy lacks. `forced_promotions` records how many records were given
-up, and leaves the number out when nobody knows it.
+up, and leaves the number out when nobody knows it. The copy is ready from the call on,
+also one that never caught up with its primary, and no ready copy that has more takes
+over from it again. A copy whose node was killed while an image went over it has no whole
+shard on record. Unless it was ready before, it is not offered, and the call is refused.
+A primary that is there and not ready gets no route, so `refused_actions` names it.
 
 A known limit: a takeover takes in the log that the new primary read, not the
 logs that the old primary took in, so a third copy that fell behind before two

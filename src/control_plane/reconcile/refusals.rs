@@ -136,8 +136,7 @@ impl DurableControlPlane {
     /// to it, whatever rows it takes.
     fn leads_unready(state: &StoredState, primary: &StoredReplica) -> Option<String> {
         let is_there = Self::holds_a_lease(state, &primary.node_id);
-        let says_why = primary.is_closed() || primary.removed;
-        (is_there && !says_why && !primary.ready).then(|| {
+        (is_there && !primary.removed && !primary.ready).then(|| {
             format!(
                 "the primary of shard {:?} on node {:?} is not ready: searches go on by the route \
                  from before, which can lack its rows, until its node reports it ready, as after \

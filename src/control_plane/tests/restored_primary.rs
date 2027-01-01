@@ -3,6 +3,7 @@
 //! the shard lacks to a free node, and names the kept copy with the command that frees
 //! its node.
 
+use crate::control_plane::state::StoredRole;
 use crate::pb::{LogPosition, PlacementActionKind};
 
 use super::*;
@@ -320,19 +321,54 @@ fn a_forced_copy_leads_although_a_ready_one_has_more() {
 #[test]
 fn the_plan_names_a_primary_that_is_not_ready() {
     let (plane, _) = with_a_kept_copy("log-before", false);
-    for (is_ready, closed, names_it) in
-        [(true, "", false), (false, "", true), (false, "shut", false)]
-    {
+    let forget = |copy: &mut crate::control_plane::state::StoredReplica| {
+        copy.keeps_its_rows = false;
+    };
+    (plane.lock_state().unwrap().replicas.values_mut()).for_each(forget);
+    // A closed or removed one is not there to become ready, nor is one on a lost node.
+    for (is_ready, closed, removed, now, names_it) in [
+        (true, "", false, 9_000, false),
+        (false, "", false, 9_000, true),
+        (false, "shut", false, 9_000, false),
+        (false, "", true, 9_000, false),
+        (false, "", false, 12_000, false),
+    ] {
         {
             let mut state = plane.lock_state().unwrap();
             let a = state.replicas.values_mut().find(|it| it.node_id == "a");
             let a = a.unwrap();
-            (a.ready, a.closed) = (is_ready, closed.into());
+            (a.ready, a.closed, a.removed) = (is_ready, closed.into(), removed);
         }
-        let (plan, _) = plane.reconcile(false, 9_000).unwrap();
+        let (plan, _) = plane.reconcile(false, now).unwrap();
         let mut said = plan.refused_actions.iter().map(|it| &it.reason);
         let is_named = said.any(|it| it.contains("on node \"a\" is not ready"));
         assert_eq!(is_named, names_it, "{:?}", plan.refused_actions);
+    }
+}
+
+/// A kept copy that its node does not serve is not offered either, and the primary itself
+/// is none to force.
+#[test]
+fn a_closed_copy_and_the_primary_are_not_forced() {
+    let (plane, _) = with_a_kept_copy("log-before", true);
+    for (closed, removed, role, why) in [
+        ("shut", false, StoredRole::Replica, "does not serve"),
+        ("", true, StoredRole::Replica, "does not serve"),
+        ("", false, StoredRole::Primary, "it is the primary"),
+    ] {
+        {
+            let mut state = plane.lock_state().unwrap();
+            let c = state.replicas.values_mut().find(|it| it.node_id == "c");
+            let c = c.unwrap();
+            (c.closed, c.removed, c.role) = (closed.into(), removed, role);
+        }
+        let refused = force_c(&plane, true).unwrap_err();
+        assert!(refused.message().contains(why), "{refused:?}");
+        if role == StoredRole::Replica {
+            let (plan, _) = plane.reconcile(false, 12_000).unwrap();
+            let mut said = plan.refused_actions.iter().map(|it| &it.reason);
+            assert!(!said.any(|it| it.contains("ForcePromoteReplica")));
+        }
     }
 }
 
