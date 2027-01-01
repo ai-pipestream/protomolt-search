@@ -6,7 +6,7 @@ use crate::pb::StartStreamSearch;
 use super::own_top::{emit_own_top, own_top, OwnTop};
 use super::paused_walks::PausedWalks;
 use super::scan_stamps::{stamp_rows, FloorTimes};
-use super::stream_widen::{deepening, first_pass, widening, Left, Waiting};
+use super::stream_widen::{first_pass, widening, Left, Waiting};
 use super::{collect_rerank_candidates, validate_query_dim};
 
 pub(super) type StreamScanResult = Result<StreamScanned, Status>;
@@ -535,10 +535,7 @@ fn execute_stream_scan(
     };
     let left = Left {
         scan,
-        options: deepening(
-            build_stream_options(index, &ctx.start, None, ctx.share_floors)?.0,
-            ctx.start.widen_together.and_then(|offer| offer.first_depth),
-        ),
+        options: build_stream_options(index, &ctx.start, None, ctx.share_floors)?.0,
         identities: inline_identities,
         floor_now,
         times,

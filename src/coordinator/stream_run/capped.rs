@@ -8,7 +8,8 @@
 //! The rows the cap was measured from are rows of the answer, so it holds
 //! as the seed's cap does: at least `k` rows score at or above it. When a
 //! copy that sent some of them failed and its other copy left the answer
-//! short, the run is dropped and the query runs again without a cap.
+//! short, or a shard failed after its pause and its rows stop at its first
+//! beam, the run is dropped and the query runs again without a cap.
 
 use super::takeover::Pass;
 use super::*;
@@ -60,7 +61,8 @@ impl CoordinatorServiceImpl {
         let mut cap = None;
         let proven = |run: &mut StreamRun<'_>| {
             cap = run.together.told_bar();
-            Ok(run.short_by_dropped_rows().is_none() && run.proves(cap))
+            let lost = run.short_by_dropped_rows().is_some() || run.lost_a_widening();
+            Ok(!lost && run.proves(cap))
         };
         let known = match self.pass(run, proven).await {
             Ok(Pass::Answered(mut result)) => {

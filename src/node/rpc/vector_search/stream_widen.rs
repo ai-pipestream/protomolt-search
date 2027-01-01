@@ -171,20 +171,22 @@ fn first_beam(options: VectorSearchOptions<'_>, first: Option<u32>) -> VectorSea
     };
     VectorSearchOptions {
         candidate_depth: Some(first as usize),
+        deepen_to: options.candidate_depth,
         floor_prune: options.floor_prune.map(|spec| FloorPruneSpec {
             enabled: false,
             ..spec
         }),
-        ..deepening(options, Some(first))
+        ..options
     }
 }
 
-/// `options` for a scan whose offer names a first depth: it goes on to the
-/// depth it was asked for once it is told the bar.
-pub(super) fn deepening(
-    options: VectorSearchOptions<'_>,
-    first: Option<u32>,
-) -> VectorSearchOptions<'_> {
+/// `options` for a scan of `start`, whose offer may name a first depth:
+/// then it goes on to the depth it was asked for once it is told the bar.
+fn deepening<'a>(
+    options: VectorSearchOptions<'a>,
+    start: &StartStreamSearch,
+) -> VectorSearchOptions<'a> {
+    let first = start.widen_together.and_then(|offer| offer.first_depth);
     VectorSearchOptions {
         deepen_to: first.and(options.candidate_depth),
         ..options
@@ -224,14 +226,17 @@ impl Waiting {
         let Self { ctx, left } = self;
         let Left {
             scan,
-            mut options,
+            options,
             identities,
             mut floor_now,
             mut times,
             // Counted against the walks' memory until the walk has ended.
             held: _held,
         } = left;
-        options.minimum_score = Some(ctx.live_floor());
+        let options = VectorSearchOptions {
+            minimum_score: Some(ctx.live_floor()),
+            ..deepening(options, &ctx.start)
+        };
         let packing = BatchPacking {
             slot_offset: ctx.slot_offset,
             parents: None,

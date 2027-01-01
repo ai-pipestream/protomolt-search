@@ -275,6 +275,39 @@ impl HnswIndex {
         }
         Ok((summary, best))
     }
+    /// How a walk that paused goes on: when to call it settled, the floor
+    /// it prunes under, and its routing margin. `sends_from` is the bar the
+    /// shards were told, `bar` that bar lowered by the kernel's slack.
+    /// Under a first depth the bar is the floor every shard's rows prove:
+    /// the walk goes on to its whole depth, pruning under it with a routing
+    /// margin.
+    fn going_on(
+        &self,
+        options: &VectorSearchOptions<'_>,
+        paused: &PausedQuery,
+        (sends_from, bar): (f32, f32),
+        depth: usize,
+    ) -> (Settle, f32, Option<super::CapClamp>) {
+        let Some(deep) = options.deepen_to else {
+            let settle = Settle {
+                rows: Self::settle_rows(depth),
+                otherwise: Unsettled::WidenFrom(bar),
+            };
+            return (
+                settle,
+                options.prune_floor.unwrap_or(f32::NEG_INFINITY),
+                None,
+            );
+        };
+        let width = self.query_beam(deep);
+        let mut clamp = super::cap_margin::clamp_under(sends_from, width, options);
+        clamp.offer_all(paused.0.scores());
+        let settle = Settle {
+            rows: Self::settle_rows(deep),
+            otherwise: Unsettled::Deepen(width),
+        };
+        (settle, sends_from, Some(clamp))
+    }
 
     /// Go on with a walk [`Self::stream_pausing`] paused, under the same
     /// `options` but for the live floor: while it is unsettled and found a
@@ -309,28 +342,7 @@ impl HnswIndex {
         let sends_from = bar;
         let bar = ((f64::from(bar) - slack) as f32).next_down();
         let depth = options.candidate_depth.unwrap_or(ef);
-        let (settle, prune, clamp) = match options.deepen_to {
-            // The bar is the floor every shard's rows prove: the walk goes on
-            // to its whole depth, pruning under it with a routing margin.
-            Some(deep) => {
-                let width = self.query_beam(deep);
-                let mut clamp = super::cap_margin::clamp_under(sends_from, width, &options);
-                clamp.offer_all(paused.0.scores());
-                let settle = Settle {
-                    rows: Self::settle_rows(deep),
-                    otherwise: Unsettled::Deepen(width),
-                };
-                (settle, sends_from, Some(clamp))
-            }
-            None => {
-                let settle = Settle {
-                    rows: Self::settle_rows(depth),
-                    otherwise: Unsettled::WidenFrom(bar),
-                };
-                let prune = options.prune_floor.unwrap_or(f32::NEG_INFINITY);
-                (settle, prune, None)
-            }
-        };
+        let (settle, prune, clamp) = self.going_on(&options, &paused, (sends_from, bar), depth);
         let plan = Plan {
             settle: Some(settle),
             ..self.plan(ef, &options)?
@@ -349,10 +361,7 @@ impl HnswIndex {
                 sink,
                 control,
             );
-            let mut hook = match clamp {
-                Some(clamp) => hook.with_cap_clamp(clamp),
-                None => hook,
-            };
+            let mut hook = hook.with_cap_clamp(clamp);
             let stats = self.go_on_plan(query, ef, &plan, paused.0, scratch, &mut hook);
             hook.flush();
             Resumed {

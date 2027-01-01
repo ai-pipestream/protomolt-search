@@ -48,3 +48,79 @@ async fn a_paused_scan_goes_on_in_every_segment() {
     }
     assert!(went_on > 0);
 }
+
+/// The first depth each segment's first beam looks: a fifth of [`K`].
+const FIRST: u32 = K / 5;
+
+/// A pruning start whose walks pause at [`FIRST`], as a coordinator asks a
+/// shard that measures the cap from the first beams.
+fn first_beams(q: u64) -> StartStreamSearch {
+    let offer = StreamWidenOffer {
+        max_wait_ms: 60_000,
+        best_scores: 0,
+        rows_before_bar: false,
+        first_depth: Some(FIRST),
+    };
+    StartStreamSearch {
+        floor_prune: Some(true),
+        floor_k: Some(K),
+        ..start(q, Some(offer))
+    }
+}
+
+/// Just under the score of the `K`-th best of `rows`, when there are as
+/// many: the cap the rows prove.
+fn cap_of(rows: &BTreeMap<u64, u32>) -> Option<f32> {
+    let mut scores: Vec<f32> = rows.values().map(|bits| f32::from_bits(*bits)).collect();
+    scores.sort_unstable_by(|a, b| b.total_cmp(a));
+    scores.get(K as usize - 1).map(|kth| kth.next_down())
+}
+
+/// First beams over a shard of several segments pause, and go on under the
+/// cap to the rows a whole walk finds over it, also when the shard is
+/// compacted while they wait: the walks go on over the rows they paused on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_beams_go_on_in_every_segment_and_over_a_compaction() {
+    for compact in [false, true] {
+        let shard = shard_of_segments(&format!("first_beams_{compact}")).await;
+        let mut paused = 0;
+        for q in 0..8 {
+            let (whole, _) = alone(&shard.addr, q).await;
+            let mut talk = Talk::open(&shard.addr, first_beams(q)).await;
+            match talk.next().await.unwrap() {
+                Said::Unsettled(_) => {
+                    paused += 1;
+                    if compact && paused == 1 {
+                        let client = NodeServiceClient::connect(shard.addr.clone()).await;
+                        let request = CompactShardRequest::default();
+                        let done = client.unwrap().compact_shard(request).await.unwrap();
+                        assert!(done.into_inner().tombstones_reclaimed > 0);
+                        talk.still_paused("compaction").await;
+                    }
+                    talk.bar(cap_of(&talk.rows)).await;
+                    talk.summary().await;
+                }
+                Said::Summary(_) => {}
+                other => panic!("{other:?}"),
+            }
+            let cap = cap_of(&talk.rows).unwrap_or(f32::NEG_INFINITY);
+            let over = |rows: &BTreeMap<u64, u32>| -> Vec<u64> {
+                let scored = rows.iter().filter(|(_, bits)| f32::from_bits(**bits) > cap);
+                scored.map(|(id, _)| *id).collect()
+            };
+            let (found, want) = (over(&talk.rows), over(&whole));
+            let missed = want.iter().filter(|id| !found.contains(id)).count();
+            assert!(
+                missed * 50 <= want.len(),
+                "compact={compact} q{q}: {missed} of {}",
+                want.len()
+            );
+            // A compacted shard numbers its rows anew, so the ids a later
+            // walk sends are no longer the documents' numbers.
+            if compact && paused > 0 {
+                break;
+            }
+        }
+        assert!(paused > 0, "compact={compact}: no first beam paused");
+    }
+}

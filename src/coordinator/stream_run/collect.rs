@@ -287,6 +287,7 @@ impl StreamRun<'_> {
     /// timed out, and is marked so wherever the query ends.
     fn time_out(&mut self, coordinator: &CoordinatorServiceImpl) -> Result<(), Status> {
         let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
+        self.together.time_ran_out();
         for _ in 0..self.fanout.queued() {
             if self.completion.remaining == 0 {
                 return Ok(());

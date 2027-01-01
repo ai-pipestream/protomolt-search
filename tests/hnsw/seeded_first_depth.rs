@@ -3,12 +3,12 @@
 //! coordinator sets the bar, and then goes on. A walk goes on over the rows
 //! it paused on, so the answer is the one a request that came before the
 //! change gets; a shard lost at its pause costs the cap, and the rows are
-//! found again without it. Shard 1's deleted rows are compacted away before
-//! the first request: on a shard this small a mask of live rows is cheaper
-//! to enumerate than to walk at the whole depth, and an enumerated mask
-//! never pauses.
+//! found again without it. Shard 1 keeps deleted rows, so it answers a
+//! mask; the requests name an enumerate threshold of one row, so that even a
+//! shard this small walks its mask as a large one does, and pauses.
 
 use super::*;
+use pipestream_search::pb::SearchRequest;
 
 /// Have `change` happen on shard 1 once its walk pauses and before the
 /// coordinator hears of the pause.
@@ -19,10 +19,24 @@ fn change_at_pause(shards: &Shards, change: Change, best: Vec<usize>, query: Vec
             Change::Delete => delete(&addr, best).await,
             Change::Replace => replace(&addr, best[0], query).await,
             Change::Append => append_identified(&addr, &[2 * IDENTIFIED], 1, query).await,
-            Change::Compact | Change::Restart => unreachable!("{change:?} is not made at a pause"),
+            Change::Compact => {
+                let mut client = NodeServiceClient::connect(addr).await.unwrap();
+                let compacted = client.compact_shard(CompactShardRequest::default());
+                let compacted = compacted.await.unwrap().into_inner();
+                assert_eq!(compacted.tombstones_reclaimed as usize, GONE);
+            }
+            Change::Restart => unreachable!("a restart ends the call it would wait in"),
         }
     };
     shards.faults.change_at_pause(work);
+}
+
+/// A `SEEDED_CAP` request for `query` whose shards walk any mask they have.
+fn walking_the_mask(query: &[f32]) -> SearchRequest {
+    SearchRequest {
+        enumerate_max_rows: Some(1),
+        ..seeded_request(query, Some(false))
+    }
 }
 
 /// Shards beside the two of [`Shards`], so that each holds a small enough
@@ -54,12 +68,6 @@ async fn beside(first: usize) -> String {
 /// for first beams.
 async fn first_beams(tag: &str, route: Route) -> (Shards, CoordinatorServiceImpl) {
     let shards = Shards::serve(tag).await;
-    let mut client = NodeServiceClient::connect(shards.changing.clone())
-        .await
-        .unwrap();
-    let compacted = client.compact_shard(CompactShardRequest::default());
-    let compacted = compacted.await.unwrap().into_inner();
-    assert_eq!(compacted.tombstones_reclaimed as usize, GONE);
     let changing = match route {
         Route::RelayedStreamed => relay(vec![shards.changing.clone()]).await,
         _ => shards.changing.clone(),
@@ -77,17 +85,23 @@ async fn first_beams(tag: &str, route: Route) -> (Shards, CoordinatorServiceImpl
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rows_changed_while_a_walk_is_paused_leave_the_answer_as_it_was() {
-    let changes = [Change::Delete, Change::Replace, Change::Append];
+    let changes = [
+        Change::Delete,
+        Change::Replace,
+        Change::Compact,
+        Change::Append,
+    ];
     for route in [Route::Streamed, Route::RelayedStreamed] {
         for (at, change) in changes.into_iter().enumerate() {
             let name = format!("{route:?} {change:?}");
             let (shards, coordinator) =
                 first_beams(&format!("paused_{route:?}_{change:?}"), route).await;
             let query = query_vector(40 + at as u64);
-            let ask = seeded_request(&query, Some(false));
+            let ask = walking_the_mask(&query);
             let before = search(&coordinator, ask.clone()).await;
             check_cap(&name, &before, false);
             let mut best = of_the_changing_shard(&before);
+            best.retain(|id| *id < 2 * IDENTIFIED);
             best.truncate(DELETED);
             change_at_pause(&shards, change, best, query);
             let answer = search(&coordinator, ask.clone()).await;
@@ -111,7 +125,7 @@ async fn a_shard_lost_at_its_pause_costs_the_cap_and_no_row() {
     for route in [Route::Streamed, Route::RelayedStreamed] {
         let name = format!("{route:?}");
         let (shards, coordinator) = first_beams(&format!("lost_at_pause_{route:?}"), route).await;
-        let ask = seeded_request(&query_vector(50), Some(false));
+        let ask = walking_the_mask(&query_vector(50));
         let want = search(&coordinator, local_only(&ask)).await;
         shards.faults.pause_then_fail(tonic::Code::Unavailable);
         let answer = search(&coordinator, ask).await;

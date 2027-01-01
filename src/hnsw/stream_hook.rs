@@ -203,11 +203,12 @@ impl<'a> StreamHook<'a> {
         self
     }
 
-    /// Keep a routing margin under the prune floor. The clamp counts rows
-    /// against the prune floor, which never moves, so the rows the walk
-    /// reaches still never depend on when a live floor arrived.
-    pub(super) fn with_cap_clamp(mut self, clamp: CapClamp) -> Self {
-        self.cap_clamp = Some(clamp);
+    /// Keep a routing margin under the prune floor, when `clamp` is given.
+    /// The clamp counts rows against the prune floor, which never moves, so
+    /// the rows the walk reaches still never depend on when a live floor
+    /// arrived.
+    pub(super) fn with_cap_clamp(mut self, clamp: Option<CapClamp>) -> Self {
+        self.cap_clamp = clamp;
         self
     }
 

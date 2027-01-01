@@ -71,6 +71,9 @@ pub(crate) struct Together {
     told: bool,
     /// The bar the paused shards were told.
     bar: Option<f32>,
+    /// The shard timeout passed: a paused shard that stands from here
+    /// waited too long, and did not fail.
+    ran_out: bool,
 }
 
 impl Together {
@@ -85,6 +88,7 @@ impl Together {
             caps: offer.is_some_and(|offer| offer.first_depth.is_some()),
             told: false,
             bar: None,
+            ran_out: false,
         }
     }
 
@@ -159,9 +163,19 @@ impl Together {
         if let Some(widening) = &mut scan.widening {
             // A relay may have counted some of its shards' skips already.
             let skipped = widening.skipped_wait_ended + widening.skipped_failed;
-            widening.skipped_failed += widening.paused.saturating_sub(skipped);
+            let left = widening.paused.saturating_sub(skipped);
+            match self.ran_out {
+                true => widening.skipped_wait_ended += left,
+                false => widening.skipped_failed += left,
+            }
         }
         Some(scan)
+    }
+
+    /// The shard timeout passed: the paused shards that stand from here
+    /// count as waits that ended.
+    pub(crate) fn time_ran_out(&mut self) {
+        self.ran_out = true;
     }
 
     /// Whether the paused shards are all that is left of `remaining`, and

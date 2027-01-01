@@ -122,6 +122,15 @@ impl StreamRun<'_> {
         kth.is_some_and(|kth| kth >= floor)
     }
 
+    /// Whether a shard that paused failed, or could not be told the bar,
+    /// before it went on: its rows stop where its first walk paused, short
+    /// of the depth it was asked for.
+    pub(super) fn lost_a_widening(&self) -> bool {
+        let summaries = self.completion.summaries.iter().flatten();
+        let mut widenings = summaries.filter_map(|summary| summary.widening.as_ref());
+        widenings.any(|widening| widening.skipped_failed > 0)
+    }
+
     /// The first shard whose other copy answered it in full after rows of
     /// the copy asked before had raised the floor, when the answer is short:
     /// a graph walk under that floor may miss rows its own copy holds. Had
@@ -161,6 +170,10 @@ impl StreamRun<'_> {
         let shards = self.completion.lost.len();
         // No row this run pruned is missing from the next one's answer.
         self.completion.pruned_with = vec![false; shards];
+        // Nor do the first walks of shards that could not go on stand for it.
+        for summary in self.completion.summaries.iter_mut().flatten() {
+            summary.widening = None;
+        }
         let kept = (0..shards).map(|_| Vec::new()).collect();
         self.completion
             .report(coordinator, kept, false, self.started.elapsed());

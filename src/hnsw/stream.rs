@@ -478,15 +478,11 @@ impl HnswIndex {
                 // the share beam's last row. Where the share beam is no
                 // narrower than the walk (one shard, or a small k), the walk
                 // keeps its whole beam and the live floor does not cut.
-                let clamp = share_first.map(|ef1| LiveClamp::new(ef1, ef, margin));
-                let hook = match clamp {
+                let hook = match share_first.map(|ef1| LiveClamp::new(ef1, ef, margin)) {
                     Some(clamp) => hook.with_live_clamp(clamp),
                     None => hook,
                 };
-                let mut hook = match cap_margin::cap_clamp(&effective_options, ef) {
-                    Some(clamp) => hook.with_cap_clamp(clamp),
-                    None => hook,
-                };
+                let mut hook = hook.with_cap_clamp(cap_margin::cap_clamp(&effective_options, ef));
                 hook.share_first_ef = share_first;
                 let outcome = self.stream_query(ef, &plan, &mut hook, scratch, &mut totals);
                 aside.take(scratch, &mut hook);
