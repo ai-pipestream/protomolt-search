@@ -331,14 +331,21 @@ impl NodeAgent {
             let began = Instant::now();
             cursor = sync_once_within(&cursor, self.keepalive(), Some(turn)).await?;
             let _role = self.role_of(shard_id).await;
-            let held = Held::of(&health_here(shard_id, &shard.node).await?);
+            let health = health_here(shard_id, &shard.node).await?;
+            // A backup can have come during the round, and the new note would hide it.
+            let noted = self.placed(shard_id);
+            if noted.is_some_and(|it| it.was_put_back(&health)) {
+                return Err(put_back(shard_id));
+            }
             if shard.node.follow_turn() != Some(turn) {
                 return Err(format!(
                     "the copy of shard {shard_id:?} here stopped following in turn {turn} during \
                      its catch-up; its cursor stays where it was"
                 ));
             }
-            self.update_placed(shard_id, |placed| stands_at(placed, &cursor, held))?;
+            self.update_placed(shard_id, |placed| {
+                stands_at(placed, &cursor, Held::of(&health))
+            })?;
             let source = node_health(&primary.addr, self.keepalive()).await?;
             self.note_origin_of_log(shard_id, &source)?;
             let since = began.elapsed();
