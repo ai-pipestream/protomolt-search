@@ -29,6 +29,8 @@ use tonic::transport::Channel;
 mod dir;
 use dir::tempdir;
 
+#[path = "vector_span_paths/keys.rs"]
+mod keys;
 #[path = "vector_span_paths/moves.rs"]
 mod moves;
 

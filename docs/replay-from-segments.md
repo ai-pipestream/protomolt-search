@@ -111,10 +111,11 @@ lengths, vectors, column values, text, lineage, sources and identities.
 What is recomputed by the build from the copied data: the child's
 postings, dictionaries, skip runs, document frequencies, total lengths,
 column dictionaries and summaries, the provider image (from the FP32
-rows under the same calibration). What is not carried: stable routing
-keys, which live in WAL envelopes and not in segments, so a leaf with
-several shards is refused by name under this mode (split it from the
-logs, or give the leaf one shard).
+rows under the same calibration). The segments
+have each row's stable routing key too, so a leaf with several shards
+takes its rows by key, as from the logs. A row that came without a key,
+or was sealed before segments kept them, refuses by id there (give the
+leaf one shard).
 
 The spill sidecar rather than a pull from the source at build time: the
 build handles one spill bucket, whose rows come from every source
@@ -247,9 +248,9 @@ of the segment they come from, and the split rederives them under
 `--derived-columns` with `--derive` (`docs/derived-columns.md`): the
 inputs are the segments' own column tables, so a declaration reading a
 column the sources lack refuses before any row moves, and a column
-reading the stable key refuses under `--from-segments`, which carries
-none. The children's tables are the sources' with the derived names
-appended, and every child segment carries the declaration entry.
+reading the stable key refuses a row that has none. The children's
+tables are the sources' with the derived names appended, and every child
+segment carries the declaration entry.
 
 ## Partitioned compaction of a catalog without a log
 

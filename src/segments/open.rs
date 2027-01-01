@@ -36,6 +36,8 @@ struct ArtifactRows {
     vector: usize,
     exact: usize,
     bm25: usize,
+    /// Rows that the BM25 file records routing keys for.
+    routing_keys: usize,
 }
 
 impl OpenedSegmentSet {
@@ -216,6 +218,7 @@ fn open_segment(
         vector: vector.as_ref().map_or(0, VectorIndex::len),
         exact: exact_rows,
         bm25: bm25.next_doc_id() as usize,
+        routing_keys: bm25.routing_key_rows() as usize,
     };
     check_alignment(metadata, has_vectors, &counted, &live_docs)?;
     check_statistics(metadata, &bm25, &live_docs)?;
@@ -342,6 +345,12 @@ fn check_alignment(
             counted.exact,
             counted.bm25,
             live_docs.persisted_rows()
+        ));
+    }
+    if counted.routing_keys > rows {
+        return Err(format!(
+            "segment {:?} has {rows} rows but routing keys for {}",
+            metadata.segment_id, counted.routing_keys
         ));
     }
     Ok(())

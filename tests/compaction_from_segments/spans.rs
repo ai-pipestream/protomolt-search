@@ -1,4 +1,4 @@
-//! Vector source spans through a compaction from segments: the seeded rows
+//! Vector source spans and routing keys through a compaction from segments: the seeded rows
 //! carry a span over their group word, and every output row still names
 //! that word of its own text.
 
@@ -13,6 +13,17 @@ fn span_of(i: usize) -> OffsetSpan {
         start,
         end: start + GROUPS[i % 3].len() as u32,
     }
+}
+
+/// `request` with the routing key of each row in `rows`.
+pub(crate) fn keyed<T>(request: T, rows: std::ops::Range<usize>) -> Request<T> {
+    use pipestream_search::replication::{encode_stable_keys, STABLE_KEYS_METADATA};
+    let keys: Vec<Vec<u8>> = rows.map(|i| format!("case-{i}").into_bytes()).collect();
+    let keys = encode_stable_keys(&keys).unwrap();
+    let mut request = Request::new(request);
+    let keys = tonic::metadata::MetadataValue::from_bytes(&keys);
+    (request.metadata_mut()).insert_bin(STABLE_KEYS_METADATA, keys);
+    request
 }
 
 /// One `AddVectors` batch for rows `rows`: their vectors, each with its
@@ -48,6 +59,8 @@ fn check_spans(index_path: &Path) -> usize {
                 Some((expected.start, expected.end)),
                 "segment {s} slot {slot} ({text:?})"
             );
+            let key = format!("case-{i}");
+            assert_eq!(reader.routing_key(slot), Some(key.as_bytes()));
             assert_eq!(
                 &text[expected.start as usize..expected.end as usize],
                 GROUPS[i % 3]
