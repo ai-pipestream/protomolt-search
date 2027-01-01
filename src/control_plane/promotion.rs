@@ -7,7 +7,8 @@ use tonic::Status;
 use crate::pb::ForcePromoteReplicaRequest;
 
 use super::state::{
-    replica_key, StoredForcedPromotion, StoredNodeState, StoredReplica, StoredRole, StoredState,
+    replica_key, StoredForcedPromotion, StoredLogPosition, StoredNodeState, StoredReplica,
+    StoredRole, StoredState,
 };
 use super::DurableControlPlane;
 
@@ -48,9 +49,10 @@ impl DurableControlPlane {
             forced.shard_id,
             forced.node_id,
             forced.replaced_node_id,
-            forced
-                .records_given_up
-                .map_or_else(|| "unknown".to_string(), |count| count.to_string())
+            forced.records_given_up.map_or_else(
+                || "unknown".to_string(),
+                |count| format!("{count}, up to its last report")
+            )
         );
         state.forced_promotions.push(forced);
         state.revision = revision;
@@ -145,22 +147,27 @@ impl DurableControlPlane {
             }
         }
         let replaced_position = primary.and_then(|primary| primary.log_position.clone());
-        let records_given_up = match (&replaced_position, &target.log_position) {
-            (Some(from), Some(to)) if from.same_clocks(to) => {
-                Some(from.clock.saturating_sub(to.clock))
-            }
-            _ => None,
-        };
+        let positions = replaced_position.as_ref().zip(target.log_position.as_ref());
         Ok(StoredForcedPromotion {
             shard_id: shard.clone(),
             node_id: request.node_id.clone(),
             replaced_node_id: primary
                 .map(|primary| primary.node_id.clone())
                 .unwrap_or_default(),
-            records_given_up,
+            records_given_up: positions.and_then(|(from, to)| records_past(from, to)),
             replaced_position,
             promoted_position: target.log_position.clone(),
             unix_ms: now,
         })
     }
+}
+
+/// How many records a log at `from` has that a copy at `to` lacks, if their clocks are one
+/// up to some record.
+fn records_past(from: &StoredLogPosition, to: &StoredLogPosition) -> Option<u64> {
+    let shared = match from.same_clocks(to) {
+        true => Some(to.clock),
+        false => from.parted_from(to),
+    };
+    shared.map(|end| from.clock.saturating_sub(end))
 }

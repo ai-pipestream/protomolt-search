@@ -223,9 +223,9 @@ impl NodeAgent {
 
     /// Placed replicas that are ready keep following their primary between plan
     /// changes: searches go to them, whether the plane took their copy action as
-    /// done, still lists it, or called it off. Every replica is tried, all at once, so a
-    /// primary that does not answer holds up only its own copies; the first
-    /// failure is returned.
+    /// done, still lists it, or called it off. One that is not ready is looked at for rows
+    /// that only it has. Every replica is tried, all at once, so a primary that does not
+    /// answer holds up only its own copies; the first failure is returned.
     pub(super) async fn follow_primaries(&self, plan: &ClusterPlan) -> Result<(), String> {
         let node_id = &self.inner.config.node_id;
         let mut following = Vec::new();
@@ -234,7 +234,7 @@ impl NodeAgent {
                 continue;
             };
             // Without `installed` the cursor can be that of another image.
-            if !placed.ready || !placed.installed {
+            if !placed.installed {
                 continue;
             }
             let Some(primary) = plan.replicas.iter().find(|record| {
@@ -249,11 +249,14 @@ impl NodeAgent {
             if !self.role_of(&shard_id).await.admits(plan, self) {
                 continue;
             }
-            self.ends_what_was_called_off(&shard_id, plan);
+            if placed.ready {
+                self.ends_what_was_called_off(&shard_id, plan);
+            }
             let goes_on = placed.goes_on_from(&primary.node_id);
             following.push(Box::pin(async move {
                 let followed =
                     match goes_on {
+                        _ if !placed.ready => self.looks_for_rows_of_its_own(primary).await,
                         true => self.catch_up(&shard_id, primary, 1, None).await.map(drop),
                         false => Err("it has rows that are not from there, so it needs its image"
                             .to_string()),

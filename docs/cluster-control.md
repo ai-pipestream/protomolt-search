@@ -777,11 +777,22 @@ copy, with how far it is known to lack the primary's records or that this can't 
 and `ForcePromoteReplica` makes it the primary: the operator says with it that its rows
 are to be the shard's. Without `accept_record_loss` the call is refused and says the
 same about what the copy lacks. `forced_promotions` records how many records were given
-up, and leaves the number out when nobody knows it. The copy is ready from the call on,
+up, and leaves the number out when nobody knows it. The number counts up to the last
+report of the lost primary, so more can be gone. The copy is ready from the call on,
 also one that never caught up with its primary, and no ready copy that has more takes
 over from it again. A copy whose node was killed while an image went over it has no whole
 shard on record. Unless it was ready before, it is not offered, and the call is refused.
 A primary that is there and not ready gets no route, so `refused_actions` names it.
+
+The plane plans no image for a copy that it sees to stand past the primary's log, so no
+check before an image tells the node of that copy. While such a copy still catches up,
+its node looks in every round: it compares the copy with what the primary answers now, as
+before an image, and reports a copy that can have more as a kept one. If the primary
+doesn't answer, its last report counts, and only when that names the copy's log with an
+end before the copy's place. So a copy that is only behind isn't taken for a kept one.
+The node takes the mark back once the primary has every record of the copy again. When a
+primary is lost after such a restore and before it has reported once, nobody has seen its
+new log, and the copy looks like one that is only behind.
 
 A backup that an operator puts onto a copy makes it a kept copy as well, whether as an
 image or as files. What the node had noted of how far the copy had read is not true of
