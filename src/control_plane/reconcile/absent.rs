@@ -104,9 +104,10 @@ fn has_all_since_a_takeover(
         return false;
     };
     let has = |followed: &StoredLogPosition| position.has_all_of_in_log(followed, target);
-    let within_the_primary = (copy.log_position.as_ref())
-        .is_some_and(|it| target.has_all_of_in_log(it, target));
-    needs_of_any(state.replicas.values(), copy).is_some_and(has) || within_the_primary && needs(primary).is_some_and(has)
+    let within_the_primary =
+        (copy.log_position.as_ref()).is_some_and(|it| target.has_all_of_in_log(it, target));
+    needs_of_any(state.replicas.values(), copy).is_some_and(has)
+        || within_the_primary && needs(primary).is_some_and(has)
 }
 
 fn is_emptied(state: &StoredState, copy: &StoredReplica) -> bool {

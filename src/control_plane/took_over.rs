@@ -44,10 +44,6 @@ pub(super) fn after_report(
     if let Some(kept) = kept.filter(|kept| in_the_log_of(kept, position)) {
         return Some(kept.clone());
     }
-    if position.log_id.contains("-led-by-") && std::env::var("ZZTRACE").is_ok() {
-        eprintln!("ZZTRACE {} {} confirmed={} earlier={} keeps={} held={:?} pos={:?}", held.shard_id, held.node_id, held.confirmed, held.is_of_an_earlier_primary, held.keeps_its_rows,
-            held.log_position.as_ref().map(|p| (p.log_id.clone(), p.clock)), (position.log_id.clone(), position.clock, position.quiet_since, position.took_in.iter().map(|t| (t.log_id.clone(), t.end_clock)).collect::<Vec<_>>()));
-    }
     if !held_no_row_of_its_own(held) {
         return None;
     }
@@ -116,7 +112,8 @@ pub(super) fn needs_of_any<'a>(
     }
     let position = copy.log_position.as_ref()?;
     let within = |kept: &StoredTakeover| {
-        let of = |log_id: &str, generation| log_id == kept.log_id && generation == kept.wal_generation;
+        let of =
+            |log_id: &str, generation| log_id == kept.log_id && generation == kept.wal_generation;
         let here = of(&position.log_id, position.wal_generation) && position.clock <= kept.clock;
         let from = position.made_from.as_ref();
         let made = from.is_some_and(|from| {

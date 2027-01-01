@@ -377,23 +377,12 @@ impl Cluster {
                     || self.waits_past_the_takeover(primary, &plan)
                     // A copy took over, and the plane kept no proof of what it held.
                     || self.waits_for_an_unproven_takeover(&primary.shard_id),
-                "{} is on {holding:?}, but the primary is {}\n{}\n{:?}\n{:?}\nZZDEBUG {:#?}",
+                "{} is on {holding:?}, but the primary is {}\n{}\n{:?}\n{:?}",
                 primary.shard_id,
                 primary.node_id,
                 self.told,
                 plan.actions,
-                plan.refused_actions,
-                (self.plane.lock_state().unwrap().replicas.values())
-                    .filter(|it| it.shard_id == primary.shard_id)
-                    .map(|it| (
-                        &it.node_id,
-                        it.role,
-                        &it.log_position,
-                        &it.took_over,
-                        it.confirmed,
-                        it.is_of_an_earlier_primary
-                    ))
-                    .collect::<Vec<_>>()
+                plan.refused_actions
             );
         }
     }
@@ -463,55 +452,47 @@ fn no_listed_removal_takes_the_last_copy_of_a_row() {
 
 /// Seed 309: a node is emptied and another takes its shard over; that one and the
 /// third copy are lost before the new primary takes a client write, and the former
-/// primary has every row.
+/// primary has every row. The new primary's first report showed that it held only the
+/// log it followed, so the former primary takes the shard back without a person.
 #[test]
-fn zz_309() {
-    let c = played(309);
-    eprintln!(
-        "ZZCOUNT 309 unproven {} past {}",
-        c.waited_for_an_unproven_takeover.get(),
-        c.waited_past_the_takeover.get()
+fn a_former_primary_takes_back_a_shard_whose_new_primary_wrote_nothing() {
+    let cluster = played(309);
+    let waited = cluster.waited_for_an_unproven_takeover.get();
+    assert_eq!(waited, 0, "{}", cluster.told);
+    assert_eq!(
+        cluster.waited_past_the_takeover.get(),
+        0,
+        "{}",
+        cluster.told
     );
 }
 
-/// Seed 10986: the new primary takes no client write after its takeover and compacts.
+/// Seed 31335: as for seed 309, with a copy that stands where the new primary took
+/// over and a copy that was away: neither holds the shard back.
 #[test]
-fn zz_10986() {
-    let c = played(10986);
-    eprintln!(
-        "ZZCOUNT 10986 unproven {} past {}",
-        c.waited_for_an_unproven_takeover.get(),
-        c.waited_past_the_takeover.get()
+fn copies_where_a_quiet_takeover_stands_hold_no_shard_back() {
+    let cluster = played(31335);
+    let waited = cluster.waited_for_an_unproven_takeover.get();
+    assert_eq!(waited, 0, "{}", cluster.told);
+    assert_eq!(
+        cluster.waited_past_the_takeover.get(),
+        0,
+        "{}",
+        cluster.told
     );
 }
 
+/// Seed 10986: the new primary takes no client write after its takeover and compacts,
+/// but the plane had not confirmed its copy in the log it followed when it first
+/// reported as primary, so the plane keeps no proof. Once it is lost the plane waits,
+/// and names the shard.
 #[test]
-fn zz_121() {
-    let c = played(121);
-    eprintln!(
-        "ZZCOUNT 121 unproven {} past {}",
-        c.waited_for_an_unproven_takeover.get(),
-        c.waited_past_the_takeover.get()
-    );
-}
-
-#[test]
-fn zz_495() {
-    let c = played(495);
-    eprintln!(
-        "ZZCOUNT 495 unproven {} past {}",
-        c.waited_for_an_unproven_takeover.get(),
-        c.waited_past_the_takeover.get()
-    );
-}
-
-#[test]
-fn zz_31335() {
-    let c = played(31335);
-    eprintln!(
-        "ZZCOUNT 31335 unproven {} past {}",
-        c.waited_for_an_unproven_takeover.get(),
-        c.waited_past_the_takeover.get()
+fn a_takeover_with_no_proof_kept_holds_the_shard_back() {
+    let cluster = played(10986);
+    assert!(
+        cluster.waited_for_an_unproven_takeover.get() > 0,
+        "{}",
+        cluster.told
     );
 }
 

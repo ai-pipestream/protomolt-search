@@ -50,10 +50,13 @@ fn a_log_that_took_nothing_in_is_not_quiet() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A record to write, named.
+type NamedOp = (&'static str, fn() -> wal_record::Op);
+
 /// Each kind of record that changes the shard ends it, in the write of that record.
 #[test]
 fn each_record_that_changes_the_shard_ends_it() {
-    let ops: Vec<(&str, fn() -> wal_record::Op)> = vec![
+    let ops: Vec<NamedOp> = vec![
         ("vector", || add_op(9)),
         ("document", || doc_op(9)),
         ("binding", || wal_record::Op::Bind(logged_binding())),

@@ -61,12 +61,11 @@ impl Cluster {
                     !has_every_write
                         || self.waits_past_the_takeover(primaries[0], &plan)
                         || self.waits_for_an_unproven_takeover(&copy.shard_id),
-                    "the copy of {} on {} has every write: {}\n{}\nZZDUMP {}",
+                    "the copy of {} on {} has every write: {}\n{}",
                     copy.shard_id,
                     copy.node_id,
                     refused.reason,
-                    self.told,
-                    self.zz_dump(&copy.shard_id)
+                    self.told
                 );
             }
         }
@@ -157,7 +156,7 @@ impl Cluster {
                 named.is_none() && !kept || self.waits_for_an_unproven_takeover(shard_id),
                 "the copy of {shard_id} on {node_id} has nothing of its own and waits for a \
                  person (kept by its node: {kept}): {named:?}\n{told}\ncopy {copy:?}\nprimary \
-                 {primary:?}\nZZDUMP {}", self.zz_dump(shard_id)
+                 {primary:?}"
             ),
             false => assert!(
                 !plan
