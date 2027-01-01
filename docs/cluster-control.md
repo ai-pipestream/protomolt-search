@@ -1302,6 +1302,36 @@ of it is its place in the old log, and it took no row of a client before that
 report, so that place still says what it has. The plane keeps of a report's
 names only those that another copy stands in.
 
+A new primary that took no client row since its takeover says so: its report
+carries the clock of its own log since which no record changed the shard
+(`LogPosition.quiet_since`, health `wal_quiet_since`). The node reads that from
+its files alone. It is the latest place where the log took another in, and only
+while no vector, document or binding record came after it, the writer did not
+restart, and no identity before a restart ends at or past it. A compaction copies
+the clock into the origin it names (`LogOrigin.quiet_since`).
+
+The clock says nothing of what the log had before that place. The plane learns
+that once, at the new primary's first report in its own log, and keeps it with
+that copy (`took_over` in the stored state): the log the copy followed and the end
+of it that the report took in. It keeps it only when its record of the copy then
+was confirmed, in another log, not of an earlier primary and keeping no rows of
+its own, and the report took the followed log in at or past the confirmed place.
+Without each part, or from a plane that never saw that report, it keeps nothing.
+The record goes with the stored state, so a plane that opens it, and every member
+of a Raft group, which applies the same reports, has the same proof.
+
+When such a primary is lost while its last report still shows that clock (in its
+log, or a compaction made from it at that clock), a copy that has the followed
+log up to that end has every row, and takes over without an operator: the
+former primary, say, after a drain moved the shard and both other copies went.
+A copy in the new primary's log at or before that clock, or in a compaction made
+from there with no record since, has no more than that, so it does not hold the
+shard back either, on a node that is there or one that expired. A record after
+the clock ends the proof, and the shard waits as for any takeover. A row that the
+new primary took after its last report counts as in any takeover of a lost
+primary: the plane goes by the last report. When the plane kept no proof, the
+shard waits and the refusal names the copies, as before.
+
 After a promotion the other copies still stand in the old
 primary's log: none of them can follow the new primary (catch-up
 refuses a log of another identity, and so does `ReadWal`) or be
