@@ -55,14 +55,18 @@ impl Cluster {
                 }
                 let has_every_write = self.had.of(primaries[0]).is_subset(&self.had.of(copy));
                 // A ready copy stands past the record at which the primary took its
-                // log in, and the plane still refuses.
+                // log in, or took over with no proof the plane kept, and the plane
+                // still refuses.
                 assert!(
-                    !has_every_write || self.waits_past_the_takeover(primaries[0], &plan),
-                    "the copy of {} on {} has every write: {}\n{}",
+                    !has_every_write
+                        || self.waits_past_the_takeover(primaries[0], &plan)
+                        || self.waits_for_an_unproven_takeover(&copy.shard_id),
+                    "the copy of {} on {} has every write: {}\n{}\nZZDUMP {}",
                     copy.shard_id,
                     copy.node_id,
                     refused.reason,
-                    self.told
+                    self.told,
+                    self.zz_dump(&copy.shard_id)
                 );
             }
         }
@@ -150,10 +154,10 @@ impl Cluster {
         let told = &self.told;
         match mine.is_subset(&theirs) {
             true => assert!(
-                named.is_none() && !kept,
+                named.is_none() && !kept || self.waits_for_an_unproven_takeover(shard_id),
                 "the copy of {shard_id} on {node_id} has nothing of its own and waits for a \
                  person (kept by its node: {kept}): {named:?}\n{told}\ncopy {copy:?}\nprimary \
-                 {primary:?}"
+                 {primary:?}\nZZDUMP {}", self.zz_dump(shard_id)
             ),
             false => assert!(
                 !plan

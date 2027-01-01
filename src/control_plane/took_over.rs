@@ -44,6 +44,10 @@ pub(super) fn after_report(
     if let Some(kept) = kept.filter(|kept| in_the_log_of(kept, position)) {
         return Some(kept.clone());
     }
+    if position.log_id.contains("-led-by-") && std::env::var("ZZTRACE").is_ok() {
+        eprintln!("ZZTRACE {} {} confirmed={} earlier={} keeps={} held={:?} pos={:?}", held.shard_id, held.node_id, held.confirmed, held.is_of_an_earlier_primary, held.keeps_its_rows,
+            held.log_position.as_ref().map(|p| (p.log_id.clone(), p.clock)), (position.log_id.clone(), position.clock, position.quiet_since, position.took_in.iter().map(|t| (t.log_id.clone(), t.end_clock)).collect::<Vec<_>>()));
+    }
     if !held_no_row_of_its_own(held) {
         return None;
     }
@@ -96,6 +100,36 @@ fn still_as_it_took_over(primary: &StoredReplica, kept: &StoredTakeover) -> bool
             && from.quiet_since == Some(kept.clock)
     });
     compacted && position.quiet_since.is_some()
+}
+
+/// The position in a followed log that holds every row of `copy`, by a proof the
+/// plane keeps of any copy of its shard among `copies`: `copy` took over and wrote
+/// no record since (`needs`), or it stands in the log of another copy's takeover
+/// at or before the clock of that takeover, or in a compaction made from there
+/// with no record since. Up to that clock the log held no row of its own.
+pub(super) fn needs_of_any<'a>(
+    copies: impl IntoIterator<Item = &'a StoredReplica>,
+    copy: &'a StoredReplica,
+) -> Option<&'a StoredLogPosition> {
+    if let Some(followed) = needs(copy) {
+        return Some(followed);
+    }
+    let position = copy.log_position.as_ref()?;
+    let within = |kept: &StoredTakeover| {
+        let of = |log_id: &str, generation| log_id == kept.log_id && generation == kept.wal_generation;
+        let here = of(&position.log_id, position.wal_generation) && position.clock <= kept.clock;
+        let from = position.made_from.as_ref();
+        let made = from.is_some_and(|from| {
+            of(&from.log_id, from.wal_generation)
+                && from.end_clock <= kept.clock
+                && position.clock <= from.clock
+        });
+        here || made
+    };
+    let mut proofs = (copies.into_iter())
+        .filter(|other| other.shard_id == copy.shard_id)
+        .filter_map(|other| other.took_over.as_ref());
+    proofs.find(|kept| within(kept)).map(|kept| &kept.followed)
 }
 
 /// The position in the followed log that a copy needs to hold every row of

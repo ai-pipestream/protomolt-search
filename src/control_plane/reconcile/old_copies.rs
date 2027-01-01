@@ -85,10 +85,11 @@ impl DurableControlPlane {
         primary: &StoredReplica,
     ) -> BTreeSet<String> {
         let target = confirmed_position(primary);
-        // A copy that took the shard over and wrote no record since holds the rows of
-        // the log it followed then, as far as it had read it, and no other.
+        // A copy that took the shard over and wrote no record since, or stands where
+        // one did, holds the rows of the log followed then, as far as it was read.
         let has_all_since_its_takeover = |copy: &StoredReplica, target: &StoredLogPosition| {
-            let followed = crate::control_plane::took_over::needs(copy);
+            let copies = state.replicas.values();
+            let followed = crate::control_plane::took_over::needs_of_any(copies, copy);
             followed.is_some_and(|followed| target.has_all_of_in_log(followed, target))
         };
         let has_all = |copy: &StoredReplica| {

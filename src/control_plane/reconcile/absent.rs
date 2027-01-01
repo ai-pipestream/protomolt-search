@@ -48,6 +48,7 @@ pub(super) fn unless_held_back<'a>(
             position.with_lineage_of(target).has_all_of(target)
                 && all_of(copy, chosen)
                 && !all_of(chosen, copy)
+                && !has_all_since_a_takeover(state, chosen, copy, primary, target)
         })
     };
     let copies = state.replicas.values();
@@ -84,6 +85,28 @@ pub(super) fn unless_held_back<'a>(
         primary.node_id,
         described.join("; ")
     ))
+}
+
+/// Whether `chosen` has every row of `copy` by a takeover proof (`took_over`):
+/// `copy` took the shard over and wrote no record since, or stands where a copy
+/// did, and `chosen` has the log followed then as far as it was read; or the
+/// primary did so, `chosen` has what that one followed, and `copy` has no record
+/// past the primary's last report.
+fn has_all_since_a_takeover(
+    state: &StoredState,
+    chosen: &StoredReplica,
+    copy: &StoredReplica,
+    primary: &StoredReplica,
+    target: &StoredLogPosition,
+) -> bool {
+    use crate::control_plane::took_over::{needs, needs_of_any};
+    let Some(position) = chosen.log_position.as_ref() else {
+        return false;
+    };
+    let has = |followed: &StoredLogPosition| position.has_all_of_in_log(followed, target);
+    let within_the_primary = (copy.log_position.as_ref())
+        .is_some_and(|it| target.has_all_of_in_log(it, target));
+    needs_of_any(state.replicas.values(), copy).is_some_and(has) || within_the_primary && needs(primary).is_some_and(has)
 }
 
 fn is_emptied(state: &StoredState, copy: &StoredReplica) -> bool {

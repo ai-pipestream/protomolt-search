@@ -207,7 +207,10 @@ impl DurableControlPlane {
         let held = state.replicas.get(&key);
         let is_of_an_earlier_primary = held.is_some_and(|it| it.is_of_an_earlier_primary);
         let log_position = Self::position_of(&state, &replica, &request.node_id);
-        let took_over = super::took_over::after_report(held, log_position.as_ref());
+        // Of the report as the node sent it: the plane keeps of the logs it took in only
+        // those another copy stands in, which can leave out the one it followed.
+        let reported = replica.log_position.clone().map(StoredLogPosition::from);
+        let took_over = super::took_over::after_report(held, reported.as_ref());
         state.replicas.insert(
             key,
             StoredReplica {

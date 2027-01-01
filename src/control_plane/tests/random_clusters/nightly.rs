@@ -27,3 +27,33 @@ fn no_listed_removal_takes_the_last_copy_of_a_row_in_many_more_clusters() {
         }
     });
 }
+
+#[test]
+#[ignore = "temporary"]
+fn zz_range() {
+    let next = AtomicU64::new(0);
+    let counts = std::sync::Mutex::new((0u64, 0u64, 0u64, Vec::new(), 0u64));
+    std::thread::scope(|scope| {
+        for _ in 0..AT_ONCE {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let list: Vec<u64> = std::env::var("ZZSEEDS").map(|v| v.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or_default();
+                let seed = if list.is_empty() { i } else if (i as usize) < list.len() { list[i as usize] } else { return };
+                if seed >= LAST {
+                    return;
+                }
+                match std::panic::catch_unwind(|| played(seed)) {
+                    Ok(c) => {
+                        let mut it = counts.lock().unwrap();
+                        it.0 += 1;
+                        it.1 += u64::from(c.waited_for_an_unproven_takeover.get() > 0);
+                        it.2 += u64::from(c.waited_past_the_takeover.get() > 0);
+                    }
+                    Err(_) => counts.lock().unwrap().3.push(seed),
+                }
+            });
+        }
+    });
+    let it = counts.into_inner().unwrap();
+    println!("ZZRANGE played {} unproven-seeds {} past-seeds {} other-copy-seeds {} failed {:?}", it.0, it.1, it.2, it.4, it.3);
+}

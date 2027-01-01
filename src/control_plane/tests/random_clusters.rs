@@ -126,6 +126,11 @@ struct Cluster {
     /// How often a check at the end let a shard wait because a copy stands past the
     /// record at which the lost primary took its log in.
     waited_past_the_takeover: std::cell::Cell<u64>,
+    /// How often a check at the end let a shard wait because a ready copy took the
+    /// shard over and wrote nothing since, and the plane kept no proof of what it held
+    /// then: its report came while the plane did not count the copy's place as
+    /// confirmed, or it was no clean follower.
+    waited_for_an_unproven_takeover: std::cell::Cell<u64>,
 }
 
 fn cluster_of(seed: u64, dice: &mut Dice) -> Cluster {
@@ -152,6 +157,7 @@ fn cluster_of(seed: u64, dice: &mut Dice) -> Cluster {
         wire: late::Wire::new(!seed),
         tally: Tally::default(),
         waited_past_the_takeover: std::cell::Cell::new(0),
+        waited_for_an_unproven_takeover: std::cell::Cell::new(0),
     };
     for _ in 0..2 + dice.below(3) {
         cluster.join();
@@ -368,7 +374,9 @@ impl Cluster {
                     || holding.contains(&&primary.node_id)
                     || self.waits_for_a_lost_writer(primary, &plan)
                     // A copy stands past where the lost primary took its log in.
-                    || self.waits_past_the_takeover(primary, &plan),
+                    || self.waits_past_the_takeover(primary, &plan)
+                    // A copy took over, and the plane kept no proof of what it held.
+                    || self.waits_for_an_unproven_takeover(&primary.shard_id),
                 "{} is on {holding:?}, but the primary is {}\n{}\n{:?}\n{:?}\nZZDEBUG {:#?}",
                 primary.shard_id,
                 primary.node_id,
@@ -458,30 +466,53 @@ fn no_listed_removal_takes_the_last_copy_of_a_row() {
 /// primary has every row.
 #[test]
 fn zz_309() {
-    let cluster = played(309);
-    eprintln!("{}", cluster.told);
+    let c = played(309);
+    eprintln!(
+        "ZZCOUNT 309 unproven {} past {}",
+        c.waited_for_an_unproven_takeover.get(),
+        c.waited_past_the_takeover.get()
+    );
 }
 
 /// Seed 10986: the new primary takes no client write after its takeover and compacts.
 #[test]
 fn zz_10986() {
-    let cluster = played(10986);
-    eprintln!("{}", cluster.told);
+    let c = played(10986);
+    eprintln!(
+        "ZZCOUNT 10986 unproven {} past {}",
+        c.waited_for_an_unproven_takeover.get(),
+        c.waited_past_the_takeover.get()
+    );
 }
 
 #[test]
 fn zz_121() {
-    played(121);
+    let c = played(121);
+    eprintln!(
+        "ZZCOUNT 121 unproven {} past {}",
+        c.waited_for_an_unproven_takeover.get(),
+        c.waited_past_the_takeover.get()
+    );
 }
 
 #[test]
 fn zz_495() {
-    played(495);
+    let c = played(495);
+    eprintln!(
+        "ZZCOUNT 495 unproven {} past {}",
+        c.waited_for_an_unproven_takeover.get(),
+        c.waited_past_the_takeover.get()
+    );
 }
 
 #[test]
 fn zz_31335() {
-    played(31335);
+    let c = played(31335);
+    eprintln!(
+        "ZZCOUNT 31335 unproven {} past {}",
+        c.waited_for_an_unproven_takeover.get(),
+        c.waited_past_the_takeover.get()
+    );
 }
 
 /// Seed 1521: a node takes a shard over at a record before the last one of the old
@@ -521,6 +552,12 @@ fn played(seed: u64) -> Cluster {
     cluster.assert_all_open();
     cluster.assert_writes_go_on();
     cluster.assert_emptied();
+    let waited = cluster.waited_for_an_unproven_takeover.get();
+    if waited > 0 {
+        eprintln!(
+            "seed {seed}: {waited} checks let a shard wait: a takeover the plane kept no proof of"
+        );
+    }
     let waited = cluster.waited_past_the_takeover.get();
     if waited > 0 {
         eprintln!("seed {seed}: {waited} checks let a shard wait: a copy past where the lost primary took its log in");

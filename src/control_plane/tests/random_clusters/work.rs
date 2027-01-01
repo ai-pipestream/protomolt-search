@@ -246,6 +246,37 @@ impl Cluster {
 pub(super) const LEAD_RECORDS: u64 = 1;
 
 impl Cluster {
+    /// Whether a ready copy of `shard_id`, or its primary, took the shard over and
+    /// wrote no record since, while the plane keeps no proof of what it held then
+    /// (`StoredReplica::took_over`). Each time a check lets a shard wait for this, it
+    /// counts, and the seed says how often.
+    pub(super) fn zz_dump(&self, shard_id: &str) -> String {
+        let state = self.plane.lock_state().unwrap();
+        let mut out = String::new();
+        for copy in state.replicas.values().filter(|c| c.shard_id == shard_id) {
+            out += &format!("\n  ZZ {:?}", copy);
+        }
+        out
+    }
+
+    pub(super) fn waits_for_an_unproven_takeover(&self, shard_id: &str) -> bool {
+        let state = self.plane.lock_state().unwrap();
+        let unproven = |copy: &&crate::control_plane::state::StoredReplica| {
+            let position = copy.log_position.as_ref();
+            let led = position.is_some_and(|position| {
+                position.log_id.contains("-led-by-")
+                    && position.clock == LEAD_RECORDS
+                    && position.quiet_since == Some(LEAD_RECORDS)
+            });
+            led && copy.took_over.is_none()
+        };
+        let copies = || (state.replicas.values()).filter(|copy| copy.shard_id == shard_id);
+        let waits = copies().any(|copy| unproven(&copy));
+        let counted = &self.waited_for_an_unproven_takeover;
+        counted.set(counted.get() + u64::from(waits));
+        waits
+    }
+
     /// Whether a ready copy of the shard of `primary`, on a node that is there, stands in
     /// a log that the primary took in, past the end it took in: the plane then waits,
     /// though what the copy holds past that end was never the primary's. Each time

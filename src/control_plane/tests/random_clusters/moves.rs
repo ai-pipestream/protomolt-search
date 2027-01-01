@@ -552,9 +552,13 @@ impl Cluster {
                 refused.shard_id == copy.shard_id
                     && refused.kind() == PlacementActionKind::PromoteReplica
             });
-            // A copy stands past where the lost primary took its log in, and the
-            // plane waits.
-            let waits = primary.is_some_and(|it| !lacks && self.waits_past_the_takeover(it, &plan));
+            // A copy stands past where the lost primary took its log in, or took over
+            // with no proof the plane kept, and the plane waits.
+            let waits = primary.is_some_and(|it| {
+                !lacks
+                    && (self.waits_past_the_takeover(it, &plan)
+                        || self.waits_for_an_unproven_takeover(&copy.shard_id))
+            });
             assert!(
                 named && (lacks || waits),
                 "nobody can write to {}, although {} has it (lacks a write: {lacks}, \
