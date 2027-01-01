@@ -37,6 +37,7 @@ mod maintenance;
 mod manifest;
 mod open;
 mod opened;
+mod pending;
 mod record_offline;
 pub(crate) mod rewrite_proof;
 mod row_update;
@@ -68,6 +69,7 @@ pub use manifest::{
     IntColumnSummary, NumericColumnSummary, PartitionRange, SegmentArtifact, SegmentBinding,
     SegmentMetadata, SegmentSetManifest, SegmentSourceOwner, SegmentSummary, UintColumnSummary,
 };
+use pending::PendingPublication;
 pub use record_offline::{record_embedding_offline, OfflineRecord, RecordedEmbedding, Recording};
 pub use rewrite_proof::{
     proof_batch_rows_for_budget, BATCH_ROW_BYTES, CERTIFICATE_FORMAT, DEFAULT_PROOF_BATCH_ROWS,
@@ -219,7 +221,7 @@ pub struct SegmentCatalog {
     root: PathBuf,
     current: Arc<RwLock<Arc<OpenedSegmentSet>>>,
     update: Arc<Mutex<()>>,
-    pending_publication: Arc<Mutex<Option<SegmentSetManifest>>>,
+    pending_publication: Arc<PendingPublication>,
     expected_manifest: Arc<Mutex<Option<SegmentSetManifest>>>,
     /// How every snapshot this catalog publishes serves vector images.
     load: VectorLoad,
