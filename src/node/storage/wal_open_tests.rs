@@ -110,6 +110,16 @@ fn append_row(
     text: String,
     vector: Option<Vec<f32>>,
 ) -> Result<(), Status> {
+    append_keyed_row(node, text, vector, None)
+}
+
+/// [`append_row`] with the key the row is routed by.
+fn append_keyed_row(
+    node: &NodeServiceImpl,
+    text: String,
+    vector: Option<Vec<f32>>,
+    stable_routing_key: Option<Vec<u8>>,
+) -> Result<(), Status> {
     let spec = body_spec();
     let analyzed = crate::analyzer::analyze_document_native(&text, Some(&spec)).unwrap();
     let document = MaterializedDocument {
@@ -120,7 +130,7 @@ fn append_row(
         },
         analyzed,
         vector,
-        stable_routing_key: None,
+        stable_routing_key,
     };
     let mut guard = write_shard(&node.state);
     node.apply_document_locked(&mut guard, document, &mut 0, &mut 0)

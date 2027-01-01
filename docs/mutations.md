@@ -101,13 +101,16 @@ The shape is the live reshard's, in one process:
    to finish. Ingest commits, deletes, replacements, binding changes and
    public flushes await shared permits asynchronously. Reads and analysis
    can continue. Prepare the remaining tail without the live shard's write lock.
-   Acquire the write lock, fsync the live WAL, and verify its generation and
-   high watermark still match the prepared tail. If writes advanced the WAL,
-   release the lock and prepare the new records before retrying (16 attempts,
-   then refuse with "writes outpace compaction"). A generation change aborts.
-   Once caught up, fsync the shadow, write the commit marker, move the rewritten
-   generation into `<index>.wal/`, swap `segments.json`, swap the state, bump the stats epoch, and
-   release both locks and the reservation. Analysis never runs under the live
+   Fsync the live WAL and the shadow, then acquire the write lock and verify
+   that the WAL's generation and high watermark still match the prepared tail.
+   If writes advanced the WAL, release the lock and prepare the new records
+   before retrying (16 attempts, then refuse with "writes outpace compaction").
+   A generation change aborts. Once caught up, release the lock and, with the
+   shard open for searches, write the commit marker, move the rewritten
+   generation into `<index>.wal/` and swap `segments.json`. Acquire the lock
+   again, verify the WAL once more, swap the state, bump the stats epoch, and
+   release both locks and the reservation; a WAL that moved in between rolls the
+   files back instead. Neither the disk nor analysis is waited for under the live
    shard's write lock. Queries that
    snapshotted the old state finish on it.
 6. **Closing flush.** The call then runs `Flush`, which writes the new
@@ -402,7 +405,7 @@ as un-flushed ingest always is. The work directory is left for inspection
 after a rollback, until the next compaction clears it.
 
 The cutover keeps the live-docs sidecar it found as
-`<index>.live.pre-compact`, a hard link taken under the shard's write lock:
+`<index>.live.pre-compact`, a hard link taken under the seal lock:
 every flush of the new generation replaces the sidecar by rename for that
 generation's rows, and the link keeps the bytes the rollback puts back.
 Without a sidecar to keep, the rollback removes any a flush wrote since. The
@@ -426,7 +429,8 @@ nothing reads and a run under another process id leaves alone.
 
 A crash can also leave the marker's own bytes beside its final name, as
 `<index>.compact-commit.tmp-<pid>`: a cutover writes them there before it takes
-the shard's write lock, and renames them under it. Without a marker under the
+the shard's write lock, and renames them once its checks under it have passed.
+Without a marker under the
 final name nothing reads them, and the next open serves the generation the run
 would have replaced, with every row and delete a Flush acked. That open removes
 the file, unless a run at work holds the file's lock.
@@ -487,20 +491,29 @@ verification: it has no durable settlement record for that failure.
   the dense image (or staged segments) and the rewritten WAL generation
   until cutover, and the old image, catalog entries, and WAL generation stay
   until the commit retires them (the WAL generation stays until archived).
-- Under the shard's write lock the cutover checks that the live WAL has not
-  moved past the clock it is synced through and that the copies a rollback
-  restores still match, then lands the marker, moves the rewritten WAL
-  generation into place, publishes the manifest and swaps the state. That is
-  four file or directory syncs with a WAL (the marker's directory, the WAL
-  directory, the manifest and its directory) and three without. They stay
-  under the lock because each has to be durable before the next step, and
-  because a flush that saw the marker with no cutover pending would refuse.
-  Everything else is synced before the lock: the live WAL, the shadow's WAL,
-  the sidecar's hard link, the manifest copy and the marker's own bytes. No
-  records or analysis run under the lock; all post-cutoff records are applied
-  during unlocked tail preparation and reported in `tail_records_applied`,
-  with the lock's duration in `write_lock_ms`. The concurrent-write fixture
-  refuses lock holds above 500 ms.
+- The cutover holds the shard's write lock twice, for a moment each, and never
+  while it waits for the disk. First it checks that the live WAL has not moved
+  past the clock it is synced through and that the copies a rollback restores
+  still match, and notes in the shard that a cutover is under way. With the
+  lock free it then lands the marker, moves the rewritten WAL generation into
+  place and publishes the manifest: four file or directory syncs with a WAL
+  (the marker's directory, the WAL directory, the manifest and its directory)
+  and three without, each durable before the next step. Searches go on with
+  the old rows meanwhile, whose files stay until the commit. Under the lock
+  again it checks the WAL, the fences and, without a WAL, the catalog and its
+  overlay once more, and swaps the state. If something changed, it rolls back
+  with the lock free and answers `ABORTED` or the fence's refusal. Everything
+  else is synced before: the live WAL, the shadow's WAL, the sidecar's hard
+  link, the manifest copy and the marker's own bytes.
+- Writes wait from the last tail preparation to the swap, or to the end of the
+  rollback, at the mutation gate; seals, exports and snapshot installs wait at
+  the seal lock. What needs neither goes by the note in the shard: the last
+  step of a flush waits, as does a split that wants the log's files, and a WAL
+  read is refused as it is until the closing flush.
+- No records or analysis run under the lock; all post-cutoff records are
+  applied during unlocked tail preparation and reported in
+  `tail_records_applied`. `write_lock_ms` is the time of both holds together,
+  without any sync.
 - The closing flush costs what any flush on the layout costs: a segmented
   flush seals the tail rows into one small segment and rewrites the
   whole-shard FP32 sidecar. It is reported apart from the lock hold.
@@ -515,9 +528,9 @@ verification: it has no durable settlement record for that failure.
   itself sits at the vector's id in the new generation.
 
 `tests/compaction.rs` pins all of it on both layouts: a concurrent writer
-whose calls complete in a fraction of the run, the lock bound, tail records
-applied, the work directory and the old generation gone, a second quiescent
-compaction ending with no tombstones, every read path (lexical, dense,
+whose calls complete in a fraction of the run, tail records applied, the work
+directory and the old generation gone, a second quiescent compaction ending
+with no tombstones, every read path (lexical, dense,
 hybrid, facets, sorted browse, fetch, parents) bitwise equal by stable text
 to a shard built fresh from the final set, a reopen from disk, the rewritten
 generation replaying to the same shard, the cursor and stale-generation
