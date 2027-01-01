@@ -50,24 +50,26 @@ async fn the_page_in_hand_is_served_when_the_search_for_more_gives_no_answer() {
         ..Default::default()
     };
     let coordinator = coordinator.with_limits(limits);
-    let calls = || fleet[0].faults.calls("StreamSearch");
+    // One shard has every fault, and the calls are counted there. A search ends
+    // with its fault, and the calls it made to other shards can arrive later,
+    // in the middle of the next search, or not at all.
+    let faulty = &fleet[1].faults;
+    let calls = || faulty.calls("StreamSearch");
     for strict in [false, true] {
         let first = page_of(&coordinator, "", strict).await.unwrap();
         assert_eq!(rows_before_cursor(&first), 0);
         let before = calls();
-        fleet[1]
-            .faults
-            .refuse_after("StreamSearch", 1, Code::Unavailable);
+        faulty.refuse_after("StreamSearch", 1, Code::Unavailable);
         let lost = page_of(&coordinator, &first.next_cursor, strict)
             .await
             .unwrap();
-        fleet[1].faults.heal();
+        faulty.heal();
         assert_in_hand(&lost, "a shard refused the search for more");
         assert_eq!(calls() - before, 2, "the page was searched again");
 
         let before = calls();
         let stall = tokio::time::sleep(Duration::from_secs(12));
-        fleet[2].faults.change_after("StreamSearch", 1, stall);
+        faulty.change_after("StreamSearch", 1, stall);
         let began = Instant::now();
         let late = page_of(&coordinator, &first.next_cursor, strict)
             .await
@@ -77,7 +79,7 @@ async fn the_page_in_hand_is_served_when_the_search_for_more_gives_no_answer() {
         assert_eq!(calls() - before, 2, "the page was searched again");
         assert!(waited < Duration::from_secs(11), "{waited:?}");
         assert_eq!(late.hits, lost.hits);
-        while !fleet[2].faults.changed() {
+        while !faulty.changed() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
