@@ -332,3 +332,65 @@ async fn a_deleted_row_in_the_log_counts_as_deleted() {
         remove_shard(&config);
     }
 }
+
+/// Rows that come back from the log have the keys they were sent with, those with a
+/// vector and no document too, before and after they seal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_back_from_the_log_have_their_routing_keys() {
+    let keys = [Some(b"first".to_vec()), None, Some(b"third".to_vec())];
+    for documents in [true, false] {
+        let config = shard_config("kept-keys", 0);
+        let node = NodeServiceImpl::new(Some(fresh_index()), config.clone());
+        for (row, key) in (0u64..).zip(&keys) {
+            let vector = crate::harness::unit_vectors(1, DIM, row);
+            if documents {
+                let text = format!("row{row} common");
+                append_keyed_row(&node, text, Some(vector), key.clone()).unwrap();
+            } else {
+                let model = crate::harness::TEST_MODEL;
+                let batch = AddVectorsRequest::vectors_only(vector, DIM as u32, model);
+                node.apply_batch(batch, key.clone()).unwrap();
+            }
+        }
+        let index_path = config.index_path.clone().unwrap();
+        let full = |_: &NodeServiceImpl| Err("no space left".into());
+        segment_staging_hook::install_at(Point::FlushSynced, index_path, full);
+        assert_eq!(node.flush_before_exit().await.kept, Ok(()));
+        drop(node);
+        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+        node.rows_restored().await.unwrap();
+        for sealed in [false, true] {
+            if sealed {
+                node.flush_index().unwrap();
+            }
+            let guard = read_shard(&node.state);
+            let shard = guard.bm25.as_ref().unwrap();
+            for (row, key) in (0..).zip(&keys) {
+                let held = shard.routing_key(row);
+                assert_eq!(held, key.as_deref(), "{documents} {sealed} row {row}");
+            }
+        }
+        drop(node);
+        remove_shard(&config);
+    }
+}
+
+/// A log of an earlier version can name one key with a row's document and another
+/// with its vector. The row keeps the first then, and only a client is refused.
+#[test]
+fn a_row_keeps_its_first_routing_key_when_its_log_names_two() {
+    let (config, node) = wal_shard_at("two-keys", 0);
+    append_keyed_row(&node, "row0 common".into(), None, Some(b"first".to_vec())).unwrap();
+    let model = crate::harness::TEST_MODEL;
+    let batch = AddVectorsRequest::vectors_only(vec![0.5; DIM], DIM as u32, model);
+    let other = || Some(b"other".to_vec());
+    let refused = node.apply_batch(batch.clone(), other()).unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{refused}");
+    let mut guard = write_shard(&node.state);
+    node.apply_batch_locked(&mut guard, batch, other()).unwrap();
+    let held = guard.bm25.as_ref().unwrap().routing_key(0);
+    assert_eq!(held, Some(b"first".as_slice()));
+    drop(guard);
+    drop(node);
+    remove_shard(&config);
+}

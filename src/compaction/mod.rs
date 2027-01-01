@@ -8,6 +8,7 @@
 mod cutover;
 mod from_segments;
 mod preflight;
+mod publish;
 mod recovery;
 mod rollback;
 mod settlement;

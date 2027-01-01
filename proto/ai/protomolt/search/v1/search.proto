@@ -1435,8 +1435,10 @@ message CompactShardResponse {
   // catalog without a WAL): the post-cutoff rows the catch-up sealed
   // into the live catalog, which the cutover carried over.
   uint64 tail_records_applied = 4;
-  // Wall time the cutover held the shard's write lock, in milliseconds:
-  // the WAL fence, the marker, the renames, and the state swap.
+  // Wall time the cutover held the shard's write lock, in milliseconds: the
+  // checks before it publishes, and the checks and the state swap after. It
+  // waits for the disk in between, without the lock, so a slow disk does not
+  // show here.
   uint64 write_lock_ms = 6;
   // The rewritten full-history WAL generation the shard logs to after
   // the cutover; the superseded generation stays on disk as history.
@@ -6914,9 +6916,19 @@ message QueryRequest {
   // even if the old boundary's id and score still match. No historical index
   // image is retained by the cursor.
   //
-  // Depth rules: a single-leaf query pages by fetching deeper (its
-  // order is depth-independent by the exact top-k prefix property),
-  // capped by max_k. A composite pages WITHIN its fixed selection_k
+  // Depth rules: a single-leaf query pages by fetching deeper, capped by
+  // max_k. An exact leaf's order is depth-independent (the exact top-k
+  // prefix property). A graph walk's is not: the deeper search of a later
+  // page can find a row that ranks before the boundary and that the earlier
+  // page missed. Such a row is as a rule on no page; the page says so with
+  // `QueryResponse.rows_before_cursor` and
+  // QUERY_ISSUE_REASON_ROWS_BEFORE_CURSOR, and is searched again that much
+  // deeper so that it still holds its k rows. When that search gives no
+  // answer, or the request's time does not allow it, the page is served
+  // short, with its cursor. A walk can also fail to find the boundary's own
+  // row again: the page of a dense leaf then starts at the place that row
+  // has in the order, by its score. A composite pages WITHIN its
+  // fixed selection_k
   // candidate set — the fusion strategies' orders are depth-dependent
   // (RRF ranks, blend normalization, the cascade gate), so the pool is
   // never silently deepened; an exhausted pool refuses and names
@@ -7524,8 +7536,11 @@ message QueryResponse {
   // echo the contract requires, in executable terms.
   string executed = 3;
   // Resume token for the next page (QueryRequest.cursor). Empty when
-  // this page was short of k — there is provably nothing after it at
-  // the served depth.
+  // this page was short of k and the search behind it came back short
+  // of the depth it was asked for — there is provably nothing after it
+  // at the served depth. A page short of k that has a cursor is not the
+  // end of its list: rows found before the cursor took its places
+  // (`rows_before_cursor`), and the next page goes on after it.
   string next_cursor = 4;
   // Phase timings, present exactly when the request set `profile`.
   QueryProfile profile = 5;
@@ -7561,7 +7576,8 @@ message QueryResponse {
   // and `timed_out` of `coverage`, and each issue's `reason`, `stage` and
   // `shard` are disclosed under every authority; `shard_stats` and an
   // issue's `target`, `detail` and `rows_retained` are execution details.
-  // `next_cursor` is minted only when `status` is SUCCESS.
+  // `next_cursor` is minted when `status` is SUCCESS, and on a WARN page
+  // whose issues all leave it complete (docs/query-status.md).
   QueryStatus status = 14;
   QueryCoverage coverage = 15;
   repeated QueryIssue issues = 16;
@@ -7569,6 +7585,23 @@ message QueryResponse {
   // What each term prefix of the request expanded to, a prefix of a clause
   // or a boost included (docs/prefix-terms.md).
   repeated PrefixExpansion prefix_expansions = 18;
+  // On a page asked for with a cursor: how many more rows this page's
+  // search holds before the cursor's boundary than the search that minted
+  // the cursor did (groups, under a collapse). They rank before this page,
+  // and as a rule they are on no page of the list. The count is the
+  // difference of two ranks: a row that one page's search lost and a later
+  // one found again counts again, so over a list the counts can add up to
+  // more than the rows no page gave. And to fewer: a search that lost one
+  // row before the boundary and found another has the boundary at the same
+  // rank, so the count is zero though a row was passed over. A count of
+  // zero on a search that is not exact is therefore no proof that the
+  // list left out nothing. Always zero on a first page and whenever the
+  // selection is exact; a graph walk that goes deeper for a later page can
+  // find such rows. The server keeps no list of the rows it gave, so it counts
+  // them and cannot name them: a new first page that asks for more rows is
+  // a new search that may hold them. With a count above zero the answer
+  // carries QUERY_ISSUE_REASON_ROWS_BEFORE_CURSOR.
+  uint32 rows_before_cursor = 19;
 }
 
 // One collapse group (QueryRequest.collapse).
@@ -8884,6 +8917,13 @@ message ShardReplicaState {
   // anew. Unset while the copy waits for its first image, from a node without a
   // log, and from one that does not know the field: nothing can be said of those.
   optional string first_log_id = 25;
+  // How many rows the copy has as a whole, with document and vector, past its
+  // log_position: those of a round of catching up that was cut off. They show
+  // nothing about the other records of that round, a delete for one, so they
+  // don't move the position. Of copies at the same place in one log the plane
+  // promotes the one with the most of them, also when it is about to be removed
+  // or its node is being emptied.
+  uint64 rows_past_position = 26;
   // The node turned the primary's image down and keeps this copy's rows, because they
   // can hold records that the image lacks (its log is apart from the primary's, or one
   // the primary's log no longer names). The copy is not ready until an image goes in or
@@ -8891,6 +8931,13 @@ message ShardReplicaState {
   // lacks to another node, and names this one with give-up-copy. A copy that is not
   // ready for another reason, such as one that is still catching up, leaves it false.
   bool keeps_its_rows = 27;
+  // How many documents, vectors and deletes the copy has past its log_position, each
+  // counted as one: those of a round of catching up that was cut off, also where they
+  // make no whole row. All copies read the log in one order, so of copies at the same
+  // place the one with more of them has what the others have. They decide between copies
+  // with as many rows_past_position, in the same cases. 0 from a node that does not know
+  // the field: such a copy can be passed over though it has more.
+  uint64 parts_past_position = 30;
 }
 
 // A position in a shard's write-ahead log. Two positions compare only

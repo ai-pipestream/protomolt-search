@@ -8,7 +8,8 @@ use crate::node::{Bm25Shard, NodeServiceImpl, ShardState};
 use crate::vector::VectorIndex;
 use crate::wal::ClockedTail;
 
-use super::shadow::compacted_wal;
+use super::publish::Serving;
+use super::shadow::{compacted_wal, LogEnd};
 use super::staged_commit::StagedCommit;
 use super::{
     Analyze, Preflight, Shadow, CUTOVER_RETRIES, MAX_TAIL_PASSES, REPORT_TAIL_PASSES,
@@ -42,7 +43,8 @@ impl NodeServiceImpl {
 
         // Reserve commits before taking the seal lock, matching Flush's
         // order. Writers wait asynchronously while analysis and reads can
-        // still run. The state lock is held only for the final fence/swap.
+        // still run. The state lock is held only for the last checks and the
+        // swap, not while the disk works.
         let _mutation = self.mutation_gate.blocking_write();
         let _seal = self.seal_lock.lock().expect("seal lock poisoned");
         let mut attempt = 0usize;
@@ -60,7 +62,7 @@ impl NodeServiceImpl {
             // watermark retry retains the same precedence as before.
             let commit = flush_shadow(shadow)
                 .and_then(|()| self.note_log_before(pre, shadow, watermark))
-                .and_then(|()| install::stage_commit(pre, shadow));
+                .and_then(|log_end| Ok((install::stage_commit(pre, shadow)?, log_end)));
             #[cfg(test)]
             super::segment_staging_hook::run(
                 super::segment_staging_hook::Point::CommitStaged,
@@ -70,7 +72,8 @@ impl NodeServiceImpl {
             .map_err(|error| Status::internal(format!("staged commit hook: {error}")))?;
             let mut guard = crate::node::write_shard(&self.state);
             let started = Instant::now();
-            let Some(commit) = current_commit(&mut guard, pre, watermark, commit)? else {
+            let Some((commit, log_end)) = current_commit(&mut guard, pre, watermark, commit)?
+            else {
                 drop(guard);
                 if attempt >= CUTOVER_RETRIES {
                     return Err(Status::resource_exhausted(format!(
@@ -82,11 +85,12 @@ impl NodeServiceImpl {
             };
             self.check_ingest_fence()?;
             guard.check_not_half_installed()?;
-            let previous = self.install(pre, shadow, commit, &mut guard)?;
-            let held = started.elapsed().as_millis() as u64;
+            let serving = Serving::until_the_swap(&mut guard)?;
             drop(guard);
+            let checked = started.elapsed();
+            let (previous, swapped) = self.install(pre, shadow, commit, &serving, &log_end)?;
             drop(previous);
-            return Ok((held, passes));
+            return Ok(((checked + swapped).as_millis() as u64, passes));
         }
     }
 
@@ -202,17 +206,20 @@ impl NodeServiceImpl {
 
 /// The staged commit, once the write lock is held and nothing has moved
 /// under it: the log ends at `watermark`, through which it is synced
-/// already, and the commit's copies are still what a rollback restores.
+/// already, it has taken in no other log since, and the commit's copies are
+/// still what a rollback restores.
 /// `None` when the cutover has to prepare again.
 fn current_commit(
     guard: &mut ShardState,
     pre: &Preflight,
     watermark: u64,
-    commit: Result<StagedCommit, Status>,
-) -> Result<Option<StagedCommit>, Status> {
-    if compacted_wal(guard, pre)?.high_watermark() != watermark {
+    commit: Result<(StagedCommit, LogEnd), Status>,
+) -> Result<Option<(StagedCommit, LogEnd)>, Status> {
+    let wal = compacted_wal(guard, pre)?;
+    if wal.high_watermark() != watermark {
         return Ok(None);
     }
-    let commit = commit?;
-    Ok(commit.is_current()?.then_some(commit))
+    let (commit, log_end) = commit?;
+    let is_current = log_end.is_current(wal) && commit.is_current()?;
+    Ok(is_current.then_some((commit, log_end)))
 }

@@ -123,6 +123,7 @@ fn seal_child_catalog(
     }
     image.exact_vector_path = root;
     image.bm25_path = None;
+    image.routing_keys.clear();
     image.multi_res_path = None;
     Ok(())
 }
@@ -292,6 +293,11 @@ impl StagedFiles {
                 let path = sibling(&image.vector_path, ".documents.bm25");
                 let mut store = empty_store(manifest, layers)?;
                 store.set_binding(binding.cloned());
+                for (row, parent) in (0u32..).zip(&image.row_parent_ids) {
+                    if let Some(key) = image.routing_keys.get(parent) {
+                        store.set_routing_key(row, key)?;
+                    }
+                }
                 store
                     .save(&path)
                     .map_err(|error| format!("write {}: {error}", path.display()))?;

@@ -163,6 +163,48 @@ fn the_caught_up_replica_furthest_along_is_promoted() {
     assert!(plan.refused_actions.is_empty());
 }
 
+/// The replicas on b, c and d stand at clocks with so many whole rows past them. Of those
+/// furthest along the one with the most takes over, whatever its name is.
+#[test]
+fn of_copies_at_one_place_the_one_with_more_rows_past_it_is_promoted() {
+    for (copies, best) in [
+        ([(15, 0), (15, 3), (15, 2)], "c"),
+        ([(15, 3), (15, 0), (15, 3)], "b"),
+        ([(16, 0), (15, 3), (16, 1)], "d"),
+    ] {
+        let plane = plane();
+        let primary = register(&plane, "a", "http://a", "az-a", 100);
+        report_at(
+            &plane,
+            &primary,
+            ShardReplicaRole::Primary,
+            15,
+            (1, 15),
+            100,
+        )
+        .unwrap();
+        for (node, (clock, rows_past_position)) in ["b", "c", "d"].into_iter().zip(copies) {
+            let lease = register(&plane, node, &format!("http://{node}"), "az-b", 100);
+            let mut copy = replica_state("s0", ShardReplicaRole::Replica, 15, 1, 0..=u64::MAX);
+            copy.log_position = Some(LogPosition {
+                wal_generation: 1,
+                clock,
+                log_id: "log-a".into(),
+                ..Default::default()
+            });
+            copy.rows_past_position = rows_past_position;
+            report_replica(&plane, &lease, copy, 100);
+            renew(&plane, &lease, 5_000);
+        }
+        let (plan, _) = plane.reconcile(false, AFTER_PRIMARY_LEASE).unwrap();
+        assert_eq!(
+            role_of(&plan, best),
+            ShardReplicaRole::Primary as i32,
+            "{copies:?}"
+        );
+    }
+}
+
 /// `e` is in a later generation of the log than the primary last reported: the
 /// primary may have compacted after that report, and confirmed records that
 /// only `e` has read. No copy is chosen over it, however far `d` has caught up.

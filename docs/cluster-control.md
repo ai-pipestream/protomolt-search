@@ -767,7 +767,10 @@ on it. Its report says why (`keeps_its_rows`): the plane then plans no image for
 gives the copy that the shard lacks to another node, and names it in
 `refused_actions` with the command that frees its node. Once the primary's log
 covers the copy again, as when the right backup goes in after a wrong one, the plane
-plans its image, and the node takes it by the same comparison. A copy that is only not
+plans its image, and the node takes it by the same comparison. A copy that still follows
+the primary needs none, as when the node it turned down had taken over for a while and
+the former primary leads again: it is a ready copy once it has read on in that
+primary's log, which refuses a copy that stands past a cut. A copy that is only not
 ready, such as one still catching up, does not say so and is waited for. Since a
 kept copy is not ready, `ForcePromoteReplica`, which takes only a ready copy, cannot
 make it the primary: if the primary is then lost for good, its rows can be kept only
@@ -842,6 +845,10 @@ A copy to a node that is itself to be emptied is called off, and the shard goes 
 another one. So is a copy to a node that has the shard closed or in its own
 configuration (`configured` in its report): that node neither replaces nor removes
 what it has.
+
+A copy that is ready follows its primary, whether its action is done, still listed or
+called off. So one that was only waiting for the last rows of the old node when the
+move was called off gets every later write, and searches can go on using it.
 
 The old node writes down the action for which it has stopped the writes,
 `<root>/moves/<shard_id>`, before it reports it. It looks at that file before the
@@ -1302,10 +1309,23 @@ promoted until it is copied from the new primary again. Of the
 qualifying replicas on active nodes, the plane sets aside each one that
 another has all of and more: in one log the one further along, across a
 compaction the one the note shows to hold all the other has. Clocks of two
-logs are never compared. Of the rest, which are alike, one with no removal
-queued wins, then the higher generation, then the lower node id. So a copy
-with more acknowledged records takes over even when its removal is queued,
-and the removal waits. When two qualifying copies stand in logs of which
+logs are never compared. Of the rest, which are alike, the one with the most
+whole rows past its position wins (`rows_past_position`: a round that was cut
+off with the old primary can have brought rows with document and vector), then
+the one with the most documents, vectors and deletes past it
+(`parts_past_position`: a document whose vector had not come, a vector whose
+document had not come, and a delete make no row whole, and the client had its
+answer for them too), then one with no removal queued, then the higher generation, then the lower node id.
+So a copy with more acknowledged records or rows takes over even when its
+removal is queued, and the removal waits. One on a node that is being emptied
+takes over too when it has more than each of them, and the emptying then moves
+the shard on. A copy on a node that is lost with the primary, or that signed on
+again without a report since, holds the takeover back when its last report had
+more records, or as many and more past them, whole rows first and then
+documents, vectors and deletes: `refused_actions` names
+it and how much more it had, and it takes over once it is back. A node from
+before one of these fields reports 0 for it, so its copy can be passed over
+until it is upgraded. When two qualifying copies stand in logs of which
 neither has all the other has, the plane chooses neither: the shard waits
 and `refused_actions` names both, until a report settles it or an operator
 forces one.
