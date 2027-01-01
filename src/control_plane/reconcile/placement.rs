@@ -503,10 +503,10 @@ fn reserve_split_ranges(
 /// log position has every record of the one the primary last reported, with as
 /// many rows, the ones that no other has all of and more ([`has_all_of`]; two
 /// logs compare only over a compaction that made the one from the other).
-/// Among those, which are alike, one that `stays` (no removal of it is
-/// queued) before one that is to go, then the higher generation, then the
-/// lower node id. Copies in two logs of which neither has all of the other
-/// make no choice: the refusal names them. A shard whose primary record is
+/// Among those, which are alike, the one with the most whole rows past that
+/// position, then one that `stays` (no removal of it is queued) before one that is
+/// to go, then the higher generation, then the lower node id. Copies in two logs of
+/// which neither has all of the other make no choice: the refusal names them. A shard whose primary record is
 /// gone, or stated no position, has no replica the plane can show holds its
 /// acknowledged writes.
 fn caught_up_replica<'a>(
@@ -559,7 +559,8 @@ fn caught_up_replica<'a>(
     if furthest.iter().all(alike) {
         let best = furthest.into_iter().max_by_key(|replica| {
             let node = std::cmp::Reverse(replica.node_id.clone());
-            (stays(replica), replica.generation, node)
+            let past = replica.past_its_place();
+            (past, stays(replica), replica.generation, node)
         });
         if let Some(best) = best {
             return Ok(best);
