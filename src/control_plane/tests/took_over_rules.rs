@@ -39,9 +39,56 @@ fn a_copy_that_keeps_its_rows_keeps_no_proof() {
 }
 
 /// `c` was confirmed at 10 of "x" and took "x" in only up to 9: the place it names
-/// is before what the plane knows it had, so it proves nothing.
+/// is before what the plane knows it had, so it proves nothing. `d` stands at 9
+/// with as many rows (the record at 10 is a delete), and lacks that record.
 #[test]
 fn a_log_taken_in_before_the_confirmed_place_keeps_no_proof() {
-    let lost = first_loss(in_memory(), 10, 10);
+    let plane = in_memory();
+    let a = register(&plane, "a", "http://a", "a", 100);
+    report_replica(&plane, &a, state(PRIMARY, 10, at("x", 10, &[], None)), 100);
+    let c = register(&plane, "c", "http://c", "c", 100);
+    report_replica(&plane, &c, state(REPLICA, 10, at("x", 10, &[], None)), 100);
+    let d = register(&plane, "d", "http://d", "d", 100);
+    report_replica(&plane, &d, state(REPLICA, 10, at("x", 9, &[], None)), 100);
+    renew(&plane, &c, 5_000);
+    renew(&plane, &d, 5_000);
+    let (plan, _) = plane.reconcile(false, 10_101).unwrap();
+    assert_eq!(
+        primary_of(&plan).as_deref(),
+        Some("c"),
+        "{:?}",
+        refused(&plan)
+    );
+    let lost = Lost { plane, c, d };
     waits_for_c(&lost.second_loss(&[at("y", 1, &[("x", 9)], Some(1))]));
+}
+
+/// After `c` took over and reported its log quiet at 1, the copy on `e` reports
+/// `e_at` in `c`'s log, and then `e`'s node and `c` are lost. `d` stands where `c`
+/// took over.
+fn lost_with_an_absent_copy(e_at: LogPosition) -> ClusterPlan {
+    let Lost { plane, c, d } = first_loss(in_memory(), 10, 10);
+    report_replica(&plane, &c, state(PRIMARY, 10, quiet()), 10_200);
+    let e = register(&plane, "e", "http://e", "e", 10_300);
+    report_replica(&plane, &e, state(REPLICA, 10, e_at), 10_300);
+    renew(&plane, &d, 14_000);
+    plane.reconcile(false, 20_301).unwrap().0
+}
+
+/// A copy that stands where `c` took over has nothing of its own: that it is away
+/// holds the takeover back no more than a copy in the followed log would.
+#[test]
+fn an_absent_copy_at_the_takeover_holds_nothing_back() {
+    let plan = lost_with_an_absent_copy(at("y", 1, &[("x", 10)], None));
+    let refused = refused(&plan);
+    assert_eq!(primary_of(&plan).as_deref(), Some("d"), "{refused:?}");
+}
+
+/// `c` wrote two records after its quiet report, which reached `e` and not the
+/// plane (a node from before the first-write barrier). The copy on `e` stands
+/// beyond the clock of the takeover: the proof says nothing of it, and while it is
+/// away the shard waits for it.
+#[test]
+fn an_absent_copy_past_the_takeover_clock_holds_the_takeover_back() {
+    waits_for_c(&lost_with_an_absent_copy(at("y", 3, &[("x", 10)], None)));
 }

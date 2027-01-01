@@ -1,8 +1,9 @@
 //! A round of a copy that follows ends after it applied records of its source and
-//! before it noted where it stands (`PlacedShard::cursor`): the copy holds records
-//! beyond its noted place and says how many (`parts_past_position`). When it takes
-//! the shard over, the log it names ends at that place, though the copy has more,
-//! so no copy at that place may take the shard over from it by a proof.
+//! before it noted where it stands (`PlacedShard::cursor`). The copy states the
+//! further place it holds every record up to (`FurtherPlace`), and names that place
+//! when it takes the shard over, though it still reads on from its noted one. A copy
+//! at the noted place lacks those records, so no proof may let it take the shard
+//! over from this one.
 
 use super::*;
 
@@ -23,9 +24,26 @@ impl Cluster {
         let Some(source) = self.nodes.iter().find(|it| it.lease.node_id == from) else {
             return;
         };
+        let Some(stated) = source
+            .disk
+            .get(&shard_id)
+            .and_then(|it| it.log_position.clone())
+        else {
+            return;
+        };
         let Some(source) = source.writes.get(&shard_id).filter(|it| it.log == log) else {
             return;
         };
+        // Only where the copy stands in the source's log with as many records between
+        // the two places as writes: then the further place is a clock of that log.
+        let here = node.disk[&shard_id].log_position.as_ref();
+        let behind = source.all.len().saturating_sub(read) as u64;
+        let aligned = here.is_some_and(|here| {
+            here.log_id == stated.log_id && here.clock + behind == stated.clock
+        });
+        if !aligned {
+            return;
+        }
         let more = source.all.len().saturating_sub(read).min(4);
         if more == 0 {
             return;
@@ -37,12 +55,12 @@ impl Cluster {
         let writes = node.writes.get_mut(&shard_id).unwrap();
         writes.all.extend(records);
         writes.from = Some((from, log, read + taken));
-        writes.past = true;
         self.had.note(&node_id, &shard_id, &writes.all);
         let held = node.disk.get_mut(&shard_id).unwrap();
-        held.parts_past_position += taken as u64;
+        held.tombstones += taken as u64;
+        held.log_position.as_mut().unwrap().clock += taken as u64;
         self.tell(format!(
-            "{node_id} reads {taken} of {shard_id} past its place,"
+            "{node_id} reads {taken} of {shard_id} in a round cut off,"
         ));
     }
 }

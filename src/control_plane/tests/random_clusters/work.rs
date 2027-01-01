@@ -332,15 +332,9 @@ impl Cluster {
                 // Named apart from the names of shards, so each seed plays as before.
                 let log_id = format!("log-{shard_id}-led-by-{node_id}-{}", position.took_in.len());
                 (position.log_id, position.clock) = (log_id, LEAD_RECORDS);
-                // A takeover writes no client record (`WalWriter::quiet_since`), but
-                // records read beyond the noted place are no part of what the
-                // takeover names, so the log says nothing of being quiet then
-                // (`SnapshotExport::takes_in`).
-                position.quiet_since = (!writes.past).then_some(LEAD_RECORDS);
+                // A takeover writes no client record (`WalWriter::quiet_since`).
+                position.quiet_since = Some(LEAD_RECORDS);
                 writes.held = true;
-                writes.past = false;
-                let held = node.disk.get_mut(shard_id).unwrap();
-                (held.rows_past_position, held.parts_past_position) = (0, 0);
             }
         }
         writes.lead();

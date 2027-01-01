@@ -25,9 +25,6 @@ pub(super) struct Writes {
     /// Its log took the shard over and may have been reported quiet, and the
     /// plane has not heard of a write since (`WalWriter::hold_for_the_plane`).
     pub(super) held: bool,
-    /// It read records of its source beyond the place its last round noted
-    /// (`cut_off::cut_off_round`).
-    pub(super) past: bool,
 }
 
 impl Writes {
@@ -371,7 +368,7 @@ impl Cluster {
         }
         self.had.note(&node.lease.node_id, shard_id, &writes.all);
         writes.from = Some((from.clone(), source.log, source.all.len()));
-        (writes.held, writes.past) = (false, false);
+        writes.held = false;
         (writes.leads, writes.follows, writes.kept) = (false, true, false);
         (writes.all.len() == source.all.len()).then_some(copied)
     }
