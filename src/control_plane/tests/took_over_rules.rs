@@ -92,3 +92,12 @@ fn an_absent_copy_at_the_takeover_holds_nothing_back() {
 fn an_absent_copy_past_the_takeover_clock_holds_the_takeover_back() {
     waits_for_c(&lost_with_an_absent_copy(at("y", 3, &[("x", 10)], None)));
 }
+
+/// `c` had read on to 12 of "x" when it took over, past the place the plane had
+/// confirmed: a row and a delete that the lost primary had confirmed. `d` stands at 10,
+/// with as many rows, and lacks both.
+#[test]
+fn a_copy_at_the_confirmed_place_lacks_what_the_new_primary_read_after_it() {
+    let lost = first_loss(in_memory(), 10, 10);
+    waits_for_c(&lost.second_loss(&[at("y", 1, &[("x", 12)], Some(1))]));
+}
