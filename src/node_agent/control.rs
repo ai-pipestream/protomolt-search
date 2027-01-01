@@ -156,7 +156,8 @@ impl NodeAgent {
             None => ShardReplicaRole::Primary as i32,
         };
         let (generation, ready) = generation_and_ready(shard, role, record, &health);
-        let log_position = log_position_of(role, &health, shard.placed.as_ref());
+        let placed = shard.placed.as_ref();
+        let log_position = log_position_of(role, &health, placed);
         let index_path = shard.node.config().index_path.clone();
         Ok(Some(ShardReplicaState {
             shard_id: shard.shard_id.clone(),
@@ -180,14 +181,12 @@ impl NodeAgent {
             first_log_id: first_log_id_of(shard, &health),
             closed: String::new(),
             closed_for: self.closed_for(shard),
-            asks_to_close_for: shard
-                .placed
-                .as_ref()
-                .map_or(0, |placed| placed.asks_to_close_for),
+            asks_to_close_for: placed.map_or(0, |placed| placed.asks_to_close_for),
             removed: false,
             given_up: false,
             configured: shard.placed.is_none(),
-            keeps_its_rows: (shard.placed.as_ref()).is_some_and(|it| !it.keeps_its_rows.is_empty()),
+            rows_past_position: rows_past_position_of(shard, &health),
+            keeps_its_rows: placed.is_some_and(|it| !it.keeps_its_rows.is_empty()),
         }))
     }
 
@@ -206,6 +205,12 @@ impl NodeAgent {
             );
         }
     }
+}
+
+/// How many whole rows a copy has past the position that it states.
+fn rows_past_position_of(shard: &ServedShard, health: &HealthResponse) -> u64 {
+    let placed = shard.placed.as_ref();
+    placed.map_or(0, |placed| placed.rows_past_cursor(health))
 }
 
 /// Which shard the copy is one of. Before its first image it is one of none, and without a

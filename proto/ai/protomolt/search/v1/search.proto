@@ -8910,6 +8910,13 @@ message ShardReplicaState {
   // anew. Unset while the copy waits for its first image, from a node without a
   // log, and from one that does not know the field: nothing can be said of those.
   optional string first_log_id = 25;
+  // How many rows the copy has as a whole, with document and vector, past its
+  // log_position: those of a round of catching up that was cut off. They show
+  // nothing about the other records of that round, a delete for one, so they
+  // don't move the position. Of copies at the same place in one log the plane
+  // promotes the one with the most of them, also when it is about to be removed
+  // or its node is being emptied.
+  uint64 rows_past_position = 26;
   // The node turned the primary's image down and keeps this copy's rows, because they
   // can hold records that the image lacks (its log is apart from the primary's, or one
   // the primary's log no longer names). The copy is not ready until an image goes in or

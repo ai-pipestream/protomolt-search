@@ -151,6 +151,9 @@ pub(super) struct StoredReplica {
     /// copy stated no position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) log_position: Option<StoredLogPosition>,
+    /// How many whole rows the copy has past that position, as last reported.
+    #[serde(default)]
+    pub(super) rows_past_position: u64,
     /// The first log of the shard that this is a copy of, as its node stated it: empty
     /// when the shard has none, and nothing when the node did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]

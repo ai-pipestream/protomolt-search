@@ -227,6 +227,7 @@ impl DurableControlPlane {
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
                 log_position,
+                rows_past_position: replica.rows_past_position,
                 first_log_id: replica.first_log_id,
                 confirmed: true,
                 closed: replica.closed,

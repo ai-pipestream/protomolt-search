@@ -309,3 +309,170 @@ fn a_copy_on_a_node_being_emptied_with_fewer_rows_does_not_take_over() {
     assert_eq!(primary_of(&plan), "a", "{:?}", promote_refusal(&plan));
     assert!(promote_refusal(&plan).is_some_and(|it| it.contains("node \"d\"")));
 }
+
+/// Copies at one place in the log, each with some whole rows past it. The one with the
+/// most takes over, though its node is being emptied or its removal is queued: a client
+/// was told that they are stored.
+#[test]
+fn a_copy_that_is_to_go_takes_over_with_more_rows_past_its_place() {
+    use super::needed_copies::queue_removal;
+    // The rows past the place of `b`, `c` and `d`. `b` stays.
+    for (rows_past, best) in [([0, 2, 1], "c"), ([0, 1, 2], "d"), ([2, 2, 2], "b")] {
+        // Whether `c` and `d` are on nodes being emptied; their removal is queued if not.
+        for emptied in [[true, true], [true, false], [false, true], [false, false]] {
+            let plane = plane();
+            let a = register(&plane, "a", "http://a", "a", 0);
+            report_replica(&plane, &a, copy(ShardReplicaRole::Primary, 15, "log-a"), 0);
+            let nodes = ["b", "c", "d"].map(|id| register(&plane, id, "http://x", id, 0));
+            for (node, rows_past_position) in nodes.iter().zip(rows_past) {
+                let held = ShardReplicaState {
+                    rows_past_position,
+                    ..copy(ShardReplicaRole::Replica, 15, "log-a")
+                };
+                report_replica(&plane, node, held, 0);
+                renew(&plane, node, 5_000);
+            }
+            for (node, is_emptied) in nodes[1..].iter().zip(emptied) {
+                let drain = crate::pb::DrainNodeRequest {
+                    node_id: node.node_id.clone(),
+                    lease_token: node.lease_token,
+                    ..Default::default()
+                };
+                match is_emptied {
+                    true => plane.drain(drain, 5_000).unwrap(),
+                    false => queue_removal(&plane, node, "s0"),
+                }
+            }
+            let (plan, _) = plane.reconcile(false, AFTER_THE_LEASES).unwrap();
+            let case = format!("{rows_past:?}, emptied {emptied:?}");
+            assert_eq!(
+                primary_of(&plan),
+                best,
+                "{case}: {:?}",
+                promote_refusal(&plan)
+            );
+        }
+    }
+}
+
+/// A copy at clock 15 of the primary's log with `rows_past_position` whole rows past it.
+fn with_rows_past(rows_past_position: u64) -> ShardReplicaState {
+    ShardReplicaState {
+        rows_past_position,
+        rows: 15 + rows_past_position,
+        ..copy(ShardReplicaRole::Replica, 15, "log-a")
+    }
+}
+
+/// d stands where c does and reported two more whole rows past that place, then its node
+/// is lost with the primary's. Those rows are confirmed like the records before them, so
+/// the plane promotes no one and names them, and d takes over once it is back.
+#[test]
+fn a_lost_copy_with_more_rows_past_its_place_holds_the_takeover_back() {
+    let (plane, plan) = lost_with(with_rows_past(1), with_rows_past(3));
+    assert_eq!(primary_of(&plan), "a");
+    let reason = promote_refusal(&plan).expect("a refused promotion");
+    for part in [
+        "the copy on node \"d\", expired at unix ms 10000",
+        "reported as many records and 2 more whole rows past them",
+        "ForcePromoteReplica",
+    ] {
+        assert!(reason.contains(part), "{part:?} in {reason}");
+    }
+    let d = register(&plane, "d", "http://d", "d", 11_000);
+    // Before its first report, its last one still counts.
+    let (plan, _) = plane.reconcile(false, 11_000).unwrap();
+    assert_eq!(primary_of(&plan), "a");
+    report_replica(&plane, &d, with_rows_past(3), 11_000);
+    let (plan, _) = plane.reconcile(false, 11_000).unwrap();
+    assert_eq!(primary_of(&plan), "d");
+    assert_eq!(promote_refusal(&plan), None);
+}
+
+/// A lost copy with as many or fewer rows past the same place holds nothing back, nor
+/// does one with many rows past an earlier place: c has the records after it.
+#[test]
+fn a_lost_copy_without_more_rows_holds_nothing_back() {
+    let behind = ShardReplicaState {
+        rows_past_position: 9,
+        ..copy(ShardReplicaRole::Replica, 15, "log-a")
+    };
+    let ahead = copy(ShardReplicaRole::Replica, 18, "log-a");
+    for (c, d) in [
+        (with_rows_past(2), with_rows_past(2)),
+        (with_rows_past(2), with_rows_past(1)),
+        (ahead, behind),
+    ] {
+        let (_, plan) = lost_with(c, d);
+        assert_eq!(primary_of(&plan), "c", "{:?}", promote_refusal(&plan));
+    }
+}
+
+/// c has the fewest rows past the place that all three share, `e` is lost, and `d` is on
+/// a node being emptied: d takes over if it has all that e reported, or no one does.
+#[test]
+fn a_copy_being_emptied_takes_over_when_it_has_all_that_a_lost_one_has() {
+    for (d_rows, e_rows, best) in [(2, 1, "d"), (2, 2, "d"), (1, 2, "a")] {
+        let plane = plane();
+        let [a, c, d, e] =
+            ["a", "c", "d", "e"].map(|id| register(&plane, id, &format!("http://{id}"), id, 0));
+        report_replica(&plane, &a, copy(ShardReplicaRole::Primary, 15, "log-a"), 0);
+        report_replica(&plane, &c, with_rows_past(0), 0);
+        report_replica(&plane, &d, with_rows_past(d_rows), 0);
+        report_replica(&plane, &e, with_rows_past(e_rows), 0);
+        renew(&plane, &c, 5_000);
+        renew(&plane, &d, 5_000);
+        let drain = crate::pb::DrainNodeRequest {
+            node_id: d.node_id.clone(),
+            lease_token: d.lease_token,
+            ..Default::default()
+        };
+        plane.drain(drain, 5_000).unwrap();
+        let (plan, _) = plane.reconcile(false, AFTER_THE_LEASES).unwrap();
+        let refusal = promote_refusal(&plan);
+        assert_eq!(primary_of(&plan), best, "{d_rows} {e_rows}: {refusal:?}");
+    }
+}
+
+/// d has more whole rows past the place, its node is lost, signs on again and is being
+/// emptied before it has reported: no one takes over until its report shows the rows.
+#[test]
+fn a_copy_back_on_a_node_being_emptied_takes_over_once_it_reports() {
+    let (plane, _) = lost_with(with_rows_past(1), with_rows_past(3));
+    let d = register(&plane, "d", "http://d", "d", 11_000);
+    let drain = crate::pb::DrainNodeRequest {
+        node_id: d.node_id.clone(),
+        lease_token: d.lease_token,
+        ..Default::default()
+    };
+    plane.drain(drain, 11_000).unwrap();
+    let (plan, _) = plane.reconcile(false, 11_000).unwrap();
+    assert_eq!(primary_of(&plan), "a");
+    let reason = promote_refusal(&plan).expect("a refused promotion");
+    assert!(
+        reason.contains("signed on again and not reported since"),
+        "{reason}"
+    );
+    report_replica(&plane, &d, with_rows_past(3), 11_000);
+    let (plan, _) = plane.reconcile(false, 11_000).unwrap();
+    assert_eq!(primary_of(&plan), "d", "{:?}", promote_refusal(&plan));
+}
+
+/// Both copies further than `c` are on nodes being emptied. At one place the one with more
+/// whole rows past it takes over, and rows past a place never make up for a record.
+#[test]
+fn of_further_copies_being_emptied_records_go_before_rows_past_them() {
+    let at = |clock, rows_past_position| ShardReplicaState {
+        rows_past_position,
+        ..copy(ShardReplicaRole::Replica, clock, "log-a")
+    };
+    for (d, e, best) in [
+        (at(20, 0), at(20, 2), "e"),
+        (at(20, 2), at(20, 0), "d"),
+        (at(20, 0), at(17, 9), "d"),
+        (at(17, 9), at(20, 0), "e"),
+    ] {
+        let plan = emptied_with(d, e);
+        assert_eq!(primary_of(&plan), best, "{:?}", promote_refusal(&plan));
+    }
+}

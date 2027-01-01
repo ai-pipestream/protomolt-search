@@ -67,6 +67,8 @@ mod replaced_generation_tests;
 #[cfg(test)]
 mod restored_plane_tests;
 #[cfg(test)]
+mod rows_past_cursor_tests;
+#[cfg(test)]
 mod takeover_report_tests;
 #[cfg(test)]
 mod takeover_tests;
