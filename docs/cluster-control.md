@@ -546,9 +546,12 @@ that took over reports the number of its image. So the plane compares the two lo
 positions as well. While neither log names the place where the other stands, as an
 identity before a restart, no search goes to the copy and it counts as none of the
 shard's copies. The same holds when the primary's log ends before the place where the
-copy stands, as after a backup before anything is written to it: the plane takes that
-from the primary's second report since the copy came to stand there, because the first
-can be older than the copy's.
+copy stands, as after a backup before anything is written to it.
+
+The plane says so only from the primary's second report since the copy came to stand
+where it is, because the first can be older than the copy's. A copy made right after a
+compaction stands in a log that the plane has not heard of yet, and the move it was
+made for goes on. Until then no image goes over such a copy either.
 
 The plan has a `COPY_REPLICA` for the copy's node, with the reason, when the positions
 show that the primary has every record of the copy. When they don't, the copy can have

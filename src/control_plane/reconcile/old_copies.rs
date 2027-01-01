@@ -40,23 +40,22 @@ fn confirmed_position(copy: &StoredReplica) -> Option<&StoredLogPosition> {
 }
 
 /// Whether the confirmed log of `primary` went on from that of `copy` before where
-/// `copy` stands, or ends before that, as after a restore of the primary from an older
-/// image: the copy has records past that end, which the primary lacks, and follows it no
-/// more.
+/// `copy` stands, as after a restore of the primary from an older image: the copy has
+/// records past that end, which the primary lacks, and follows it no more.
 /// Logs that name nothing of each other prove nothing here (a log that took more
 /// compactions than its name keeps track of is one).
 pub(super) fn stands_apart(copy: &StoredReplica, primary: &StoredReplica) -> bool {
     let (Some(at), Some(of)) = (confirmed_position(copy), confirmed_position(primary)) else {
         return false;
     };
-    of.went_on_before(at) || stands_past_the_end(copy, primary)
+    of.went_on_before(at)
 }
 
 /// Whether `copy` stands past the end of the log of `primary`, as after a backup went in
 /// that is older than the copy, before anything was written to it. A copy reads only what
 /// its primary has, so it can stand there for the plane while the primary's report is the
 /// older one. That is over once the primary has spoken since.
-fn stands_past_the_end(copy: &StoredReplica, primary: &StoredReplica) -> bool {
+pub(super) fn stands_past_the_end(copy: &StoredReplica, primary: &StoredReplica) -> bool {
     let positions = (primary.log_position.as_ref()).zip(copy.log_position.as_ref());
     copy.primary_reports >= PRIMARY_HAS_SPOKEN
         && positions.is_some_and(|(of, at)| of.ends_before(at))

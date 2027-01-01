@@ -133,6 +133,14 @@ impl Cluster {
         }
     }
 
+    /// `b` says twice more where it stands, surely after what the first node said.
+    fn b_speaks(&self) {
+        for _ in 0..2 {
+            let of_b = took_in_log_a(copy_of(Primary, self.rows, self.log));
+            report_replica(&self.plane, &self.b, of_b, BACK);
+        }
+    }
+
     fn plan(&self, now: u64) -> ClusterPlan {
         self.plane.reconcile(false, now).unwrap().0
     }
@@ -328,6 +336,7 @@ fn copies_planned(plan: &ClusterPlan) -> Vec<PlacementAction> {
 fn a_copy_of_an_earlier_primary_does_not_count_as_one() {
     for (first, old) in CASES {
         let it = Cluster::new(first, Some("log-b"), old);
+        it.b_speaks();
         let plan = it.plan(BACK);
         let copy = action(&plan, CopyReplica);
         let made = (&*copy.source_node_id, &*copy.reason);

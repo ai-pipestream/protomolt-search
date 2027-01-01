@@ -338,8 +338,11 @@ impl DurableControlPlane {
         let is_spared = |id: &str| is_free(id) && !own.contains(id);
         let target = target.or_else(|| Self::choose_target(state, is_spared, source_domain));
         let Some(target) = target else {
-            let refusal = Self::no_target(state, primary, &kept, &keep_theirs);
-            state.refused.extend(refusal);
+            // A copy that only awaits the primary's next reports can still get the image.
+            if own == keep_theirs {
+                let refusal = Self::no_target(state, primary, &kept, &own);
+                state.refused.extend(refusal);
+            }
             return Ok(());
         };
         Self::name_turned_down(state, primary, &own, Some(&target));

@@ -176,6 +176,10 @@ impl DurableControlPlane {
                 "stands past where the primary's log went on from its own, as after a restore \
                  of the primary from an older image,"
             }
+            () if super::old_copies::stands_past_the_end(copy, primary) => {
+                "stands past the end of the primary's log, as after a restore of the primary \
+                 from an older image,"
+            }
             () if !copy.keeps_its_rows => {
                 "stands in a log that the primary's does not place, as after a restore of the \
                  primary from a backup,"

@@ -214,6 +214,9 @@ fn a_copy_that_can_have_more_than_a_restored_primary_gets_no_image() {
         let says_how = refused.filter(|it| it.reason.contains("give-up-copy --"));
         let said = says_how.count();
         assert_eq!(said, 1, "{has_one_origin}: {:?}", plan.refused_actions);
+        let mut refused = plan.refused_actions.iter();
+        let why = "stands in a log that the primary's does not place";
+        assert!(refused.any(|it| it.reason.contains(why)), "{plan:?}");
         let mut copies = plan.replicas.iter();
         assert!(copies.any(|it| it.node_id == "b" && it.ready), "{plan:?}");
     }
@@ -227,20 +230,29 @@ fn a_copy_in_a_newer_log_than_its_primary_reported_counts() {
     let [_a, b] = a_and_b(&plane);
     let mut of_b = a_in("log-new", compacted);
     of_b.role = Replica as i32;
-    report_replica(&plane, &b, of_b, 3);
+    report_replica(&plane, &b, of_b.clone(), 3);
     let plan = plane.reconcile(false, 4).unwrap().0;
     assert!(copies_planned(&plan).is_empty(), "{plan:?}");
     assert!(plan.refused_actions.is_empty(), "{plan:?}");
     assert_eq!(route(&plan).1, "b");
+
+    // Its log has nothing that the one of `a` lacks: once the copy is not ready, the
+    // image of `a` may go over it.
+    of_b.ready = false;
+    report_replica(&plane, &b, of_b, 5);
+    let copies = copies_planned(&plane.reconcile(false, 6).unwrap().0);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(copies[0].target_node_id, "b");
 }
 
 /// `b` gets its copy for a move, after a compaction that the plane has not heard of: its
 /// log is none that the last report of `a` knows, and the two name nothing of each other.
 /// The move goes on, and `b` is not named, until `a` has said where it stands. If that is
-/// another log still, the move is called off.
+/// another log still, the move is called off. All that goes for a copy that is not ready
+/// yet, too, which gets no search.
 #[test]
 fn a_move_goes_on_while_the_primary_has_not_reported_since() {
-    for is_restored in [false, true] {
+    for (is_ready, is_restored) in [(true, false), (true, true), (false, false), (false, true)] {
         let plane = DurableControlPlane::in_memory(policy());
         let [a, b] = a_and_b(&plane);
         let request = DrainNodeRequest {
@@ -261,6 +273,7 @@ fn a_move_goes_on_while_the_primary_has_not_reported_since() {
         let in_new = |role, log| {
             let mut copy = a_in(log, |it| it.wal_generation += 1);
             copy.role = role as i32;
+            copy.ready = is_ready || role == Primary;
             copy
         };
         report_replica(&plane, &b, in_new(Replica, "log-new"), 3);
@@ -268,24 +281,54 @@ fn a_move_goes_on_while_the_primary_has_not_reported_since() {
             let plan = plane.reconcile(false, 4).unwrap().0;
             assert_eq!(moves(&plan), ["b"], "{plan:?}");
             assert!(plan.refused_actions.is_empty(), "{plan:?}");
-            assert_eq!(route(&plan).1, "b");
+            assert_eq!(route(&plan).1 == "b", is_ready, "{plan:?}");
         }
         let log = ["log-new", "log-of-a-backup"][usize::from(is_restored)];
         speaks(&plane, &a, in_new(Primary, log));
         let plan = plane.reconcile(false, 5).unwrap().0;
         assert_eq!(moves(&plan).is_empty(), is_restored, "{plan:?}");
         let mut refused = plan.refused_actions.iter();
-        let is_named = refused.any(|it| it.reason.contains("on node \"b\" can't follow"));
+        let is_named = refused.any(|it| it.reason.contains("give-up-copy --"));
         assert_eq!(is_named, is_restored, "{plan:?}");
     }
 }
 
+/// A move is called off at once, with no further report of `a`, when `b` says that it
+/// keeps its rows, or stands past where the log of `a` went on from the log of `b`.
+#[test]
+fn a_move_onto_a_copy_that_keeps_its_rows_does_not_wait_for_the_primary() {
+    let keeps = || ShardReplicaState {
+        role: Replica as i32,
+        ready: false,
+        keeps_its_rows: true,
+        ..a_in("log-new", |it| it.wal_generation += 1)
+    };
+    let stands_past = || ShardReplicaState {
+        role: Replica as i32,
+        ..a_in("log-a", |it| it.clock = 120)
+    };
+    let ways: [(&str, fn() -> ShardReplicaState); 2] =
+        [("keeps its rows", keeps), ("stands past", stands_past)];
+    for (way, of_b) in ways {
+        let plane = DurableControlPlane::in_memory(policy());
+        let [a, b] = a_and_b(&plane);
+        let went_on = took_in_log_a(a_in("log-b", |_| {}));
+        speaks(&plane, &a, went_on);
+        let plan = plane.reconcile(false, 3).unwrap().0;
+        assert_eq!(copies_planned(&plan).len(), 1, "{way}: {plan:?}");
+        report_replica(&plane, &b, of_b(), 3);
+        let plan = plane.reconcile(false, 4).unwrap().0;
+        assert!(copies_planned(&plan).is_empty(), "{way}: {plan:?}");
+    }
+}
+
 /// `a` is to remove its copy, and `b` has the only other one: that does not stand for the
-/// rows of `a` once it can't follow.
+/// rows of `a` once it can't follow. It does while it only reads on ahead of what the
+/// plane last heard of `a`.
 #[test]
 fn a_removal_does_not_count_on_a_copy_that_is_left_behind() {
     let plane = DurableControlPlane::in_memory(policy());
-    let [a, _b] = a_and_b(&plane);
+    let [a, b] = a_and_b(&plane);
     let waits = || {
         let mut state = plane.lock_state().unwrap();
         let held = state.replicas[&replica_key("s0", "a")].clone();
@@ -304,6 +347,18 @@ fn a_removal_does_not_count_on_a_copy_that_is_left_behind() {
         state.actions.pop();
         waits
     };
+    assert!(!waits());
+    report_replica(&plane, &b, b_at(110, false), 3);
+    assert!(!waits());
+    for of_a_since in [1, 2] {
+        report_replica(&plane, &a, copy_of(Primary, 100, Some("log-a")), 3);
+        assert_eq!(waits(), of_a_since == 2);
+    }
+    report_replica(&plane, &a, a_in("log-a", |_| ()), 3);
+    assert!(!waits());
+    // The first report of another log can be from before `b` stood here. Until the next
+    // one tells, no removal counts on `b`.
+    report_replica(&plane, &b, b_at(115, false), 3);
     assert!(!waits());
     report_replica(&plane, &a, a_in("log-new", |_| ()), 3);
     assert!(waits());
@@ -352,6 +407,8 @@ fn a_copy_past_the_end_of_its_primary_is_left_behind_once_that_has_spoken() {
         let mut refused = plan.refused_actions.iter();
         let names_b = refused.any(|it| it.reason.contains("on node \"b\" can't follow"));
         assert!(names_b, "{:?}", plan.refused_actions);
+        let mut refused = plan.refused_actions.iter();
+        assert!(refused.any(|it| it.reason.contains("past the end of the primary's log")));
 
         let whole = ShardReplicaState {
             role: Primary as i32,
