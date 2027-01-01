@@ -29,12 +29,15 @@ impl NodeServiceImpl {
         let held = (vectors, documents, guard.deleted_with_the_log());
         if may_be_cut_off {
             // The deletes of rows that a lost primary left whole in no copy are no
-            // client's, so the hold of the takeover does not keep them out. It is
-            // set again below.
+            // client's, so the hold of the takeover does not keep them out. The
+            // shard's lock stays held until the hold is set again, so no client
+            // write comes in between, also when the deletes fail.
             if let Some(wal) = guard.wal.as_mut() {
                 wal.plane_has_heard();
             }
-            self.end_with_a_whole_row(&mut guard)?;
+            let ended = self.end_with_a_whole_row(&mut guard);
+            self.hold_a_log_that_took_over(&mut guard);
+            ended?;
         }
         self.hold_a_log_that_took_over(&mut guard);
         self.begin_to_lead();
