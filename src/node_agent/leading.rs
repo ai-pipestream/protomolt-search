@@ -1,5 +1,7 @@
 //! A copy begins to lead: from then on it takes the rows of clients.
 
+use crate::pb::{ClusterPlan, ForcedPromotion, ShardReplicaRole, ShardReplicaState};
+
 use super::state::OpenedWith;
 use super::{NodeAgent, PlacedShard, ServedShard};
 
@@ -8,7 +10,32 @@ fn not_opened(status: tonic::Status) -> String {
     format!("open the shard for clients: {}", status.message())
 }
 
+/// Whether `plan` has the copy `placed` on `node_id` as the primary because an operator
+/// said so: what it has is the shard then, also when it never caught up with the primary
+/// before. One without a whole image on record is not, whatever a restored plane says.
+pub(super) fn is_forced(placed: &PlacedShard, node_id: &str, plan: &ClusterPlan) -> bool {
+    let of_the_shard = |it: &&ForcedPromotion| it.shard_id == placed.shard_id;
+    let last = plan.forced_promotions.iter().rev().find(of_the_shard);
+    let leads = |it: &ShardReplicaState| {
+        it.shard_id == placed.shard_id
+            && it.node_id == node_id
+            && it.role() == ShardReplicaRole::Primary
+    };
+    placed.installed
+        && last.is_some_and(|it| it.node_id == node_id)
+        && plan.replicas.iter().any(leads)
+}
+
 impl NodeAgent {
+    /// An operator had the copy here lead: write down that it is ready.
+    pub(super) fn ready_by_force(&self, shard_id: &str, plan: &ClusterPlan) -> Result<(), String> {
+        let is_forced = |it: PlacedShard| is_forced(&it, self.node_id(), plan) && !it.ready;
+        if self.placed(shard_id).is_some_and(is_forced) {
+            self.update_placed(shard_id, |placed| placed.ready = true)?;
+        }
+        Ok(())
+    }
+
     /// The copy here is the primary one. From now on it can have rows that no other
     /// has, so its node writes that down before it lets clients in; what an image
     /// or a catch-up writes after that does not say otherwise, because it goes by

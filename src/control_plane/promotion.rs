@@ -36,6 +36,12 @@ impl DurableControlPlane {
         let before = state.clone();
         let forced = Self::forced_promotion(&state, &request, now)?;
         Self::make_primary(&mut state, &request.shard_id, &request.node_id);
+        // What it has is the shard now. Otherwise a ready copy that has more would take
+        // over from it at once, and this would name the wrong one.
+        let key = replica_key(&request.shard_id, &request.node_id);
+        if let Some(copy) = state.replicas.get_mut(&key) {
+            copy.ready = true;
+        }
         eprintln!(
             "warning: control plane: forced promotion of shard {:?} to node {:?} in place of \
              node {:?}; records given up: {}",
@@ -53,6 +59,28 @@ impl DurableControlPlane {
             return Err(Status::internal(error));
         }
         Ok(())
+    }
+
+    /// Why no operator can have `copy` lead, if so. One that is not ready can be far from
+    /// whole, unless its node keeps its rows: that one has had a whole image, and an
+    /// operator can say that its rows are to be the shard's.
+    pub(super) fn why_it_cannot_lead(
+        state: &StoredState,
+        copy: &StoredReplica,
+    ) -> Option<&'static str> {
+        if copy.role != StoredRole::Replica {
+            return Some("it is the primary");
+        }
+        if !Self::active_node(state, &copy.node_id) {
+            return Some("its node is away or is being emptied");
+        }
+        if copy.is_closed() || copy.removed {
+            return Some("its node does not serve the copy");
+        }
+        (!copy.ready && !copy.keeps_its_rows).then_some(
+            "the copy is not ready, and its node does not say that it keeps rows of its own, so \
+             it can lack any part of the shard",
+        )
     }
 
     /// Check the request against the state and describe the promotion.
@@ -77,11 +105,10 @@ impl DurableControlPlane {
                 .get(node_id)
                 .is_some_and(|node| node.state == StoredNodeState::Active)
         };
-        // An operator can say that the rows which a copy keeps are to be the shard's.
-        let can_lead = target.ready || target.keeps_its_rows;
-        if target.role != StoredRole::Replica || !can_lead || !active(&target.node_id) {
+        if let Some(why) = Self::why_it_cannot_lead(state, target) {
             return Err(Status::failed_precondition(format!(
-                "node {:?}'s copy of shard {shard:?} is not a ready replica on an active node",
+                "node {:?}'s copy of shard {shard:?} is not a ready replica on an active node: \
+                 {why}",
                 request.node_id
             )));
         }
