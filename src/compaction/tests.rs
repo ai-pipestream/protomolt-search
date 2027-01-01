@@ -19,6 +19,7 @@ use std::sync::Arc;
 mod cutover_lock;
 pub(in crate::compaction) mod failed_commit;
 mod flush_waits;
+mod held_over;
 mod leftovers;
 mod manifest_rollback;
 mod pending_restart;
