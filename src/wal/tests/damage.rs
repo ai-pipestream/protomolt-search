@@ -3,6 +3,8 @@
 use super::recover::{bytes_of, clocks, cut, delete_op, generation_of, marker};
 use super::sources::source_op;
 use super::*;
+use crate::wal::faults;
+use std::os::unix::fs::MetadataExt;
 
 #[derive(Clone, Copy, Debug)]
 enum Garbage {
@@ -77,6 +79,16 @@ fn rows_and_a_tail() -> Vec<wal_record::Op> {
 /// the delete is not, the open is refused.
 #[test]
 fn garbage_behind_the_durable_point_is_cut_and_said() {
+    garbage_behind_the_durable_point_is_cut(true);
+}
+
+/// The files can't be synced after the cut, so each that is cut is written anew.
+#[test]
+fn garbage_is_cut_from_files_that_cannot_be_synced() {
+    garbage_behind_the_durable_point_is_cut(false);
+}
+
+fn garbage_behind_the_durable_point_is_cut(can_sync: bool) {
     let ops = rows_and_a_tail();
     let (dir, _, tails) = with_a_tail("garbage_files", &ops, 5);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -97,6 +109,16 @@ fn garbage_behind_the_durable_point_is_cut_and_said() {
             let has_the_delete = |path: &Path| {
                 *path == bucket_path(&generation, crate::reshard::bucket_of(1, 4) as u32)
             };
+            let numbers = || {
+                tails
+                    .iter()
+                    .map(|(path, _)| number_of(path))
+                    .collect::<Vec<_>>()
+            };
+            let before = numbers();
+            if !can_sync {
+                assert!(faults::fail_every_file(&generation) >= files);
+            }
             // A wrong bit in all of them leaves that marker, which isn't the last.
             let is_gone = match tails.get(chosen) {
                 Some((path, _)) => has_the_delete(path),
@@ -106,11 +128,18 @@ fn garbage_behind_the_durable_point_is_cut_and_said() {
                 refusals += 1;
                 let refusal = cut(&generation, 4).unwrap_err().to_string();
                 assert!(refusal.contains("nothing is cut"), "{label}: {refusal}");
+                faults::clear(&generation);
                 std::fs::remove_dir_all(&dir).unwrap();
                 continue;
             }
             let recovery = cut(&generation, 4).unwrap();
+            faults::clear(&generation);
             assert!(recovery.damage.is_some(), "{label}");
+            for (at, (old, new)) in before.into_iter().zip(numbers()).enumerate() {
+                let is_damaged = chosen == at || chosen == files;
+                assert!(can_sync || !is_damaged || old != new, "{label}: {at}");
+                assert!(!can_sync || old == new, "{label}: {at}");
+            }
             let end = recovery.fence_clock;
             assert!((5..=7).contains(&end), "{label}: {end}");
             assert_eq!(clocks(&generation), (1..=end).collect::<Vec<_>>());
@@ -130,6 +159,38 @@ fn garbage_behind_the_durable_point_is_cut_and_said() {
         }
     }
     assert_eq!(refusals, 3);
+}
+
+fn number_of(path: &Path) -> u64 {
+    std::fs::metadata(path).unwrap().ino()
+}
+
+/// A file of sources that no record of the log needs, and that isn't one, is emptied, also
+/// if it can't be synced.
+#[test]
+fn a_file_of_sources_that_is_garbage_is_emptied() {
+    let mut ops: Vec<_> = (0..4).map(add_op).collect();
+    ops.push(marker(4));
+    ops.push(source_op(4, &source(4)));
+    for can_sync in [true, false] {
+        let (dir, generation, _) = with_a_tail("garbage_sources", &ops, 5);
+        let sources = generation.join("sources.wal");
+        damage(&sources, 0..8, Garbage::Zeros);
+        if !can_sync {
+            faults::fail_every_file(&generation);
+        }
+        assert!(cut(&generation, 4).unwrap().damage.is_some());
+        faults::clear(&generation);
+        assert_eq!(std::fs::metadata(&sources).unwrap().len(), 0);
+        let held = read_manifest(&generation).unwrap();
+        let mut writer = WalWriter::resume(&generation, held).unwrap();
+        writer.append(source_op(4, &source(5))).unwrap();
+        writer.append(marker(5)).unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+        assert_eq!(cut(&generation, 5).unwrap().damage, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 /// Garbage before a durable point refuses the open, in any file, and nothing is cut: also

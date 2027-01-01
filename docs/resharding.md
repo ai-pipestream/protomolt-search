@@ -266,6 +266,11 @@ goes on from the last flush otherwise. Only a document that waits for its vector
 can't be sealed. The log stays lost then, and a restart goes on from the last
 flush.
 
+The kernel tells a failed write also to the next process that syncs the file. So
+a start that cuts the log back to its last flush, and can't sync a file after it,
+writes that file anew in the same way. The start ends only if that fails too, and
+the message names the file.
+
 A client that lost the answer of a write can send it again: the next log of a
 running shard knows how many rows of each call the shard has. The log that an open
 begins after a loss doesn't, because rows can be gone, and refuses such a try.
