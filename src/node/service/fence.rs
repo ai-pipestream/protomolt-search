@@ -1,6 +1,6 @@
 //! The ingest fence: which writes a shard refuses, and until when.
 
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::RwLockWriteGuard;
 
 use super::grants::WriteGrants;
@@ -225,7 +225,7 @@ impl UnderPlane {
 }
 
 fn next_turn() -> u64 {
-    TURNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    TURNS.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 fn refusal(why: &str) -> Status {
@@ -501,9 +501,20 @@ impl NodeServiceImpl {
     ) -> Result<T, Status> {
         self.check_fence_for(self.stream_brings)
             .map_err(nothing_stored)?;
+        let has_begun = AtomicBool::new(false);
+        let served = async {
+            has_begun.store(true, Ordering::Relaxed);
+            served.await
+        };
         let answer = tokio::select! {
             biased;
-            refused = self.end_of_stream() => Err(refused),
+            refused = self.end_of_stream() => {
+                // The fence can have gone up right after the look above.
+                if !has_begun.load(Ordering::Relaxed) {
+                    self.check_fence_for(self.stream_brings).map_err(nothing_stored)?;
+                }
+                Err(refused)
+            }
             refused = self.end_of_call() => Err(refused),
             answer = served => answer,
         }?;
@@ -546,7 +557,6 @@ impl NodeServiceImpl {
 
     /// Claim the single-writer ingest gate, or refuse the stream.
     pub(in crate::node) fn claim_ingest(&self) -> Result<IngestGuard, Status> {
-        use std::sync::atomic::Ordering;
         let brings = self.stream_brings;
         // For the caller that need not claim anything: while it holds the
         // claim, a split waits for it.

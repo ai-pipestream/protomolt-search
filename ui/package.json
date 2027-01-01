@@ -8,6 +8,7 @@
   "scripts": {
     "gen": "scripts/gen.sh",
     "gen:check": "scripts/gen.sh --check",
+    "bundle:check": "scripts/gen.sh --check-bundle",
     "typecheck": "tsc --noEmit",
     "build": "bun build src/index.ts --outfile ../src/bin/console-ui/bff.js --target browser --format esm --minify",
     "test": "bun test"

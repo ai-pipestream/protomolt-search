@@ -9,11 +9,9 @@
 //! there (`WalManifest::took_in`): a copy still in that one, not past that
 //! clock, has no row that the new primary lacks, so the plane can place it.
 
-use tonic::Request;
+use crate::pb::ClusterPlan;
 
-use crate::pb::node_service_server::NodeService;
-use crate::pb::{ClusterPlan, HealthRequest};
-
+use super::place::health_here;
 use super::reports::Turn;
 use super::{NodeAgent, ServedShard};
 
@@ -33,16 +31,18 @@ impl NodeAgent {
         // The log names the one it followed before the report states it, and
         // before any row of a client is in it: the clock is where this copy
         // stands there, not where that primary last reported.
+        // Rows from outside are none of that log's.
+        let here = health_here(&shard.shard_id, &shard.node).await?;
+        let has_read = match placed.was_put_back(&here) {
+            true => Vec::new(),
+            false => placed.as_stated(&here).has_read(),
+        };
         let node = shard.node.clone();
-        let health = NodeService::health(&node, Request::new(HealthRequest {}))
-            .await
-            .map_err(|e| format!("health of shard {:?}: {e}", shard.shard_id))?
-            .into_inner();
         // Records past the place it states, from a round cut off before the place
         // was noted: the log is not quiet there.
-        let past = placed.past_cursor(&health);
+        let past = placed.as_stated(&here).past_cursor(&here);
         let past_the_end = past.whole_rows + past.parts > 0;
-        let named = move || node.takes_in(placed.has_read(), past_the_end);
+        let named = move || node.takes_in(has_read, past_the_end);
         tokio::task::spawn_blocking(named)
             .await
             .map_err(|error| format!("name the log of the primary before: {error}"))??;

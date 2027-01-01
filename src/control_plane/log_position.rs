@@ -258,6 +258,15 @@ impl StoredLogPosition {
             || self.took_in.iter().any(|it| end(&it.log_id, it.end_clock))
     }
 
+    /// The record up to which this log is the one of a copy at `other` that stands past it,
+    /// as after the files of a primary were put back from older ones: the log went on from
+    /// there under another name, with the same clock.
+    pub(super) fn parted_from(&self, other: &Self) -> Option<u64> {
+        let is_before = |it: &&EarlierLog| it.log_id == other.log_id && it.end_clock < other.clock;
+        let named = self.earlier.iter().find(is_before)?;
+        (self.wal_generation == other.wal_generation).then_some(named.end_clock)
+    }
+
     /// Whether this log names the log of a copy at `other`: it is that log, or names
     /// it as an identity before a restart, the log a compaction made it from (or one
     /// of that one's identities), or one it took in. Each of those a log goes on

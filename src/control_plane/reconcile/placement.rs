@@ -160,7 +160,7 @@ impl DurableControlPlane {
             return;
         }
         let promote = match Self::successor(state, shard_id) {
-            None => return,
+            None => return Self::name_kept_copies(state, shard_id, None),
             Some(Ok(copy)) => copy.node_id.clone(),
             Some(Err(reason)) => {
                 // No copy has every write; an operator can have given the
@@ -173,11 +173,7 @@ impl DurableControlPlane {
                     Self::take_over_from_given_up(state, &given_up, &copies, now, reason);
                     return;
                 }
-                state.refused.push(StoredRefusal {
-                    shard_id: shard_id.to_string(),
-                    kind: PlacementActionKind::PromoteReplica as i32,
-                    reason,
-                });
+                Self::name_kept_copies(state, shard_id, Some(reason));
                 return;
             }
         };

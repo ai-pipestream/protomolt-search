@@ -11,6 +11,7 @@ use crate::pb::node_service_server::NodeService;
 use crate::pb::{HealthRequest, HealthResponse, LogPosition, ShardReplicaState};
 
 use super::host::node_health;
+use super::place::{end_of_its_log, health_here};
 use super::{NodeAgent, PlacedShard};
 
 impl NodeAgent {
@@ -35,16 +36,9 @@ impl NodeAgent {
             let first_log = &live.wal_first_log_id;
             super::began_anew::check_same_shard(&source.shard_id, node, first_log)?;
         }
-        let of_source = LogPosition {
-            wal_generation: live.wal_generation,
-            clock: live.wal_high_watermark,
-            log_id: live.wal_log_id.clone(),
-            made_from: live.wal_made_from.clone(),
-            earlier: live.wal_earlier_logs.clone(),
-            took_in: live.wal_took_in.clone(),
-            quiet_since: live.wal_quiet_since,
-        };
-        self.lacks_rows_here(node, &of_source, source).await?;
+        let of_source = end_of_its_log(&live);
+        self.lacks_rows_here(node, &of_source, source, leads(&live))
+            .await?;
         Ok(Some(live))
     }
 
@@ -75,39 +69,131 @@ impl NodeAgent {
             ));
         };
         let of_the_image = position_of_image(image, live);
-        self.lacks_rows_here(node, &of_the_image, source).await
+        self.lacks_rows_here(node, &of_the_image, source, leads(live))
+            .await
     }
 
-    /// Why a copy at `of_source` can lack records of the copy here, if it can.
-    async fn lacks_rows_here(
+    /// Why a copy at `of_source` can lack records of the copy here, if it can. One that
+    /// does not lead yet can't tell, and the copy here stays as ready as it is.
+    pub(super) async fn lacks_rows_here(
         &self,
         node: &NodeServiceImpl,
         of_source: &LogPosition,
         source: &ShardReplicaState,
+        source_leads: bool,
     ) -> Result<(), String> {
-        let shard_id = &source.shard_id;
-        let config = &self.inner.config;
-        let keeps_its_rows = |why: &str| keeps_its_rows(shard_id, source, why, config);
-        let Some(placed) = self.placed(shard_id) else {
+        let Some(why) = self.why_it_can_lack_rows(node, of_source, source).await? else {
             return Ok(());
         };
+        if !source_leads {
+            return Err(format!(
+                "node {:?} is to lead shard {:?} and does not yet, so its log does not name the \
+                 one it followed, and nothing shows that it has every record of the copy here; \
+                 the next round asks again",
+                source.node_id, source.shard_id
+            ));
+        }
+        self.notes_that_it_keeps_them(source, &why)
+    }
+
+    /// Note on the copy here that it keeps its rows, for `why`. The error says so.
+    fn notes_that_it_keeps_them(
+        &self,
+        source: &ShardReplicaState,
+        why: &str,
+    ) -> Result<(), String> {
+        let refused = keeps_its_rows(&source.shard_id, source, why, &self.inner.config);
+        self.update_placed(&source.shard_id, |placed| {
+            placed.keeps_its_rows.clone_from(&refused);
+        })?;
+        Err(refused)
+    }
+
+    /// What the copy here has that a copy at `of_source` can lack, if anything.
+    async fn why_it_can_lack_rows(
+        &self,
+        node: &NodeServiceImpl,
+        of_source: &LogPosition,
+        source: &ShardReplicaState,
+    ) -> Result<Option<String>, String> {
+        let shard_id = &source.shard_id;
+        let Some(placed) = self.placed(shard_id) else {
+            return Ok(None);
+        };
         if !(placed.installed || placed.ready) {
-            return Ok(());
+            return Ok(None);
         }
         let health = NodeService::health(node, Request::new(HealthRequest {}))
             .await
             .map_err(|e| format!("health of shard {shard_id:?}: {e}"))?
             .into_inner();
-        let here = position_here(&placed, &health);
-        let why = why_it_keeps_its_rows(&placed, &source.node_id, here, &health, of_source);
-        let Some(why) = why else {
+        let here = position_here(&placed.as_stated(&health), &health);
+        let node_id = &source.node_id;
+        Ok(why_it_keeps_its_rows(
+            &placed, node_id, here, &health, of_source,
+        ))
+    }
+
+    /// Whether the copy here, which is whole and not ready, can have records that `primary`
+    /// lacks: note it, or take the note back. The plane plans no image for a copy that it
+    /// sees to have some, so no check before an image says it, and only a noted copy can be
+    /// made the primary by an operator. An answer can be out of date by the time it is
+    /// noted, so each round asks again.
+    pub(super) async fn looks_for_rows_of_its_own(
+        &self,
+        primary: &ShardReplicaState,
+    ) -> Result<(), String> {
+        let shard_id = &primary.shard_id;
+        let live = node_health(&primary.addr, self.keepalive()).await;
+        // It does not begin to lead meanwhile: its rows are the shard's then.
+        let _role = self.role_of(shard_id).await;
+        let (Some(shard), Some(placed)) = (self.served(shard_id), self.placed(shard_id)) else {
             return Ok(());
         };
-        let refused = keeps_its_rows(&why);
-        let noted = refused.clone();
-        self.update_placed(shard_id, |placed| placed.keeps_its_rows.clone_from(&noted))?;
-        Err(refused)
+        if !placed.installed || placed.ready || placed.leads {
+            return Ok(());
+        }
+        let is_noted = !placed.keeps_its_rows.is_empty();
+        let Ok(live) = live else {
+            // Its last report can lack a later name of its log, so only an end before the
+            // place of the copy shows something.
+            let mut reported = primary.log_position.iter();
+            let health = health_here(shard_id, &shard.node).await?;
+            let here = placed.as_stated(&health).cursor();
+            if is_noted || !reported.any(|it| crate::control_plane::went_on_before(it, &here)) {
+                return Ok(());
+            }
+            let why = format!(
+                "stands at record {} of log {:?}, past where the log that node {:?} last reported \
+                 went on from it",
+                here.clock, here.log_id, primary.node_id
+            );
+            return self.notes_that_it_keeps_them(primary, &why);
+        };
+        // One that is to lead and does not yet can't tell what it has, and one that began
+        // anew is for the plane to judge.
+        let first_log = &live.wal_first_log_id;
+        let is_same = super::began_anew::check_same_shard(shard_id, &shard.node, first_log);
+        if !leads(&live) || is_same.is_err() {
+            return Ok(());
+        }
+        let of_primary = end_of_its_log(&live);
+        let why = self.why_it_can_lack_rows(&shard.node, &of_primary, primary);
+        match why.await? {
+            Some(why) if !is_noted => self.notes_that_it_keeps_them(primary, &why),
+            None if is_noted => {
+                self.update_placed(shard_id, |placed| placed.keeps_its_rows.clear())?;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
+}
+
+/// Whether the shard that is as `health` says takes the writes of clients. The plane names
+/// a copy as the primary before its node has heard of it.
+fn leads(health: &HealthResponse) -> bool {
+    health.follow_turn == 0
 }
 
 /// Why no image of node `node_id`, whose log stands at `of_source`, may go over the
@@ -128,6 +214,11 @@ pub(super) fn why_it_keeps_its_rows(
     health: &HealthResponse,
     of_source: &LogPosition,
 ) -> Option<String> {
+    if placed.was_put_back(health) {
+        let why = "had its rows replaced since it noted how far it had read, as by a backup \
+                   restored onto it,";
+        return (health.document_slots > 0).then(|| why.to_string());
+    }
     let follows = placed.goes_on_from(node_id);
     let Some(here) = here else {
         let has_rows = health.document_slots > 0;
@@ -167,18 +258,10 @@ pub(super) fn why_it_keeps_its_rows(
 }
 
 /// Where the copy here stands: one that led in its own log, as far as its log goes;
-/// one that follows, where its cursor is.
+/// one that follows, where it states to be.
 fn position_here(placed: &PlacedShard, health: &HealthResponse) -> Option<LogPosition> {
     if placed.leads {
-        return health.wal_clocked.then(|| LogPosition {
-            wal_generation: health.wal_generation,
-            clock: health.wal_high_watermark,
-            log_id: health.wal_log_id.clone(),
-            made_from: health.wal_made_from.clone(),
-            earlier: health.wal_earlier_logs.clone(),
-            took_in: health.wal_took_in.clone(),
-            quiet_since: health.wal_quiet_since,
-        });
+        return health.wal_clocked.then(|| end_of_its_log(health));
     }
     (!placed.cursor_log.is_empty()).then(|| placed.cursor())
 }
@@ -223,3 +306,6 @@ fn keeps_its_rows(
         config.collection
     )
 }
+
+#[cfg(test)]
+mod spared_tests;

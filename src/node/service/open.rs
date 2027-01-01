@@ -31,17 +31,17 @@ fn refuse_retired_artifacts(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuse retired artifacts, end an interrupted image install, recover an
-/// interrupted catalog swap and compaction cutover, then refuse a catalog with
-/// published rows and no manifest, and a source-managed catalog opened under
-/// another collection or with a WAL. Returns whether the catalog declares its
-/// generation.
+/// Refuse retired artifacts, settle a commit that a stop cut short, end an
+/// interrupted image install, recover an interrupted catalog swap and compaction
+/// cutover, then refuse a catalog with published rows and no manifest, and a
+/// source-managed catalog opened under another collection or with a WAL. Returns
+/// whether the catalog declares its generation.
 fn recover_open_paths(config: &NodeConfig) -> Result<bool, String> {
     let Some(path) = config.index_path.as_ref() else {
         return Ok(false);
     };
-    crate::compaction::refuse_unsettled(path)?;
     refuse_retired_artifacts(path)?;
+    crate::compaction::settle(path)?;
     end_interrupted_install(path)
         .map_err(|error| format!("end the image install of {}: {error}", path.display()))?;
     recover_segments_swap(path)

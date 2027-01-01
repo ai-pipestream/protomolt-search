@@ -14,14 +14,14 @@ use tonic::{Request, Status};
 use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::harness::{
     embedded_backend_request, fit_calibration, serve_node, test_embedding, unit_vectors,
-    StatesHealth,
 };
 use crate::node::{NodeConfig, NodeServiceImpl};
 use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{
-    AddDocumentsRequest, AddVectorsRequest, ClusterPlan, FlushRequest, InstallSnapshotFromRequest,
-    NodeLease, PlacementAction, ShardReplicaRole, ShardReplicaState, SlotRange, WriteGrant,
+    AddDocumentsRequest, AddVectorsRequest, ClusterPlan, FlushRequest, HealthRequest,
+    InstallSnapshotFromRequest, NodeLease, PlacementAction, ShardReplicaRole, ShardReplicaState,
+    SlotRange, WriteGrant,
 };
 use crate::replication::{encode_stable_keys, STABLE_KEYS_METADATA};
 
@@ -185,8 +185,9 @@ pub(in crate::node_agent) async fn add_documents_of(
     keys: &[String],
 ) -> Result<(), Status> {
     let mut client = client_of(addr).await?;
-    // Every document that waits is one of the same writer.
-    let mut own = client.health_now().await.waits_for_vector;
+    // All that waits is of this one writer. Whether a shard may be gone is the caller's say.
+    let health = client.health(HealthRequest {}).await?.into_inner();
+    let mut own = health.waits_for_vector;
     let documents = keys.iter().map(|key| AddDocumentsRequest {
         text: format!("document {key}"),
         analysis: Some(body_spec()),

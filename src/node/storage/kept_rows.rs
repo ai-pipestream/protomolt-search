@@ -277,7 +277,9 @@ impl NodeServiceImpl {
             return Ok(());
         }
         let writes = Arc::clone(&self.mutation_gate).write_owned().await;
-        let restored = Restorer::new(self, writes).run().await;
+        // On the heap, as it is large and seldom needed: every write and every step of the
+        // node worker that can open a shard would hold it otherwise.
+        let restored = Box::pin(Restorer::new(self, writes).run()).await;
         let Err(status) = restored else {
             self.config.write_memory.report_past_limit();
             return Ok(());

@@ -65,8 +65,19 @@ bun run build        # writes ../src/bin/console-ui/bff.js
 ```
 
 The bundle is committed so a plain `cargo build` needs no JavaScript
-toolchain. Rebuild and commit it with every change under `ui/src/`; the
-build is deterministic, so a clean checkout reproduces it byte for byte.
+toolchain. Rebuild and commit it with every change under `ui/src/` that
+you make by hand; with one version of Bun the build repeats byte for
+byte.
+
+The bundle also holds the description of every `.proto` file the console
+reads, so it goes out of date when a message, a field or an enum value
+changes there, and the console then cannot show the new one. A pull
+request that changes a `.proto` does not rebuild the bundle: two of them
+would meet in it. `bun run bundle:check` tells whether the bundle was
+built from today's protos. It builds nothing and needs `buf` and
+`bun install` only. It runs once for a batch of merged pull requests and
+before a release, and whoever runs it rebuilds and commits the bundle
+when it fails.
 
 Changing the BFF contract:
 
@@ -114,8 +125,9 @@ RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" \
 cargo test --locked --lib console::
 cargo test --locked --test console_bff_security
 node tests/console_ui.mjs
-(cd ui && bun test && bun run build && bun run gen:check)
-git diff --exit-code src/bin/console-ui/bff.js
+(cd ui && bun test && bun run gen:check)
+# After a change under ui/src/ by hand, rebuild the bundle and commit it:
+(cd ui && bun run build)
 ```
 
 What CI runs on Forgejo:
