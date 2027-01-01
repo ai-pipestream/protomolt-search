@@ -316,7 +316,7 @@ async fn an_image_without_the_further_rows_is_turned_down() {
             }],
             ..Default::default()
         };
-        let answer = b.lacks_rows_here(&node, &of_c, &from_c).await;
+        let answer = b.lacks_rows_here(&node, &of_c, &from_c, true).await;
         assert_eq!(answer.is_ok(), goes, "{answer:?}");
     }
     b.stop();
