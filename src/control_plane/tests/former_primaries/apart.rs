@@ -120,7 +120,8 @@ fn a_removal_does_not_count_on_a_copy_of_an_earlier_primary() {
 
 /// `b` was restored from an older image and goes on in a log of its own, while `c`
 /// stands further on in the log before: neither has all of the other. `c` is no copy of
-/// `b`, takes no image, and with no other node the plan names it and the way out.
+/// `b` and takes no image. The plan names it in one line, with the way out: it would
+/// stay on its node for good, also once `d` has the copy that the shard lacks.
 #[test]
 fn a_copy_in_a_log_apart_from_the_primary_is_neither_counted_nor_replaced() {
     for has_d in [true, false] {
@@ -135,8 +136,10 @@ fn a_copy_in_a_log_apart_from_the_primary_is_neither_counted_nor_replaced() {
             log_id: "log-a".into(),
             end_clock: 100,
         }];
-        report_replica(&plane, &b, restored, 3);
         report_replica(&plane, &c, copy_of(Replica, 110, Some("log-a")), 3);
+        for _ in 0..2 {
+            report_replica(&plane, &b, restored.clone(), 3);
+        }
         if has_d {
             join(&plane, "d", 3);
         }
@@ -148,17 +151,16 @@ fn a_copy_in_a_log_apart_from_the_primary_is_neither_counted_nor_replaced() {
                 .collect();
             let wanted: &[&str] = if has_d { &["d"] } else { &[] };
             assert_eq!(targets, wanted, "{has_d}, round {round}");
-            let mut refused = plan.refused_actions.iter();
-            let refusal = refused.find(|it| it.kind() == CopyReplica);
-            assert_eq!(refusal.is_some(), !has_d, "{:?}", plan.refused_actions);
-            if let Some(refusal) = refusal {
-                assert!(refusal.reason.contains("older image"), "{}", refusal.reason);
-                assert!(
-                    refusal.reason.contains("give-up-copy"),
-                    "{}",
-                    refusal.reason
-                );
-            }
+            let refused = plan.refused_actions.iter();
+            let names_c = |it: &&crate::pb::RefusedPlacementAction| {
+                it.kind() == CopyReplica && it.reason.contains("node \"c\"")
+            };
+            let refused: Vec<_> = refused.filter(names_c).map(|it| &*it.reason).collect();
+            let says = |what: &str| refused.iter().any(|it| it.contains(what));
+            assert!(says("can't follow the log of its primary"), "{refused:?}");
+            assert!(says("older image"), "{refused:?}");
+            assert!(says("give-up-copy"), "{refused:?}");
+            assert_eq!(refused.len(), 1, "{refused:?}");
         }
     }
 }
@@ -187,5 +189,46 @@ fn a_copy_at_the_start_of_a_log_is_empty_only_without_rows() {
         let mut refused = plan.refused_actions.iter();
         let names_c = refused.any(|it| it.reason.contains("node \"c\""));
         assert_eq!(names_c, rows > 0, "{rows} rows: {:?}", plan.refused_actions);
+    }
+}
+
+/// `b` took over from `a` at record 100, and `a` had written one more that no copy had.
+/// `c` follows `b` and has every row of it. Then `b` is lost and `a` is back. The plane
+/// waits: it cannot tell a takeover from an image among the logs that `b` took in, so
+/// record 101 of `a` can be one that `b` had. Without `a`, `c` takes over.
+#[test]
+fn a_copy_past_where_the_lost_primary_took_its_log_in_holds_the_takeover_back() {
+    for is_back in [true, false] {
+        let plane = DurableControlPlane::in_memory(policy());
+        let [a, b, c] = ["a", "b", "c"].map(|id| join(&plane, id, 0));
+        report_replica(&plane, &a, copy_of(Primary, 100, Some("log-a")), 1);
+        report_replica(&plane, &b, copy_of(Replica, 100, Some("log-a")), 1);
+        report_replica(&plane, &c, copy_of(Replica, 90, Some("log-a")), 1);
+        for node in [&b, &c] {
+            renew(&plane, node, 9_000);
+        }
+        let plan = plane.reconcile(false, BACK).unwrap().0;
+        assert_eq!(primary(&plan).0, "b");
+        let led_by_b = |role| took_in_log_a(copy_of(role, 120, Some("log-b")));
+        report_replica(&plane, &b, led_by_b(Primary), BACK);
+        let copy = action(&plane.reconcile(false, BACK).unwrap().0, CopyReplica);
+        assert_eq!(copy.target_node_id, "c");
+        complete(&plane, &c, copy.action_id, vec![led_by_b(Replica)], BACK).unwrap();
+        if is_back {
+            let a = join(&plane, "a", LATER - 5_000);
+            report_replica(
+                &plane,
+                &a,
+                copy_of(Replica, 101, Some("log-a")),
+                LATER - 5_000,
+            );
+        }
+        renew(&plane, &c, LATER - 5_000);
+        let plan = plane.reconcile(false, LATER).unwrap().0;
+        let leads = if is_back { "b" } else { "c" };
+        assert_eq!(primary(&plan).0, leads, "{:?}", plan.refused_actions);
+        let mut refused = plan.refused_actions.iter();
+        let waits_for_a = refused.any(|it| it.reason.contains("node \"a\""));
+        assert_eq!(waits_for_a, is_back, "{:?}", plan.refused_actions);
     }
 }

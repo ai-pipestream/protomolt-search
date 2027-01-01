@@ -50,9 +50,13 @@ impl Replay {
 
 /// Resolve a `--log` argument: a generation directory is used directly; a
 /// WAL directory contributes its newest generation (a snapshot install
-/// supersedes earlier generations, so the latest one is the live log).
+/// supersedes earlier generations, so the latest one is the live log). A log that
+/// its shard gave up is refused, and so is the older one beside it.
 pub fn resolve_gen(path: &Path) -> Result<PathBuf, String> {
     if path.is_dir() {
+        if wal::is_lost_gen(path) {
+            return Err(wal::is_no_log(path).to_string());
+        }
         if wal::manifest_path(path).exists() {
             return Ok(path.to_path_buf());
         }
@@ -256,6 +260,7 @@ pub(super) fn same_backend_config(a: &WalManifest, b: &WalManifest) -> bool {
     // One dataset, one provider state: generations of two collections
     // never merge, whatever their vectors look like.
     a.collection == b.collection
+        && a.vector_embedding == b.vector_embedding
         && a.dim == b.dim
         && a.backend_config().ok() == b.backend_config().ok()
 }

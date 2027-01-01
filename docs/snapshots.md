@@ -135,10 +135,12 @@ without step 2 could leave a catalog renamed away with nothing in its place;
 Installing a backup on a primary gives it a log that names none of its
 copies' logs, also when the shard was new and its copies hold no row (the
 vector backend's record is enough). Nothing then shows that a copy lacks
-nothing the backup lacks: it may hold rows that the restore cut. So the copy
-refuses the primary's image, keeps its files, and is reported not ready; the
-refusal names the restore as the likely reason. For each copy, once its rows
-are not needed: stop the shard there, move its files away, and run
+nothing the backup lacks: it may hold rows that the restore cut. So the plan
+sends the copy no image and no search, and names it in `refused_actions` with
+the restore as the likely reason. The copy keeps its files, and an operator can
+still force it to lead. An image that was on its way already is refused by the
+copy's node, which reports the copy as not ready then. For each copy, once its
+rows are not needed: stop the shard there, move its files away, and run
 `pipestream-search give-up-copy --data-dir=DIR --collection=NAME --shard=ID`
 on that node. The node then takes the primary's image and the copy is ready
 again. To skip that step, load the backup before the copies are made.

@@ -217,6 +217,7 @@ impl NodeServiceImpl {
             epoch: epoch_at_open,
             segments: staged.to_vec(),
             partition_key: pre.partition.clone(),
+            embedding: pre.embedding.clone(),
             ..Default::default()
         }
         .with_binding(
@@ -270,6 +271,7 @@ impl NodeServiceImpl {
                 files_current: false,
                 stats_incarnation: Default::default(),
                 pending_compaction: None,
+                cutover_under_way: false,
                 half_installed: None,
                 unsealed: crate::node::UnsealedRows::in_shadow(),
                 renumbered: None,

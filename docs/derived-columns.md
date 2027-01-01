@@ -186,10 +186,9 @@ columns to compute on every row). Per row, the fingerprint decides:
 - another's: the named columns are recomputed in place of the values
   they carry, the rest are carried through.
 
-Every path restamps. Rows come from the logs (which carry stable keys)
-or, with `--from-segments`, from the sealed segments (which do not, so
-a column reading the stable key cannot be derived there, refused by
-name); the inputs are the sources' column tables, which the segments
+Every path restamps. Rows come from the logs or, with
+`--from-segments`, from the sealed segments. Both carry each row's stable
+key, and a column that reads it refuses a row without one; the inputs are the sources' column tables, which the segments
 carry and a log manifest written by a node that records them does.
 The children's tables are the sources' with the derived names
 appended, every child's segments carry the kind-17 entry, and the

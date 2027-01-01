@@ -10,6 +10,8 @@
 //! per collection its shards name.
 
 mod began_anew;
+#[cfg(test)]
+mod called_off_tests;
 mod closed;
 #[cfg(test)]
 mod closed_report_tests;
@@ -20,6 +22,7 @@ mod collection_root_tests;
 mod connections;
 mod control;
 mod copy;
+mod copy_model;
 #[cfg(test)]
 mod cut_off_round_tests;
 #[cfg(test)]
@@ -34,6 +37,8 @@ pub(crate) mod gone;
 mod gone_tests;
 pub(crate) mod host;
 mod image;
+#[cfg(test)]
+mod kept_back_tests;
 mod last_rows;
 mod layout;
 #[cfg(test)]
@@ -63,6 +68,8 @@ mod replaced_generation_tests;
 #[cfg(test)]
 mod restored_plane_tests;
 #[cfg(test)]
+mod rows_past_cursor_tests;
+#[cfg(test)]
 mod takeover_report_tests;
 #[cfg(test)]
 mod takeover_tests;
@@ -84,6 +91,8 @@ mod failover_return_tests;
 #[cfg(test)]
 mod lead_tests;
 mod lease;
+#[cfg(test)]
+mod left_behind_tests;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;

@@ -58,6 +58,11 @@ fn derived(expression: &str) -> Vec<DerivedColumnConfig> {
     }]
 }
 
+/// The embedding of the fixture's vectors, as a log records it.
+fn embedding_record() -> Vec<u8> {
+    prost::Message::encode_to_vec(&pipestream_search::harness::embedding(TEST_MODEL, DIM))
+}
+
 /// A flushed full-history generation holding one vector at `id`, written
 /// under `declaration` (empty for none).
 fn generation(dir: &Path, name: &str, id: u64, declaration: &[DerivedColumnConfig]) -> PathBuf {
@@ -94,8 +99,10 @@ fn generation(dir: &Path, name: &str, id: u64, declaration: &[DerivedColumnConfi
         log_id: wal::new_log_id().unwrap(),
         earlier: Vec::new(),
         made_from: None,
+        after_loss: None,
         took_in: Vec::new(),
         first_log_id: String::new(),
+        vector_embedding: embedding_record(),
     };
     manifest.set_backend_config(
         pipestream_search::vector::embedded_turbovec_config(BITS, &shift, &scale).unwrap(),

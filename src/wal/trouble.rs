@@ -109,8 +109,8 @@ impl Trouble {
             dir.display()
         );
         eprintln!(
-            "wal: {cause}; this shard takes no write any more. Start it again: it goes on from \
-             the last flush, and a copy that has more can take over"
+            "wal: {cause}; this shard takes no write until its rows are sealed and a new log \
+             has begun, and tries that by itself"
         );
         let since = now.take().map_or_else(SystemTime::now, |it| it.since);
         *now = Some(CannotLog {

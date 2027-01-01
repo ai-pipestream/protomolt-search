@@ -102,19 +102,25 @@ fn build_seg(
         let (img, ex) = (stage.join("vector.index"), stage.join("vectors.f32"));
         let (bm25, live) = (stage.join("documents.bm25"), stage.join("live.bin"));
         catalog
-            .append(SegmentSource {
-                multi_res_path: None,
-                segment_id: &format!("seg-{idx}"),
-                generation: idx as u64 + 1,
-                base_label: base as u64,
-                backend_kind: if has_vec { EMBEDDED_TURBOVEC } else { "" },
-                vector_path: has_vec.then_some(img.as_path()),
-                exact_vector_path: has_vec.then_some(ex.as_path()),
-                bm25_path: &bm25,
-                live_docs_path: &live,
-                partition_column: None,
-                parents_colocated: false,
-            })
+            .append_recording(
+                SegmentSource {
+                    multi_res_path: None,
+                    segment_id: &format!("seg-{idx}"),
+                    generation: idx as u64 + 1,
+                    base_label: base as u64,
+                    backend_kind: if has_vec { EMBEDDED_TURBOVEC } else { "" },
+                    vector_path: has_vec.then_some(img.as_path()),
+                    exact_vector_path: has_vec.then_some(ex.as_path()),
+                    bm25_path: &bm25,
+                    live_docs_path: &live,
+                    partition_column: None,
+                    parents_colocated: false,
+                },
+                Some(&pipestream_search::harness::embedding(
+                    pipestream_search::harness::TEST_MODEL,
+                    DIM,
+                )),
+            )
             .unwrap();
         base += rows;
     }

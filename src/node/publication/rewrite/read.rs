@@ -102,6 +102,11 @@ impl Batch<'_> {
             reader.field_count() * std::mem::size_of::<AnalyzedField>(),
             limit,
         )?;
+        charge(
+            &mut bytes,
+            reader.routing_key(row).map_or(0, <[u8]>::len),
+            limit,
+        )?;
         if let Some(vector) = &vector {
             charge(&mut bytes, vector.len() * std::mem::size_of::<f32>(), limit)?;
         }
@@ -119,7 +124,9 @@ impl Batch<'_> {
             charge(&mut self.used, bytes, limit)?;
         }
         let span = row_span(reader, row)?;
+        let routing_key = reader.routing_key(row).map(<[u8]>::to_vec);
         Ok(Row {
+            routing_key,
             span,
             materialized,
             document,

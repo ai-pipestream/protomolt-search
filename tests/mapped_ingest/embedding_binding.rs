@@ -365,3 +365,67 @@ async fn a_node_that_states_nothing_reports_the_bound_embedding() {
     send(&addr, bind(), vec![doc(0).encode()]).await.unwrap();
     assert_eq!(report(&mut client).await, Some(case_embedding()));
 }
+
+/// A shard filled through a mapping states its binding's embedding. A node
+/// that states another takes no image of it, and does not open its files:
+/// a copy there would be ready and could take over, and then answer no
+/// vector read under either name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mapped_shard_is_not_copied_to_or_opened_by_a_node_of_another_model() {
+    use pipestream_search::pb::{install_snapshot_from_request, InstallSnapshotFromRequest};
+    let (analysis, _mock) = start_mock_analysis().await;
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("mapped-image-other-model-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let config = |name: &str, model: VectorEmbedding| NodeConfig {
+        index_path: Some(root.join(name)),
+        wal: true,
+        vector_embedding: Some(model),
+        ..case_node_config(analysis.clone())
+    };
+    let other = VectorEmbedding {
+        model: "another-model".into(),
+        ..case_embedding()
+    };
+    let (source, source_node) = start_empty_node(config("source.tv", case_embedding())).await;
+    seed_calibration(&source).await;
+    send(&source, bind(), (0..4).map(|i| doc(i).encode()).collect())
+        .await
+        .unwrap();
+    let mut client = NodeServiceClient::connect(source.clone()).await.unwrap();
+    client.flush(FlushRequest {}).await.unwrap();
+    let (receiver, _receiver) = start_empty_node(config("receiver.tv", other.clone())).await;
+    let refused = pipestream_search::snapshot::install_snapshot_from(
+        &receiver,
+        InstallSnapshotFromRequest {
+            source: Some(install_snapshot_from_request::Source::PeerAddr(
+                source.clone(),
+            )),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect_err("an image bound to the case model on a node of another model");
+    let message = refused.message();
+    assert!(
+        message.contains(&case_embedding().model) && message.contains("another-model"),
+        "{message}"
+    );
+    let mut client = NodeServiceClient::connect(receiver).await.unwrap();
+    let health = client.health(HealthRequest {}).await.unwrap().into_inner();
+    assert_eq!(health.num_vectors, 0);
+    source_node.abort();
+    let _ = source_node.await;
+    // The source's own files, opened as a copy the plane placed would be.
+    let error =
+        match pipestream_search::node::NodeServiceImpl::open(config("source.tv", other), None) {
+            Ok(_) => panic!("a node of another model opened the mapped shard"),
+            Err(error) => error,
+        };
+    assert!(
+        error.contains(&case_embedding().model) && error.contains("another-model"),
+        "{error}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
