@@ -34,6 +34,8 @@ pub(crate) mod gone;
 mod gone_tests;
 pub(crate) mod host;
 mod image;
+#[cfg(test)]
+mod kept_back_tests;
 mod last_rows;
 mod layout;
 #[cfg(test)]

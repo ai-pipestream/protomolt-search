@@ -13,7 +13,7 @@ use crate::wal::MadeFrom;
 
 use super::host::node_health;
 use super::moves::can_take_long;
-use super::NodeAgent;
+use super::{NodeAgent, PlacedShard};
 
 /// What a copy lacks after a round of its catch-up.
 pub(super) struct Behind {
@@ -289,21 +289,7 @@ impl NodeAgent {
                      its catch-up; its cursor stays where it was"
                 ));
             }
-            self.update_placed(shard_id, |placed| {
-                // The note belongs to the log it was read for: under another name
-                // it says nothing until the source states it for that one.
-                if placed.cursor_log != cursor.log_id
-                    || placed.cursor_generation != cursor.wal_generation
-                {
-                    placed.cursor_log_made_from = None;
-                }
-                placed.cursor_generation = cursor.wal_generation;
-                placed.cursor_clock = cursor.clock;
-                placed.cursor_log = cursor.log_id.clone();
-                // With the records: a copy in a log that states no earlier
-                // identity would be compared with none in them.
-                placed.cursor_log_earlier.clone_from(&cursor.log_earlier);
-            })?;
+            self.update_placed(shard_id, |placed| note_read_up_to(placed, &cursor))?;
             let source = node_health(&primary.addr, self.keepalive()).await?;
             self.note_origin_of_log(shard_id, &source)?;
             let since = began.elapsed();
@@ -346,6 +332,27 @@ impl NodeAgent {
         })?;
         Ok(())
     }
+}
+
+/// Write down that the copy has read its source's log up to `cursor`, which the
+/// source has just served.
+fn note_read_up_to(placed: &mut PlacedShard, cursor: &ReplicaCursor) {
+    // The note belongs to the log it was read for: under another name
+    // it says nothing until the source states it for that one.
+    if placed.cursor_log != cursor.log_id || placed.cursor_generation != cursor.wal_generation {
+        placed.cursor_log_made_from = None;
+    }
+    placed.cursor_generation = cursor.wal_generation;
+    placed.cursor_clock = cursor.clock;
+    placed.cursor_log = cursor.log_id.clone();
+    // With the records: a copy in a log that states no earlier
+    // identity would be compared with none in them.
+    placed.cursor_log_earlier.clone_from(&cursor.log_earlier);
+    // The source's live log goes on from where the copy stood (it refuses a
+    // place past a cut), so the copy has nothing that the source lacks. A
+    // mark left by the image of another node would stay for good: this copy
+    // needs no image that would clear it.
+    placed.keeps_its_rows.clear();
 }
 
 /// Why `action` of `plan` is not carried out here.
