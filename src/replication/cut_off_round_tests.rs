@@ -17,9 +17,11 @@ use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::node_service_server::NodeServiceServer;
 use crate::pb::{FlushRequest, InstallSnapshotFromRequest};
 
-/// A node whose link breaks before the first call of this name arrives.
+/// A node whose link breaks before the first call of which this is true arrives.
 #[derive(Clone)]
-struct LosesCalls(NodeServiceServer<NodeServiceImpl>, &'static str);
+struct LosesCalls(NodeServiceServer<NodeServiceImpl>, Breaks);
+
+type Breaks = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 impl tonic::server::NamedService for LosesCalls {
     const NAME: &'static str = "ai.protomolt.search.v1.NodeService";
@@ -35,12 +37,39 @@ impl Service<Request<Body>> for LosesCalls {
     }
 
     fn call(&mut self, request: Request<Body>) -> Self::Future {
-        if request.uri().path().ends_with(self.1) {
+        if (self.1)(request.uri().path()) {
             let lost = tonic::Status::unavailable("the primary is lost").into_http();
             return Box::pin(std::future::ready(Ok(lost)));
         }
         Box::pin(self.0.call(request))
     }
+}
+
+type Link = tokio::task::JoinHandle<Result<(), tonic::transport::Error>>;
+
+/// `node` at another address, over a link that `breaks`.
+async fn behind_a_bad_link(node: &NodeServiceImpl, breaks: Breaks) -> (String, Link) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let service = LosesCalls(NodeServiceServer::new(node.clone()), breaks);
+    let server = tonic::transport::Server::builder().add_service(service);
+    let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+    (addr, tokio::spawn(server.serve_with_incoming(incoming)))
+}
+
+/// `node` at another address, which gets `calls` calls that bring rows or deletes, and
+/// then no more, nor a flush.
+pub(crate) async fn gets_only(calls: usize, node: &NodeServiceImpl) -> (String, Link) {
+    let left = std::sync::Mutex::new(calls);
+    let breaks = move |path: &str| {
+        let brings = ["/AddDocuments", "/AddVectors", "/DeleteDocuments"];
+        let brings = brings.iter().any(|it| path.ends_with(it));
+        let mut left = left.lock().unwrap();
+        let is_over = *left == 0;
+        *left = left.saturating_sub(usize::from(brings));
+        is_over && (brings || path.ends_with("/Flush"))
+    };
+    behind_a_bad_link(node, std::sync::Arc::new(breaks)).await
 }
 
 /// A round from the primary of `cursor` to `node` that ends before the first vectors.
@@ -50,12 +79,8 @@ pub(crate) async fn cut_off_round(cursor: &ReplicaCursor, node: &NodeServiceImpl
 
 /// One that ends before the first `call`.
 async fn round_without(call: &'static str, cursor: &ReplicaCursor, node: &NodeServiceImpl) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = format!("http://{}", listener.local_addr().unwrap());
-    let service = LosesCalls(NodeServiceServer::new(node.clone()), call);
-    let server = tonic::transport::Server::builder().add_service(service);
-    let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
-    let server = tokio::spawn(server.serve_with_incoming(incoming));
+    let breaks = move |path: &str| path.ends_with(call);
+    let (addr, server) = behind_a_bad_link(node, std::sync::Arc::new(breaks)).await;
     let turn = crate::replication::health_of(&addr, "copy", Default::default());
     let turn = Some(turn.await.unwrap().follow_turn).filter(|turn| *turn > 0);
     let through = ReplicaCursor {

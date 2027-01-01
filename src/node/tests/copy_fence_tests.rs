@@ -350,6 +350,59 @@ async fn a_call_has_a_round_to_end_before_its_shard_closes() {
     }
 }
 
+/// A call begins as its shard closes. Either it has its place first, and the shard gives
+/// it a round, or it is refused with nothing stored, and can be sent again.
+#[test]
+fn a_call_that_begins_as_its_shard_closes_can_be_sent_again() {
+    const TURNS: u32 = 20_000;
+    let (node, _) = node("begins-as-it-closes");
+    let (both, is_closed) = (std::sync::Barrier::new(2), std::sync::Barrier::new(2));
+    let closes = || {
+        let close = |turn| {
+            both.wait();
+            // So that the two meet at another step each time.
+            (0..turn % 64).for_each(|_| std::hint::spin_loop());
+            let closing = node.close_after_open_rows(REASON);
+            is_closed.wait();
+            closing
+        };
+        (0..TURNS).map(close).collect::<Vec<_>>()
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    let runtime = runtime.unwrap();
+    let call = || {
+        let stream = node.for_stream(Brings::Part(RowPart::Document));
+        both.wait();
+        let served = async {
+            let _place = stream.claim_ingest()?;
+            is_closed.wait();
+            Ok(())
+        };
+        let answer = runtime.block_on(stream.unless_fenced(served));
+        if answer.is_err() {
+            is_closed.wait();
+        }
+        node.lift_ingest_fence(REASON);
+        answer
+    };
+    let (closings, answers) = std::thread::scope(|scope| {
+        let closings = scope.spawn(closes);
+        let answers: Vec<_> = (0..TURNS).map(|_| call()).collect();
+        (closings.join().unwrap(), answers)
+    });
+    for (closing, answer) in closings.into_iter().zip(answers) {
+        match answer {
+            Ok(()) => assert_eq!(closing, crate::node::Closing::WaitsForClients),
+            Err(refused) => {
+                assert_eq!(refused.code(), Code::Unavailable, "{refused}");
+                assert!(refused
+                    .message()
+                    .contains("Nothing of this call was stored"));
+            }
+        }
+    }
+}
+
 /// The primary may not have what the stream has brought, and a client that
 /// hears no yes sends it there.
 #[tokio::test]

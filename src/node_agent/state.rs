@@ -8,6 +8,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::files::create_dir_durably;
+use super::place::further::{FurtherPlace, LiveRound};
+use super::place::{HeldAtCursor, OwnLog};
 use crate::pb::{HealthResponse, LogPosition};
 use crate::wal::{EarlierLog, MadeFrom};
 
@@ -99,6 +101,15 @@ pub struct PlacedShard {
     /// off can be told from those before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_at_cursor: Option<HeldAtCursor>,
+    /// Where the copy's own log stood then, so that rows put there from outside since
+    /// can be told (`node_agent::place`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_log_at_cursor: Option<OwnLog>,
+    /// How far past the cursor a round got that was cut off (`place::further`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub further: Option<FurtherPlace>,
+    #[serde(skip)]
+    pub round: LiveRound,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
     /// The action for which the copy asks its source to take no more writes; 0 for
@@ -139,55 +150,7 @@ pub struct OpenedWith {
     pub deleted: u64,
 }
 
-/// The whole rows of a copy, and the parts that its records brought: each document, each
-/// vector and each delete is one. A compaction of the copy, which drops rows, starts
-/// another generation of its own log, and the numbers of two generations say nothing
-/// about each other.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct HeldAtCursor {
-    pub generation: u64,
-    pub whole_rows: u64,
-    /// Nothing in a note from before parts were counted, which shows none past it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parts: Option<u64>,
-}
-
-/// What a copy has past the place that it states, from a round of its catch-up that was
-/// cut off.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct PastCursor {
-    pub(super) whole_rows: u64,
-    pub(super) parts: u64,
-}
-
-impl HeldAtCursor {
-    pub(super) fn of(health: &HealthResponse) -> Self {
-        Self {
-            generation: health.wal_generation,
-            whole_rows: match health.num_vectors {
-                0 => health.document_slots,
-                vectors => vectors.min(health.document_slots),
-            },
-            parts: Some(health.num_vectors + health.document_slots + health.deleted_docs),
-        }
-    }
-}
-
 impl PlacedShard {
-    /// What the copy, which is as `health` says, has past the cursor.
-    pub(super) fn past_cursor(&self, health: &HealthResponse) -> PastCursor {
-        let now = HeldAtCursor::of(health);
-        let then = self.held_at_cursor.filter(|_| !self.leads);
-        let then = then.filter(|then| then.generation == now.generation);
-        then.map_or(PastCursor::default(), |then| PastCursor {
-            whole_rows: now.whole_rows.saturating_sub(then.whole_rows),
-            parts: match (now.parts, then.parts) {
-                (Some(now), Some(then)) => now.saturating_sub(then),
-                _ => 0,
-            },
-        })
-    }
-
     /// The logs that the copy has every record of, each up to its end, by where it
     /// has read them: the one its cursor is in, and that one's identities before
     /// restarts. None while no image of it is installed.
@@ -226,6 +189,15 @@ impl PlacedShard {
     pub(super) fn reported_generation(&self, is_primary: bool) -> u64 {
         let before = self.generation_before.filter(|_| !is_primary);
         before.unwrap_or(self.source_generation)
+    }
+
+    /// Whether the copy keeps rows of its own, which an operator can have lead: it turned
+    /// an image down, or its rows were replaced from outside. One whose node was killed
+    /// while an image went over it has no whole shard on record: unless it was ready
+    /// before, it is none.
+    pub(super) fn is_kept(&self, health: &HealthResponse) -> bool {
+        let is_whole = self.installed || self.ready;
+        is_whole && (!self.keeps_its_rows.is_empty() || self.was_put_back(health))
     }
 
     /// Whether the copy can take the log of `node_id` from the cursor on. Each

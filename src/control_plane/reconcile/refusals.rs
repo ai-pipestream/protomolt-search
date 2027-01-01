@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use crate::control_plane::state::{
-    replica_key, StoredLogPosition, StoredNodeState, StoredRefusal, StoredReplica, StoredState,
+    replica_key, StoredLogPosition, StoredNodeState, StoredRefusal, StoredReplica, StoredRole,
+    StoredState,
 };
 use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
@@ -116,6 +117,81 @@ impl DurableControlPlane {
                     named.concat()
                 ),
             },
+        });
+    }
+
+    /// How far the copy is known to lack the records that the shard's primary last
+    /// reported, or that this can't be told.
+    pub(in crate::control_plane) fn known_to_lack(
+        state: &StoredState,
+        copy: &StoredReplica,
+    ) -> String {
+        let primary = Self::primary_on_record(state, &copy.shard_id);
+        let target = primary.and_then(|it| Some((it.log_position.as_ref()?, it.rows)));
+        let lag = target.map(|(target, rows)| describe_lag(copy, target, rows));
+        let unknown = || {
+            format!(
+                "what node {:?} lacks can't be told: no position of a primary is on record",
+                copy.node_id
+            )
+        };
+        lag.unwrap_or_else(unknown)
+    }
+
+    /// What the plan says of `primary` while it is there and is not ready: no route leads
+    /// to it, whatever rows it takes.
+    fn leads_unready(state: &StoredState, primary: &StoredReplica) -> Option<String> {
+        let is_there = Self::holds_a_lease(state, &primary.node_id);
+        (is_there && !primary.removed && !primary.ready).then(|| {
+            format!(
+                "the primary of shard {:?} on node {:?} is not ready: searches go on by the route \
+                 from before, which can lack its rows, until its node reports it ready, as after \
+                 a start that builds the word index again. If that does not come, no ready copy \
+                 can take its place: stop that node, and bring back a node with a ready copy",
+                primary.shard_id, primary.node_id
+            )
+        })
+    }
+
+    /// No copy takes over the shard: `reason` says why no ready one does, when there is
+    /// one. Name with it each copy that keeps its rows, which only an operator can have
+    /// lead, and how far it is known to lack the primary's records. Nothing while a
+    /// primary serves.
+    pub(super) fn name_kept_copies(
+        state: &mut StoredState,
+        shard_id: &str,
+        reason: Option<String>,
+    ) {
+        let primary = Self::primary_on_record(state, shard_id);
+        if primary.is_some_and(|it| it.ready && Self::holds_a_lease(state, &it.node_id)) {
+            return;
+        }
+        let copies = state.replicas.values();
+        let kept: Vec<String> = copies
+            .filter(|it| it.shard_id == shard_id && it.role == StoredRole::Replica)
+            .filter(|it| it.keeps_its_rows && Self::why_it_cannot_lead(state, it).is_none())
+            .map(|it| Self::known_to_lack(state, it))
+            .collect();
+        let named = (!kept.is_empty()).then(|| {
+            format!(
+                "a copy that keeps rows of its own is not ready and takes over only by \
+                 ForcePromoteReplica, which gives up the records it lacks ({})",
+                kept.join("; ")
+            )
+        });
+        let reason = reason.or_else(|| Self::leads_unready(state, primary?));
+        let reason = match (reason, named) {
+            (None, None) => return,
+            (Some(reason), None) => reason,
+            (Some(reason), Some(named)) => format!("{reason}; {named}"),
+            (None, Some(named)) => {
+                format!("shard {shard_id:?} has no serving primary, and no ready copy: {named}")
+            }
+        };
+        state.refused.push(StoredRefusal {
+            shard_id: shard_id.to_string(),
+            kind: PlacementActionKind::PromoteReplica as i32,
+            reason,
         });
     }
 
@@ -261,6 +337,18 @@ pub(super) fn describe_lag(
             target.clock.saturating_sub(from.clock)
         );
     }
+    let parted = |position| Some((position, target.parted_from(position)?));
+    if let Some((position, end)) = replica.log_position.as_ref().and_then(parted) {
+        return format!(
+            "node {node:?} stands at record {} of log {:?}, {} past record {end}, where the \
+             primary's log went on from it, and lacks what the primary wrote in the {} records \
+             after that, up to its last report",
+            position.clock,
+            position.log_id,
+            position.clock - end,
+            target.clock.saturating_sub(end)
+        );
+    }
     match &replica.log_position {
         None => format!("node {node:?} stated no position"),
         Some(position) if !position.same_clocks(target) => format!(
@@ -272,6 +360,10 @@ pub(super) fn describe_lag(
             "node {node:?} is at clock {}, {} records behind",
             position.clock,
             target.clock - position.clock
+        ),
+        Some(position) if replica.rows >= primary_rows => format!(
+            "node {node:?} is at clock {}, as far as the primary last reported",
+            position.clock
         ),
         Some(position) => format!(
             "node {node:?} is at clock {} but holds {} rows, fewer than the primary's {primary_rows}",

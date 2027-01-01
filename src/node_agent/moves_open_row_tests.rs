@@ -309,6 +309,8 @@ struct Steady {
     /// How many documents it brings before their vectors.
     batch: usize,
     calls: AtomicU64,
+    /// How many rows it has made whole.
+    rows: AtomicU64,
     is_done: AtomicBool,
 }
 
@@ -341,6 +343,7 @@ async fn write(client: Arc<Steady>) -> Vec<String> {
         add_vectors_of(&addr, &keys).await.unwrap();
         ended();
         texts.extend(keys.iter().map(|key| format!("document {key}")));
+        client.rows.store(texts.len() as u64, Ordering::Relaxed);
     }
     texts
 }
@@ -353,13 +356,15 @@ async fn moves_under_a_steady_client(it: Arc<Move>, batch: usize) {
         it: it.clone(),
         batch,
         calls: AtomicU64::new(0),
+        rows: AtomicU64::new(0),
         is_done: AtomicBool::new(false),
     });
     let texts = tokio::spawn(write(client.clone()));
     for _ in 0..60 {
         let _ = it.c.run_once().await;
         let _ = it.a.run_once().await;
-        if it.a.shard_ids().is_empty() {
+        // A slow client can have been turned away by `a` each time. It goes on at `c`.
+        if it.a.shard_ids().is_empty() && client.rows.load(Ordering::Relaxed) > 0 {
             break;
         }
         let ended = client.calls.load(Ordering::Relaxed);

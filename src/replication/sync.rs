@@ -1,5 +1,7 @@
 //! One replica brought to its primary's durable WAL high watermark.
 
+use std::sync::Arc;
+
 use crate::pb::wal::{wal_record, WalRecord};
 use crate::pb::{
     CommitReplacementsRequest, DeleteDocumentsRequest, FlushRequest, HealthRequest, HealthResponse,
@@ -9,6 +11,7 @@ use prost::Message;
 
 use super::batch::Held;
 use super::binding::apply_logged_binding;
+use super::progress::{Filled, RoundProgress};
 use super::{health_of, shard_client, to_replica, ReplicaCursor, ShardClient};
 
 /// The primary's counts at the end of the exported prefix.
@@ -64,6 +67,8 @@ pub(super) struct ReplicaWriter {
     /// The turn of the copy that this catch-up writes in, sent with each
     /// write ([`super::to_replica`]); `None` for a copy no control plane placed.
     pub(super) turn: Option<u64>,
+    /// How far this catch-up has got, for a copy that says so.
+    pub(super) progress: Option<Arc<RoundProgress>>,
 }
 
 /// The health of the primary, whose log is still the one that `cursor` is
@@ -197,6 +202,16 @@ pub async fn sync_once_within(
     keepalive: crate::http2::Keepalive,
     turn: Option<u64>,
 ) -> Result<ReplicaCursor, String> {
+    sync_round(cursor, keepalive, turn, None).await
+}
+
+/// [`sync_once_within`], with `progress` to say how far it has got when it is cut off.
+pub(crate) async fn sync_round(
+    cursor: &ReplicaCursor,
+    keepalive: crate::http2::Keepalive,
+    turn: Option<u64>,
+    progress: Option<Arc<RoundProgress>>,
+) -> Result<ReplicaCursor, String> {
     let (source, log_id) = followed(cursor, keepalive).await?;
     let generation = source.wal_generation;
     let target = health_of(&cursor.replica, "replica", keepalive).await?;
@@ -208,6 +223,9 @@ pub async fn sync_once_within(
              changed since the round began",
             cursor.replica, target.follow_turn
         ));
+    }
+    if let Some(progress) = &progress {
+        progress.follows(&source, Filled::of(&target));
     }
     let shard = shard_of(&source);
     let mut primary = shard_client(&cursor.primary, &source, &shard, keepalive)?;
@@ -221,6 +239,7 @@ pub async fn sync_once_within(
         held: Held::default(),
         unsealed_documents: false,
         turn,
+        progress,
     };
     let (high_watermark, prefix) = writer
         .apply_stream(stream, generation, cursor.clock)
@@ -284,6 +303,9 @@ impl ReplicaWriter {
             }
             let record = WalRecord::decode(frame.record.as_slice())
                 .map_err(|error| format!("decode WAL record: {error}"))?;
+            if let Some(progress) = &self.progress {
+                progress.reads(&record);
+            }
             self.apply(record).await?;
         }
         let Some(prefix) = prefix else {
@@ -306,17 +328,26 @@ impl ReplicaWriter {
         );
         // A held append run must land before any record that is not an
         // append, so the replica applies the source's order.
-        if matches!(
+        let goes_alone = matches!(
             record.op.as_ref(),
             Some(
                 wal_record::Op::DeleteDocument(_)
                     | wal_record::Op::Replacement(_)
                     | wal_record::Op::Bind(_)
             )
-        ) {
+        );
+        if goes_alone {
             self.send_held().await?;
         }
-        match record.op {
+        self.apply_op(record.op).await?;
+        if let Some(progress) = self.progress.as_ref().filter(|_| goes_alone) {
+            progress.has_all();
+        }
+        Ok(())
+    }
+
+    async fn apply_op(&mut self, op: Option<wal_record::Op>) -> Result<(), String> {
+        match op {
             Some(wal_record::Op::AddVectors(add)) => self.apply_vectors(add).await,
             Some(wal_record::Op::AddDocuments(add)) => self.apply_documents(add).await,
             Some(wal_record::Op::DeleteDocument(delete)) => {

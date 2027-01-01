@@ -20016,6 +20016,10 @@ export type ShardReplicaState = Message<"ai.protomolt.search.v1.ShardReplicaStat
    * primary acknowledged since its last report that reached the plane
    * (docs/cluster-control.md, "Promotion").
    *
+   * A replica whose round of catching up was cut off states the last record up to
+   * which it has everything. That is not flushed: after a restart of the node the
+   * position can go back, as far as the end of its last whole round.
+   *
    * @generated from field: ai.protomolt.search.v1.LogPosition log_position = 18;
    */
   logPosition?: LogPosition | undefined;
@@ -20108,9 +20112,8 @@ export type ShardReplicaState = Message<"ai.protomolt.search.v1.ShardReplicaStat
 
   /**
    * How many rows the copy has as a whole, with document and vector, past its
-   * log_position: those of a round of catching up that was cut off. They show
-   * nothing about the other records of that round, a delete for one, so they
-   * don't move the position. Of copies at the same place in one log the plane
+   * log_position: those of a round of catching up that was cut off, of a record
+   * that it lacks a part of. Of copies at the same place in one log the plane
    * promotes the one with the most of them, also when it is about to be removed
    * or its node is being emptied.
    *
@@ -20121,10 +20124,12 @@ export type ShardReplicaState = Message<"ai.protomolt.search.v1.ShardReplicaStat
   /**
    * The node turned the primary's image down and keeps this copy's rows, because they
    * can hold records that the image lacks (its log is apart from the primary's, or one
-   * the primary's log no longer names). The copy is not ready until an image goes in or
-   * an operator gives it up: the plane plans no image for it, gives the copy the shard
-   * lacks to another node, and names this one with give-up-copy. A copy that is not
-   * ready for another reason, such as one that is still catching up, leaves it false.
+   * the primary's log no longer names), or the rows were replaced from outside, as by a
+   * backup, and the node cannot say which records they are from. The copy is not ready
+   * until an image goes in, an operator gives it up, or ForcePromoteReplica makes it the
+   * primary: the plane plans no image for it, gives the copy the shard lacks to another
+   * node, and names this one with give-up-copy. A copy that is not ready for another
+   * reason, such as one that is still catching up, leaves it false.
    *
    * @generated from field: bool keeps_its_rows = 27;
    */
@@ -20632,7 +20637,8 @@ export type ForcePromoteReplicaRequest = Message<"ai.protomolt.search.v1.ForcePr
   shardId: string;
 
   /**
-   * The node whose ready replica becomes the primary.
+   * The node whose replica becomes the primary: a ready one, or one that keeps its rows
+   * (ShardReplicaState.keeps_its_rows).
    *
    * @generated from field: string node_id = 3;
    */
@@ -20680,7 +20686,9 @@ export type ForcedPromotion = Message<"ai.protomolt.search.v1.ForcedPromotion"> 
   /**
    * The records given up: the replaced primary's last reported clock
    * minus the replica's, when both stated a position in one log
-   * generation. Unset when the positions cannot be compared, so the
+   * generation. When the replica stood past the record where the primary's
+   * log went on from its own, as after older files of the primary were put
+   * back, the primary's clock minus that record. Unset when the positions cannot be compared, so the
    * number is unknown.
    *
    * @generated from field: optional uint64 records_given_up = 4;

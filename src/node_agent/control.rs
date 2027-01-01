@@ -2,17 +2,16 @@
 //! state of a shard as the plane is to hear it.
 
 use crate::http2::Channel;
-use tonic::Request;
 
 use crate::pb::cluster_control_client::ClusterControlClient;
-use crate::pb::node_service_server::NodeService;
 use crate::pb::{
-    ClusterPlan, GetClusterPlanRequest, HealthRequest, HealthResponse, LogPosition, NodeCapacity,
+    ClusterPlan, GetClusterPlanRequest, HealthResponse, LogPosition, NodeCapacity,
     ShardReplicaRole, ShardReplicaState,
 };
 
 use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, shard_bytes};
-use super::state::PastCursor;
+use super::leading::is_forced;
+use super::place::{end_of_its_log, health_here, PastCursor};
 use super::{NodeAgent, PlacedShard, ServedShard};
 use crate::slot_range::rows_of;
 
@@ -135,16 +134,14 @@ impl NodeAgent {
         self.name_by_its_log(shard, plan)?;
         // From this report on the plane can give the shard to another node.
         shard.node.go_by_grants(&shard.shard_id, &self.inner.grants);
-        let health = NodeService::health(&shard.node, Request::new(HealthRequest {}))
-            .await
-            .map_err(|e| format!("health of shard {:?}: {e}", shard.shard_id))?
-            .into_inner();
+        let (later, health) = &self.with_its_health(shard).await?;
+        let shard = later.as_ref().unwrap_or(shard);
         let node_id = &self.inner.config.node_id;
         let record = plan
             .replicas
             .iter()
             .find(|record| record.shard_id == shard.shard_id && &record.node_id == node_id);
-        if self.close_if_begun_anew(shard, plan, &health)? {
+        if self.close_if_begun_anew(shard, plan, health)? {
             return Ok(record.map(|record| self.without_its_rows(shard, record)));
         }
         // The plane owns roles: a shard it has a record of reports the
@@ -156,10 +153,12 @@ impl NodeAgent {
             None if shard.placed.is_some() => ShardReplicaRole::Replica as i32,
             None => ShardReplicaRole::Primary as i32,
         };
-        let (generation, ready) = generation_and_ready(shard, role, record, &health);
-        let placed = shard.placed.as_ref();
-        let log_position = log_position_of(role, &health, placed);
-        let past = placed.map_or(PastCursor::default(), |placed| placed.past_cursor(&health));
+        let (generation, mut ready) = generation_and_ready(shard, role, record, health);
+        let placed = shard.placed.as_ref().map(|it| it.as_stated(health));
+        let placed = placed.as_ref();
+        ready |= placed.is_some_and(|it| is_forced(it, node_id, plan));
+        let log_position = log_position_of(role, health, placed);
+        let past = placed.map_or(PastCursor::default(), |placed| placed.past_cursor(health));
         let index_path = shard.node.config().index_path.clone();
         Ok(Some(ShardReplicaState {
             shard_id: shard.shard_id.clone(),
@@ -170,7 +169,7 @@ impl NodeAgent {
             hash_hi,
             slot_offset: health.slot_offset,
             slot_limit: health.slot_limit,
-            rows: rows_of(&health),
+            rows: rows_of(health),
             bytes: index_path.as_deref().map_or(0, shard_bytes),
             role,
             ready: ready && !health.bm25_building,
@@ -180,7 +179,7 @@ impl NodeAgent {
             tombstones: health.deleted_docs,
             collection: self.inner.config.collection.clone(),
             log_position,
-            first_log_id: first_log_id_of(shard, &health),
+            first_log_id: first_log_id_of(shard, health),
             closed: String::new(),
             closed_for: self.closed_for(shard),
             asks_to_close_for: placed.map_or(0, |placed| placed.asks_to_close_for),
@@ -189,8 +188,29 @@ impl NodeAgent {
             configured: shard.placed.is_none(),
             rows_past_position: past.whole_rows,
             parts_past_position: past.parts,
-            keeps_its_rows: placed.is_some_and(|it| !it.keeps_its_rows.is_empty()),
+            keeps_its_rows: role == ShardReplicaRole::Replica as i32
+                && placed.is_some_and(|it| it.is_kept(health)),
         }))
+    }
+
+    /// The health of `shard`, and the shard as it was then if that is another than `shard`:
+    /// the agent can lay an image in between the two, and then the record of `shard` says
+    /// nothing of the log that the health is of.
+    async fn with_its_health(
+        &self,
+        shard: &ServedShard,
+    ) -> Result<(Option<ServedShard>, HealthResponse), String> {
+        let mut later: Option<ServedShard> = None;
+        loop {
+            let seen = later.as_ref().unwrap_or(shard);
+            let health = health_here(&seen.shard_id, &seen.node).await?;
+            let placed = seen.placed.as_ref();
+            let is_put_back = placed.is_some_and(|it| it.was_put_back(&health));
+            match self.served(&seen.shard_id) {
+                Some(now) if is_put_back && now.placed != seen.placed => later = Some(now),
+                _ => return Ok((later, health)),
+            }
+        }
     }
 
     fn log_unranged(&self, shard: &ServedShard) {
@@ -232,16 +252,11 @@ pub(super) fn log_position_of(
 ) -> Option<LogPosition> {
     let led = placed.is_some_and(|placed| placed.leads);
     if role == ShardReplicaRole::Primary as i32 || led {
-        return health.wal_clocked.then(|| LogPosition {
-            wal_generation: health.wal_generation,
-            clock: health.wal_high_watermark,
-            log_id: health.wal_log_id.clone(),
-            made_from: health.wal_made_from.clone(),
-            earlier: health.wal_earlier_logs.clone(),
-            took_in: health.wal_took_in.clone(),
-        });
+        return health.wal_clocked.then(|| end_of_its_log(health));
     }
-    let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;
+    let known = |placed: &&PlacedShard| {
+        !placed.cursor_log.is_empty() && !placed.leads && !placed.was_put_back(health)
+    };
     placed.filter(known).map(PlacedShard::cursor)
 }
 
@@ -260,6 +275,7 @@ fn generation_and_ready(
     let is_taken = placed.split_action != 0
         && record.is_some_and(|record| record.slot_offset == placed.slot_offset);
     let generation = placed.reported_generation(role == ShardReplicaRole::Primary as i32);
-    let keeps = !placed.keeps_its_rows.is_empty();
+    // An operator can have had such a copy lead. Its rows are the shard's then.
+    let keeps = role == ShardReplicaRole::Replica as i32 && placed.is_kept(health);
     (generation, placed.ready && !keeps || is_taken)
 }
