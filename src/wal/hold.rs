@@ -20,6 +20,9 @@ pub(crate) struct QuietHold {
     held: bool,
     /// The log no longer says that it is quiet, whatever its records show.
     ended: bool,
+    /// How many times the log was held: an answer of the plane lifts only the hold
+    /// that asked it.
+    times: u64,
 }
 
 /// Why a record was refused while the log is held.
@@ -38,11 +41,17 @@ impl WalWriter {
     /// a log that leads and may have been reported quiet.
     pub fn hold_for_the_plane(&mut self) {
         self.quiet_hold.held = true;
+        self.quiet_hold.times += 1;
     }
 
     /// Whether the log takes no record that changes the shard now.
     pub fn holds_for_the_plane(&self) -> bool {
         self.quiet_hold.held
+    }
+
+    /// Which hold the log is under, if it is held.
+    pub fn hold_number(&self) -> Option<u64> {
+        self.quiet_hold.held.then_some(self.quiet_hold.times)
     }
 
     /// Say no more that the log is quiet: from now on its reports say that it
@@ -56,12 +65,17 @@ impl WalWriter {
         self.quiet_hold.held = false;
     }
 
+    /// As [`Self::plane_has_heard`], for the hold `number` alone: a later hold,
+    /// set since the call went out, waits for a call of its own.
+    pub fn plane_has_heard_of(&mut self, number: u64) {
+        if self.quiet_hold.times == number {
+            self.quiet_hold.held = false;
+        }
+    }
+
     /// The log follows another now, or serves under no plane: nothing to wait for.
     pub fn release_for_the_plane(&mut self) {
-        self.quiet_hold = QuietHold {
-            ended: self.quiet_hold.ended,
-            held: false,
-        };
+        self.quiet_hold.held = false;
     }
 
     /// Go on with the hold of `replaced`, the log that a compaction made this one
@@ -80,7 +94,12 @@ impl WalWriter {
     pub(super) fn check_hold(&self, op: &crate::pb::wal::wal_record::Op) -> io::Result<()> {
         let changes = !matches!(op, crate::pb::wal::wal_record::Op::Flush(_));
         match self.quiet_hold.held && changes {
-            true => Err(io::Error::other(HELD_FOR_THE_PLANE)),
+            // A refusal of the write for now, not trouble with the disk
+            // (`Trouble::began` leaves it out).
+            true => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                HELD_FOR_THE_PLANE,
+            )),
             false => Ok(()),
         }
     }

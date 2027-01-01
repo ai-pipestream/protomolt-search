@@ -125,6 +125,47 @@ async fn the_copy_with_more_of_the_cut_off_round_takes_over() {
     }
 }
 
+/// The copy that got a confirmed delete past its noted place takes over, leads, takes no
+/// write and is lost. The other copy stands at that place without the delete, and the
+/// shard waits for the one that has it. Here the new log already states no quiet on its
+/// own, so this holds the outcome in place; the plane's rule for a copy that reports
+/// rows past its place is pinned in `control_plane::tests::took_over`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_primary_past_its_place_is_not_replaced_by_a_copy_at_the_place() {
+    let (it, b) = three_copies("past-the-place").await;
+    let mut client = NodeServiceClient::connect(it.old_addr.clone())
+        .await
+        .unwrap();
+    let delete = DeleteDocumentsRequest {
+        doc_ids: vec![3],
+        ..Default::default()
+    };
+    client.delete_documents(delete).await.unwrap();
+    has_all_but_the_note(&it, &b).await;
+    for node in [&b, &it.c] {
+        node.report_all().await.unwrap();
+    }
+    lose(&it.record_of_the_plane, &it.a, &[&b, &it.c]).await;
+    assert_eq!(it.primary().await, "b");
+    // `c` takes nothing from `b` here: it stays at the place without the delete.
+    for _ in 0..2 {
+        let _ = b.run_once().await;
+        let _ = b.report_all().await;
+    }
+    let addr = it.c.shard_addr("s0").unwrap();
+    let c_has = super::host::node_health(&addr, Default::default()).await;
+    assert_eq!(c_has.unwrap().deleted_docs, 0, "c got the delete after all");
+    lose(&it.record_of_the_plane, &b, &[&it.c]).await;
+    it.reconcile().await;
+    let now = it.primary().await;
+    b.stop();
+    it.ended();
+    assert_eq!(
+        now, "b",
+        "c leads without the delete that a client was told of"
+    );
+}
+
 /// The number is of the rows past the noted place, over a restart of the copy, and none is
 /// left once a round is noted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

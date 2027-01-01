@@ -76,13 +76,42 @@ pub type Teller = std::sync::Arc<
         + Sync,
 >;
 
+/// The calls of a node to its plane about one shard: one at a time, and the writes
+/// that waited for one share its failure.
+#[derive(Default)]
+pub(super) struct Telling {
+    /// Held while a call is out.
+    pub(super) one: tokio::sync::Mutex<()>,
+    /// The calls made so far, and the failure of the last one.
+    pub(super) told: std::sync::Mutex<(u64, Option<String>)>,
+}
+
+impl Telling {
+    /// The calls made so far.
+    pub(super) fn calls(&self) -> u64 {
+        self.told.lock().expect("told lock poisoned").0
+    }
+
+    /// The failure of a call made since `calls`, if the last one failed.
+    pub(super) fn failed_since(&self, calls: u64) -> Option<String> {
+        let told = self.told.lock().expect("told lock poisoned");
+        (told.0 != calls).then(|| told.1.clone()).flatten()
+    }
+
+    /// Note a call and how it ended.
+    pub(super) fn note(&self, failed: Option<String>) {
+        let mut told = self.told.lock().expect("told lock poisoned");
+        *told = (told.0 + 1, failed);
+    }
+}
+
 /// The grants of one agent, for all its shards.
 pub struct WriteGrants {
     held: watch::Sender<Option<Held>>,
     /// How the node tells the plane that a log takes records again.
     teller: std::sync::OnceLock<Teller>,
     /// One call at a time per shard to the plane about that.
-    telling: std::sync::Mutex<BTreeMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    telling: std::sync::Mutex<BTreeMap<String, std::sync::Arc<Telling>>>,
     /// The time of a test's node, which goes on only by [`Self::let_pass`].
     #[cfg(test)]
     stands_at: std::sync::Mutex<Option<HostTime>>,
@@ -149,7 +178,7 @@ impl WriteGrants {
 
     /// What writes of a shard that come at once hold while one of them tells the
     /// plane.
-    pub(super) fn telling(&self, shard_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    pub(super) fn telling(&self, shard_id: &str) -> std::sync::Arc<Telling> {
         let mut telling = self.telling.lock().expect("telling lock poisoned");
         let one = telling.entry(shard_id.to_string()).or_default();
         std::sync::Arc::clone(one)

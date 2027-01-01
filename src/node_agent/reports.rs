@@ -192,7 +192,12 @@ impl NodeAgent {
             let agent = agent.clone();
             Box::pin(async move {
                 let inner = agent.upgrade().ok_or("the node agent has stopped")?;
-                NodeAgent { inner }.report_shard(&shard_id).await.map(drop)
+                let reported = NodeAgent { inner }.report_shard(&shard_id).await?;
+                match reported {
+                    true => Ok(()),
+                    // No report went out: the plane heard nothing.
+                    false => Err(format!("shard {shard_id:?} has no hash range to report")),
+                }
             })
         }));
     }

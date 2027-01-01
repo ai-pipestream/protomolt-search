@@ -428,7 +428,8 @@ async fn a_log_taken_in_during_the_publication_is_not_forgotten() {
             named.contains(&before)
         };
         let (node, log) = (shard.node.clone(), before.clone());
-        let status = shard.compact_changed(move || node.takes_in(vec![log.clone()]).unwrap());
+        let status =
+            shard.compact_changed(move || node.takes_in(vec![log.clone()], false).unwrap());
         assert_eq!(status.code(), tonic::Code::Aborted);
         assert!(names_it(&shard));
         compact(&shard.node).unwrap();
@@ -452,7 +453,7 @@ async fn a_log_taken_in_before_the_publication_is_named_by_the_new_log() {
         };
         let log = before.clone();
         install_at(Point::CommitStaged, shard.index_path.clone(), move |node| {
-            node.takes_in(vec![log])
+            node.takes_in(vec![log], false)
         });
         compact(&shard.node).unwrap();
         let guard = crate::node::read_shard(&shard.node.state);

@@ -26,22 +26,38 @@ impl NodeServiceImpl {
             self.change_log(WalWriter::release_for_the_plane);
             return Ok(());
         };
-        let one_call = plane.grants.telling(&plane.shard_id);
-        let _one_call = one_call.lock().await;
-        if !self.log_is_held() {
-            return Ok(());
-        }
-        self.change_log(WalWriter::end_quiet);
-        match plane.grants.tell(&plane.shard_id).await {
-            Ok(()) => {
-                self.change_log(WalWriter::plane_has_heard);
-                Ok(())
-            }
-            Err(error) => Err(nothing_stored(Status::unavailable(format!(
+        let telling = plane.grants.telling(&plane.shard_id);
+        let calls = telling.calls();
+        let _one_call = telling.one.lock().await;
+        // The shard can have stopped taking such writes while this one waited.
+        self.check_fence_for(brings).map_err(nothing_stored)?;
+        // Writes that waited while a call failed share its failure, and make no
+        // call one after the other to a plane that answers nothing.
+        let shared = telling.failed_since(calls);
+        let failed = |error: String| {
+            nothing_stored(Status::unavailable(format!(
                 "the control plane did not hear that shard {:?} takes writes again after its \
                  takeover: {error}; nothing is stored. Try again",
                 plane.shard_id
-            )))),
+            )))
+        };
+        if let Some(error) = shared {
+            return Err(failed(error));
+        }
+        let Some(number) = self.hold_number() else {
+            return Ok(());
+        };
+        self.change_log(WalWriter::end_quiet);
+        let told = plane.grants.tell(&plane.shard_id).await;
+        telling.note(told.as_ref().err().cloned());
+        let () = told.map_err(failed)?;
+        // The answer lifts the hold that asked, not one set since.
+        self.change_log(|wal| wal.plane_has_heard_of(number));
+        match self.hold_number() {
+            None => Ok(()),
+            Some(_) => Err(failed(
+                "the shard began to lead again while it asked".into(),
+            )),
         }
     }
 
@@ -64,11 +80,12 @@ impl NodeServiceImpl {
     }
 
     fn log_is_held(&self) -> bool {
+        self.hold_number().is_some()
+    }
+
+    fn hold_number(&self) -> Option<u64> {
         let shard = crate::node::read_shard(&self.state);
-        shard
-            .wal
-            .as_ref()
-            .is_some_and(WalWriter::holds_for_the_plane)
+        shard.wal.as_ref().and_then(WalWriter::hold_number)
     }
 
     fn change_log(&self, change: impl FnOnce(&mut WalWriter)) {

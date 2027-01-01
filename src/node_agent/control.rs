@@ -225,12 +225,25 @@ fn first_log_id_of(shard: &ServedShard, health: &HealthResponse) -> Option<Strin
 /// states its own log tip as a primary does: its cursor says nothing of what
 /// it has, but its log has every record it took, and names the logs it read
 /// before, so the plane can see whether the new primary has all of them.
+///
+/// A copy the plane has made the primary, which does not lead yet, goes on stating
+/// where it stands in the log it followed until its own log names that log up to
+/// there (`report_before_leading`). Its own log says nothing yet of what it has,
+/// and a report of it then would leave the plane no proof of the takeover.
 pub(super) fn log_position_of(
     role: i32,
     health: &HealthResponse,
     placed: Option<&PlacedShard>,
 ) -> Option<LogPosition> {
     let led = placed.is_some_and(|placed| placed.leads);
+    let not_named_yet = placed.filter(|placed| !placed.leads && !placed.cursor_log.is_empty());
+    let not_named_yet = not_named_yet.filter(|placed| {
+        let mut took_in = health.wal_took_in.iter();
+        !took_in.any(|log| log.log_id == placed.cursor_log && log.end_clock >= placed.cursor_clock)
+    });
+    if let Some(placed) = not_named_yet {
+        return Some(placed.cursor());
+    }
     if role == ShardReplicaRole::Primary as i32 || led {
         return health.wal_clocked.then(|| LogPosition {
             wal_generation: health.wal_generation,

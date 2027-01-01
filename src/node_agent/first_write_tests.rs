@@ -129,12 +129,21 @@ async fn deletes_and_writes(addr: &str) {
     add_rows(addr, &rows).await.unwrap();
 }
 
+/// What `a` does between two reports.
+#[derive(Clone, Copy)]
+enum Step {
+    /// Clients delete three rows and write two.
+    Changes,
+    /// Clients write two rows.
+    Writes,
+    Compacts,
+}
+
 /// `a` leads and `c` follows, and takes nothing more from `a` while `a` goes on:
-/// when `restarts`, `a` starts again and reports, then clients change it and it
-/// compacts once; otherwise it compacts twice with the changes in between. It
+/// when `restarts`, `a` starts again and reports first; then it takes `steps`. It
 /// reports and is lost. `c` lacks rows that clients were told of, so the shard
 /// stays with `a`: a compaction of a log that was not quiet is no takeover.
-async fn compacts_after_changes(tag: &str, restarts: bool) {
+async fn compacts_after_changes(tag: &str, restarts: bool, steps: &[Step]) {
     let it = two_copies(tag).await;
     let mut again = None;
     if restarts {
@@ -146,14 +155,16 @@ async fn compacts_after_changes(tag: &str, restarts: bool) {
     }
     let a = again.as_ref().unwrap_or(&it.a);
     let addr = a.shard_addr("s0").unwrap();
-    if !restarts {
-        add_rows(&addr, &["before the first compaction".into()])
-            .await
-            .unwrap();
-        compact(&addr).await;
+    for (at, step) in steps.iter().enumerate() {
+        match step {
+            Step::Changes => deletes_and_writes(&addr).await,
+            Step::Writes => {
+                let rows = [format!("written {at}"), format!("written {at} too")];
+                add_rows(&addr, &rows).await.unwrap();
+            }
+            Step::Compacts => compact(&addr).await,
+        }
     }
-    deletes_and_writes(&addr).await;
-    compact(&addr).await;
     a.report_all().await.unwrap();
     lose(&it.record_of_the_plane, a, &[&it.c]).await;
     let reconcile = ReconcileClusterRequest::default();
@@ -167,10 +178,20 @@ async fn compacts_after_changes(tag: &str, restarts: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_primary_that_starts_again_changes_and_compacts_is_not_replaced() {
-    compacts_after_changes("loud-restart", true).await;
+    let steps = [Step::Changes, Step::Compacts];
+    compacts_after_changes("loud-restart", true, &steps).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_primary_that_compacts_twice_around_changes_is_not_replaced() {
-    compacts_after_changes("loud-twice", false).await;
+    let steps = [Step::Writes, Step::Compacts, Step::Changes, Step::Compacts];
+    compacts_after_changes("loud-twice", false, &steps).await;
+}
+
+/// A compaction, writes, then two compactions with nothing between them: the last
+/// one is made from a log that had taken writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_primary_that_compacts_then_writes_then_compacts_twice_is_not_replaced() {
+    let steps = [Step::Compacts, Step::Writes, Step::Compacts, Step::Compacts];
+    compacts_after_changes("loud-three", false, &steps).await;
 }

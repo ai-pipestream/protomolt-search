@@ -308,3 +308,89 @@ fn a_compaction_of_a_log_that_was_not_quiet_keeps_no_proof() {
         );
     }
 }
+
+/// `a` reported "x" at 8, and `c` and `d` stood there; `c` had read on to 10, the
+/// records `a` wrote after its last report, and took "x" in up to 10. The proof
+/// reaches to that end: `d` at 8 lacks two records of the new primary and is not
+/// chosen.
+#[test]
+fn the_proof_reaches_to_the_end_the_new_primary_took_in() {
+    let plane = in_memory();
+    let a = register(&plane, "a", "http://a", "a", 100);
+    report_replica(&plane, &a, state(PRIMARY, 8, at("x", 8, &[], None)), 100);
+    let c = register(&plane, "c", "http://c", "c", 100);
+    report_replica(&plane, &c, state(REPLICA, 8, at("x", 8, &[], None)), 100);
+    let d = register(&plane, "d", "http://d", "d", 100);
+    report_replica(&plane, &d, state(REPLICA, 8, at("x", 8, &[], None)), 100);
+    renew(&plane, &c, 5_000);
+    renew(&plane, &d, 5_000);
+    let (plan, _) = plane.reconcile(false, 10_101).unwrap();
+    assert_eq!(
+        primary_of(&plan).as_deref(),
+        Some("c"),
+        "{:?}",
+        refused(&plan)
+    );
+    let lost = Lost { plane, c, d };
+    let plan = lost.second_loss(&[quiet()]);
+    let why = refused(&plan).expect("a refused promotion");
+    assert_eq!(primary_of(&plan).as_deref(), Some("c"), "{why}");
+}
+
+/// After a compaction made while quiet, a write to the new log ends the proof.
+#[test]
+fn a_write_after_a_compaction_made_while_quiet_ends_the_proof() {
+    let from = LogOrigin {
+        wal_generation: 1,
+        log_id: "y".into(),
+        end_clock: Some(1),
+        clock: Some(0),
+        earlier: Vec::new(),
+        quiet_since: Some(1),
+    };
+    let compacted = LogPosition {
+        made_from: Some(from.clone()),
+        ..at("z", 0, &[("x", 10)], Some(0))
+    };
+    let written = LogPosition {
+        made_from: Some(from),
+        ..at("z", 1, &[("x", 10)], None)
+    };
+    let plan = first_loss(in_memory(), 10, 10).second_loss(&[quiet(), compacted, written]);
+    let why = refused(&plan).expect("a refused promotion");
+    assert_eq!(primary_of(&plan).as_deref(), Some("c"), "{why}");
+}
+
+/// A node of a version before the log rule (a log is not quiet where the copy had
+/// records past its noted place): `c` reported a delete past its place as it
+/// followed, took over and calls its log quiet. The plane alone keeps no proof.
+#[test]
+fn a_copy_with_records_past_its_place_keeps_no_proof() {
+    let plane = in_memory();
+    let a = register(&plane, "a", "http://a", "a", 100);
+    report_replica(&plane, &a, state(PRIMARY, 10, at("x", 10, &[], None)), 100);
+    let c = register(&plane, "c", "http://c", "c", 100);
+    let past = ShardReplicaState {
+        parts_past_position: 1,
+        ..state(REPLICA, 10, at("x", 10, &[], None))
+    };
+    report_replica(&plane, &c, past, 100);
+    let d = register(&plane, "d", "http://d", "d", 100);
+    report_replica(&plane, &d, state(REPLICA, 10, at("x", 10, &[], None)), 100);
+    renew(&plane, &c, 5_000);
+    renew(&plane, &d, 5_000);
+    let (plan, _) = plane.reconcile(false, 10_101).unwrap();
+    assert_eq!(
+        primary_of(&plan).as_deref(),
+        Some("c"),
+        "{:?}",
+        refused(&plan)
+    );
+    let lost = Lost { plane, c, d };
+    let plan = lost.second_loss(&[quiet()]);
+    let why = refused(&plan).expect("a refused promotion");
+    assert_eq!(primary_of(&plan).as_deref(), Some("c"), "{why}");
+}
+
+#[path = "took_over_rules.rs"]
+mod rules;

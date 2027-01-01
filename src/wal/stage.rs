@@ -92,8 +92,12 @@ impl WalWriter {
             return Ok(staged);
         };
         self.withdraw(staged);
-        // A record that is wrong in itself says nothing about the log.
-        if error.kind() != io::ErrorKind::InvalidInput {
+        // A record that is wrong in itself, or held back until the plane has heard
+        // of the log (`check_hold`), says nothing about the disk.
+        if !matches!(
+            error.kind(),
+            io::ErrorKind::InvalidInput | io::ErrorKind::WouldBlock
+        ) {
             self.trouble.began(&self.dir, "write to", &error);
         }
         Err(error)

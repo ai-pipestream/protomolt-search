@@ -2,8 +2,8 @@
 //! control plane has heard that the log takes records again; the writes after it
 //! wait for nothing (`NodeServiceImpl::plane_hears_of_writes`).
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -19,6 +19,12 @@ use crate::write_outcome::has_stored_nothing;
 struct Plane {
     told: AtomicUsize,
     away: AtomicBool,
+    /// The calls, answered or not.
+    asked: AtomicUsize,
+    /// How long it takes to answer past the first 20 ms.
+    slower_ms: AtomicU64,
+    /// What happens on the node before the next answer arrives.
+    before_answer: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 struct Shard {
@@ -45,15 +51,7 @@ impl Shard {
         if under_a_plane {
             node.go_by_grants("s0", &grants_of(&plane));
         }
-        node.follow_a_primary(None);
-        let lost = EarlierLog {
-            log_id: "the lost primary's".into(),
-            end_clock: 0,
-        };
-        let mut guard = write_shard(&node.state);
-        guard.wal.as_mut().unwrap().takes_in(vec![lost]).unwrap();
-        drop(guard);
-        node.lead();
+        takes_over(&node, "the lost primary's");
         Shard { dir, node, plane }
     }
 
@@ -90,6 +88,19 @@ impl Shard {
     }
 }
 
+/// `node` follows, takes the log `lost` in, and leads.
+fn takes_over(node: &NodeServiceImpl, lost: &str) {
+    node.follow_a_primary(None);
+    let lost = EarlierLog {
+        log_id: lost.into(),
+        end_clock: 0,
+    };
+    let mut guard = write_shard(&node.state);
+    guard.wal.as_mut().unwrap().takes_in(vec![lost]).unwrap();
+    drop(guard);
+    node.lead();
+}
+
 impl Drop for Shard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -113,7 +124,13 @@ fn grants_of(plane: &Arc<Plane>) -> Arc<WriteGrants> {
         let plane = Arc::clone(&plane);
         Box::pin(async move {
             assert_eq!(shard_id, "s0");
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            plane.asked.fetch_add(1, Ordering::SeqCst);
+            let slower = plane.slower_ms.load(Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(20 + slower)).await;
+            let before_answer = plane.before_answer.lock().unwrap().take();
+            if let Some(happens) = before_answer {
+                happens();
+            }
             if plane.away.load(Ordering::SeqCst) {
                 return Err("the plane is away".to_string());
             }
@@ -194,4 +211,54 @@ async fn a_shard_under_no_plane_is_never_held() {
     assert!(!shard.held());
     shard.write("taken").await.unwrap();
     assert_eq!((shard.told(), shard.documents()), (0, 1));
+}
+
+/// A plane that accepts the call and answers nothing for a long time: first writes
+/// that come at once share the one failure, and none of them makes a call of its
+/// own after it, so the clients hear in about the time of one call, not four.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_writes_to_a_silent_plane_share_one_failure() {
+    let shard = Arc::new(Shard::taken_over("silent", true));
+    shard.plane.away.store(true, Ordering::SeqCst);
+    shard.plane.slower_ms.store(600, Ordering::SeqCst);
+    let started = Instant::now();
+    let writes = (0..4).map(|_| {
+        let shard = Arc::clone(&shard);
+        tokio::spawn(async move { shard.node.tell_before_a_write().await })
+    });
+    for write in writes.collect::<Vec<_>>() {
+        let refused = write.await.unwrap().unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::Unavailable, "{refused}");
+        assert!(has_stored_nothing(&refused), "{refused}");
+    }
+    let took = started.elapsed();
+    assert_eq!(shard.plane.asked.load(Ordering::SeqCst), 1);
+    assert!(took < Duration::from_millis(1_200), "{took:?}");
+    assert!(shard.held());
+    // The next write after the failure asks again.
+    shard.plane.away.store(false, Ordering::SeqCst);
+    shard.plane.slower_ms.store(0, Ordering::SeqCst);
+    shard.write("taken").await.unwrap();
+    assert_eq!((shard.told(), shard.documents()), (1, 1));
+}
+
+/// The node loses the lead and takes the shard over again while the plane answers
+/// the first write: the answer was of the log before, so it lifts nothing, the
+/// write is refused with nothing stored, and the next one tells the plane again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_answer_lifts_no_newer_hold() {
+    let shard = Shard::taken_over("late", true);
+    let node = Arc::clone(&shard.node);
+    let again = Box::new(move || takes_over(&node, "the next lost primary's"));
+    *shard.plane.before_answer.lock().unwrap() = Some(again);
+    let refused = shard.write("refused").await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::Unavailable, "{refused}");
+    assert!(has_stored_nothing(&refused), "{refused}");
+    assert!(
+        shard.held(),
+        "the answer of the log before lifted the new hold"
+    );
+    assert_eq!(shard.documents(), 0);
+    shard.write("taken").await.unwrap();
+    assert_eq!((shard.told(), shard.documents()), (2, 1));
 }

@@ -269,6 +269,12 @@ pub(in crate::node) fn refuse_unstored(what: &str, error: &std::io::Error) -> St
             "this shard can't {what}: {error}. Nothing of it is stored"
         )));
     }
+    // Held until the plane hears of the log (`WalWriter::hold_for_the_plane`).
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        return nothing_stored(Status::unavailable(format!(
+            "this shard can't {what} yet: {error}"
+        )));
+    }
     nothing_stored(Status::unavailable(format!(
         "this shard can't {what} at the moment: {error}. Nothing of it is stored; send it again"
     )))

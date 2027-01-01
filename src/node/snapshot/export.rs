@@ -198,9 +198,15 @@ impl NodeServiceImpl {
     }
 
     /// Write down that the shard has every record of `logs`, each up to its end
-    /// (`WalManifest::took_in`).
+    /// (`WalManifest::took_in`). A shard that has records `past_the_end` of the
+    /// last one, from a round of its catch-up cut off before its place was noted,
+    /// is not quiet there: a copy that stands at that end lacks them.
     #[cfg(feature = "net")]
-    pub(crate) fn takes_in(&self, logs: Vec<crate::wal::EarlierLog>) -> Result<(), String> {
+    pub(crate) fn takes_in(
+        &self,
+        logs: Vec<crate::wal::EarlierLog>,
+        past_the_end: bool,
+    ) -> Result<(), String> {
         if logs.is_empty() {
             return Ok(());
         }
@@ -210,6 +216,9 @@ impl NodeServiceImpl {
         // has heard that the log takes records again (`WalWriter::hold_for_the_plane`).
         let noted = (guard.wal.as_mut()).map(|wal| {
             wal.takes_in(logs)?;
+            if past_the_end {
+                wal.end_quiet();
+            }
             if under_a_plane {
                 wal.hold_for_the_plane();
             }

@@ -77,9 +77,15 @@ pub(super) fn after_report(
     })
 }
 
-/// Whether the copy held only the rows of the log it followed.
+/// Whether the copy held only the rows of the log it followed, and none past the
+/// place it stated there: a round of its catch-up cut off before the place was
+/// noted leaves records past it (`StoredReplica::past_its_place`), which a copy at
+/// that place lacks.
 fn held_no_row_of_its_own(held: &StoredReplica) -> bool {
-    held.confirmed && !held.is_of_an_earlier_primary && !held.keeps_its_rows
+    held.confirmed
+        && !held.is_of_an_earlier_primary
+        && !held.keeps_its_rows
+        && held.past_its_place() == (0, 0)
 }
 
 /// Whether `position` is in the log where the takeover was: that log, or one a
