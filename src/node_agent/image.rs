@@ -7,6 +7,8 @@ use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::{ClusterPlan, InstallSnapshotFromRequest, PlacementAction, ShardReplicaState};
 
 use super::began_anew::check_same_shard;
+use super::state::HeldAtCursor;
+use super::worker::held_now;
 use super::{NodeAgent, PlacedShard};
 
 /// Keeps clients out of a copy while another image goes over it. A row that
@@ -56,6 +58,7 @@ impl NodeAgent {
         node: &NodeServiceImpl,
     ) -> Result<(), String> {
         let shard_id = &action.shard_id;
+        let live = self.lacks_rows_of_source(node, source).await?;
         let image = self.image_for(node, source).await?;
         let is_counted_on = |placed: PlacedShard| {
             let record = self.record_here(shard_id, plan);
@@ -78,6 +81,13 @@ impl NodeAgent {
                 return Err(refused);
             }
         }
+        if let Err(refused) = self
+            .lacks_rows_of_image(node, &image, source, live.as_ref())
+            .await
+        {
+            image.discard().await;
+            return Err(refused);
+        }
         // A stop before the end of this can leave either image.
         self.update_placed(shard_id, |placed| placed.installed = false)?;
         let cutoff = (
@@ -96,30 +106,11 @@ impl NodeAgent {
         // A copy opened after the swap has rows of clients on this image: it
         // stays on record as leading, and no cursor names its rows.
         let _role = self.role_of(shard_id).await;
+        let held = held_now(shard_id, node).await?;
         let follows = node.follow_turn() == turn;
+        let follows = follows.then_some((&cutoff, &earlier[..], held));
         self.update_placed(shard_id, |placed| {
-            if is_ready {
-                placed
-                    .generation_before
-                    .get_or_insert(placed.source_generation);
-            }
-            placed.ready = is_ready;
-            placed.installed = true;
-            placed.image_of = source.node_id.clone();
-            placed.source_generation = action.target_generation;
-            if follows {
-                placed.leads = false;
-                placed.opened_with = None;
-                (
-                    placed.cursor_generation,
-                    placed.cursor_clock,
-                    placed.cursor_log,
-                ) = cutoff.clone();
-                placed.cursor_log_made_from = None;
-                // With the cutoff, so a ready copy states where it stands
-                // before its next sync.
-                placed.cursor_log_earlier.clone_from(&earlier);
-            }
+            note_the_image(placed, source, action, is_ready, follows);
         })?;
         Ok(())
     }
@@ -214,4 +205,41 @@ async fn fetch_image(
         ));
     }
     Ok(image)
+}
+
+/// Where an image's log ends: its generation, clock and log id.
+type Cutoff = (u64, u64, String);
+
+/// What a placed copy records once it has the image of `source`. When it follows the
+/// source from there, it no longer leads, and its cursor is at the image's cutoff, with
+/// the earlier logs, so a ready copy states where it stands before its next sync.
+pub(super) fn note_the_image(
+    placed: &mut PlacedShard,
+    source: &ShardReplicaState,
+    action: &PlacementAction,
+    is_ready: bool,
+    follows: Option<(&Cutoff, &[crate::wal::EarlierLog], HeldAtCursor)>,
+) {
+    if is_ready {
+        placed
+            .generation_before
+            .get_or_insert(placed.source_generation);
+    }
+    placed.ready = is_ready;
+    placed.installed = true;
+    placed.keeps_its_rows.clear();
+    placed.image_of = source.node_id.clone();
+    placed.source_generation = action.target_generation;
+    if let Some((cutoff, earlier, held)) = follows {
+        placed.leads = false;
+        placed.opened_with = None;
+        (
+            placed.cursor_generation,
+            placed.cursor_clock,
+            placed.cursor_log,
+        ) = cutoff.clone();
+        placed.cursor_log_made_from = None;
+        placed.cursor_log_earlier = earlier.to_vec();
+        placed.held_at_cursor = Some(held);
+    }
 }

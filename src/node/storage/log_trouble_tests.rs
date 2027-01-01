@@ -24,8 +24,11 @@ fn trouble(node: &NodeServiceImpl) -> Option<LogTrouble> {
     wal.cannot_log().map(Into::into)
 }
 
-/// What a write must leave alone when it is refused.
-fn all_of(node: &NodeServiceImpl) -> (Vec<String>, u64, usize, usize, u64) {
+type Key = Option<Vec<u8>>;
+
+/// What a write must leave alone when it is refused. The keys go one row past the last, where
+/// that of a refused row would be.
+fn all_of(node: &NodeServiceImpl) -> (Vec<String>, Vec<Key>, usize, usize, u64) {
     let guard = read_shard(&node.state);
     let vectors = guard.index.as_ref().map_or(0, VectorIndex::len);
     let exact = guard.exact_vectors.as_ref().map_or(0, |it| it.len());
@@ -36,7 +39,10 @@ fn all_of(node: &NodeServiceImpl) -> (Vec<String>, u64, usize, usize, u64) {
         (Some(Bm25Shard::Segmented(shard)), row) => shard.text(row as u32).unwrap_or_default(),
         _ => String::new(),
     });
-    (texts.collect(), rows, vectors, exact, clock)
+    let documents = guard.bm25.as_ref();
+    let key = |row: u64| documents.and_then(|it| it.routing_key(row as u32));
+    let keys = (0..=rows).map(|row| key(row).map(<[u8]>::to_vec));
+    (texts.collect(), keys.collect(), vectors, exact, clock)
 }
 
 pub(super) fn vectors(first: u64, rows: u64) -> AddVectorsRequest {
@@ -72,7 +78,7 @@ fn runtime() -> tokio::runtime::Runtime {
 type Write = (&'static str, fn(&NodeServiceImpl) -> Result<(), Status>);
 
 /// Each kind of write, on a shard with four whole rows.
-const WRITES: [Write; 5] = [
+const WRITES: [Write; 7] = [
     ("a document with its vector", |node| {
         let vector = crate::harness::unit_vectors(1, DIM, 900);
         append_row(node, "whole".into(), Some(vector))
@@ -82,6 +88,13 @@ const WRITES: [Write; 5] = [
     }),
     ("vectors", |node| {
         node.apply_batch(vectors(900, 9), None).map(drop)
+    }),
+    ("a document with a key", |node| {
+        append_keyed_row(node, "keyed".into(), None, Some(b"own".to_vec()))
+    }),
+    ("a vector with a key", |node| {
+        let key = Some(b"own".to_vec());
+        node.apply_batch(vectors(900, 1), key).map(drop)
     }),
     ("a delete", |node| delete(node, &[1, 2])),
     ("a replacement", |node| replace(node, 0, 3)),
@@ -134,7 +147,11 @@ fn a_write_that_cannot_be_logged_is_refused_whole() {
 /// A first write that is refused doesn't bind the shard to its dimension.
 #[test]
 fn a_refused_first_vector_leaves_the_dimension_open() {
-    let config = shard_config("refused-first", 0);
+    // A node that states an embedding has its dimension from it, open or not.
+    let config = NodeConfig {
+        vector_embedding: None,
+        ..shard_config("refused-first", 0)
+    };
     let node = NodeServiceImpl::open(config.clone(), None).unwrap();
     faults::fail(shard_dir(&config), Step::Open, 0, 1);
     let refusal = node.apply_batch(vectors(0, 2), None).unwrap_err();

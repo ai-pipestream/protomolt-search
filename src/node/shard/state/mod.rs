@@ -74,6 +74,11 @@ pub(crate) struct ShardState {
     /// and every later `Flush` retries; rolls back on restart until a Flush
     /// removes its marker.
     pub(crate) pending_compaction: Option<crate::compaction::PendingCommit>,
+    /// A cutover is publishing its rows, without this lock, and swaps the
+    /// state when they are on disk. Until then its files are on disk beside the
+    /// ones served here. It has the seal lock for as long: see
+    /// `NodeServiceImpl::write_beside_no_cutover`.
+    pub(crate) cutover_under_way: bool,
     /// Why the files are those of another image than the one served here. The
     /// next start has theirs, so nothing is written until then, neither to them
     /// nor to the one that goes.

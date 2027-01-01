@@ -13,6 +13,7 @@ mod hand_over;
 mod lacks;
 mod layout_diagnostics;
 mod open;
+mod open_embedding;
 mod write_call;
 
 pub use self::closed::WhileOpen;

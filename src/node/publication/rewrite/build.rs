@@ -139,6 +139,9 @@ impl Cut {
                 .set_vector_span(&field, id, span)
                 .map_err(failure)?;
         }
+        if let Some(key) = row.routing_key {
+            self.store.set_routing_key(id, &key).map_err(failure)?;
+        }
         Ok(())
     }
 

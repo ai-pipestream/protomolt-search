@@ -84,11 +84,11 @@ pub use layout::{
     newest_gen, wal_dir, NewestGen, FORMAT_VERSION,
 };
 pub use manifest::{
-    check_manifest_tables, new_log_id, read_manifest, write_manifest, ColumnTable, EarlierLog,
-    WalManifest,
+    check_manifest_tables, describe_embedding, new_log_id, read_manifest, write_manifest,
+    ColumnTable, EarlierLog, WalManifest, EARLIER_LOGS,
 };
 pub use newest::remember;
-pub use origin::{MadeFrom, TakenIn};
+pub use origin::{MadeFrom, TakenIn, REMEMBERED};
 pub use recover::durable_clock;
 pub(crate) use stage::Staged;
 #[cfg(test)]

@@ -10,6 +10,8 @@
 //! per collection its shards name.
 
 mod began_anew;
+#[cfg(test)]
+mod called_off_tests;
 mod closed;
 #[cfg(test)]
 mod closed_report_tests;
@@ -20,6 +22,7 @@ mod collection_root_tests;
 mod connections;
 mod control;
 mod copy;
+mod copy_model;
 #[cfg(test)]
 mod cut_off_round_tests;
 #[cfg(test)]
@@ -34,6 +37,8 @@ pub(crate) mod gone;
 mod gone_tests;
 pub(crate) mod host;
 mod image;
+#[cfg(test)]
+mod kept_back_tests;
 mod last_rows;
 mod layout;
 #[cfg(test)]
@@ -49,6 +54,8 @@ mod log_position_tests;
 #[cfg(test)]
 mod merged_name_tests;
 #[cfg(test)]
+mod old_copy_tests;
+#[cfg(test)]
 mod old_log_tests;
 #[cfg(test)]
 mod other_rows_tests;
@@ -60,6 +67,8 @@ mod replaced_copy_tests;
 mod replaced_generation_tests;
 #[cfg(test)]
 mod restored_plane_tests;
+#[cfg(test)]
+mod rows_past_cursor_tests;
 #[cfg(test)]
 mod takeover_report_tests;
 #[cfg(test)]
@@ -77,6 +86,8 @@ fn named_plan() -> crate::pb::ClusterPlan {
         ..Default::default()
     }
 }
+#[cfg(test)]
+mod failover_return_tests;
 #[cfg(test)]
 mod lead_tests;
 mod lease;
@@ -98,6 +109,11 @@ mod moves_plan_tests;
 mod moves_round_tests;
 #[cfg(test)]
 mod moves_tests;
+#[cfg(test)]
+mod named_log_tests;
+mod overwrite;
+#[cfg(test)]
+mod overwrite_tests;
 mod placed;
 #[cfg(test)]
 mod placed_tests;
@@ -109,6 +125,8 @@ mod replaced;
 #[cfg(test)]
 mod report_tests;
 mod reports;
+#[cfg(test)]
+mod restore_tests;
 mod roles;
 mod split;
 mod state;

@@ -30,18 +30,28 @@ fn a_copy_states_the_place_its_catch_up_reached() {
 
 /// `c` followed `a`, led, deleted a row of `a` and took others. When it follows
 /// again, the cursor of its time as a copy does not say that it has what `a`
-/// has, so it states nothing, also after a restart, until an image of the
-/// primary replaces its rows.
+/// has, so it states the tip of its own log, also after a restart, until an
+/// image of the primary replaces its rows; with no clocked log, nothing.
 #[test]
-fn a_former_primary_states_no_place_until_its_next_image() {
+fn a_former_primary_states_its_own_log_until_its_next_image() {
     let led = PlacedShard {
         leads: true,
         ..followed_a()
     };
-    assert_eq!(stated(&led), None);
+    assert_eq!(stated(&led), None, "a log with no clock");
+    let replica = ShardReplicaRole::Replica as i32;
+    let health = HealthResponse {
+        wal_clocked: true,
+        wal_high_watermark: 30,
+        wal_log_id: "log-of-c".to_string(),
+        ..HealthResponse::default()
+    };
+    let own = log_position_of(replica, &health, Some(&led)).unwrap();
+    assert_eq!((own.clock, own.log_id.as_str()), (30, "log-of-c"));
     let text = toml::to_string(&led).unwrap();
     let started_again: PlacedShard = toml::from_str(&text).unwrap();
-    assert_eq!(stated(&started_again), None, "after a restart");
+    let again = log_position_of(replica, &health, Some(&started_again));
+    assert_eq!(again.map(|it| it.clock), Some(30), "after a restart");
     let imaged = PlacedShard {
         leads: false,
         cursor_clock: 12,

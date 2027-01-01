@@ -131,6 +131,7 @@ impl NodeServiceImpl {
             segments,
             partition_key: Some(pre.partition.clone()),
             generation_declaration: manifest_now.generation_declaration.clone(),
+            embedding: manifest_now.embedding.clone(),
             ..Default::default()
         }
         .with_binding(build.binding.as_ref())

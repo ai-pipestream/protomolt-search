@@ -244,6 +244,7 @@ impl NodeServiceImpl {
         let declaration = projection
             .map(|s| self.resolve_projection_declaration(s, &old_set, &backend))
             .transpose()?;
+        let embedding = self.publication_embedding(projection, &sources)?;
         let mut prepared_commit = false;
         let prepare = |set: &Arc<OpenedSegmentSet>| {
             let prepared = self.prepare_serving_state(&catalog, set, old_live, backend)?;
@@ -264,24 +265,14 @@ impl NodeServiceImpl {
                 .transpose()?;
             Ok((guard, prepared, intent))
         };
-        let result = match projection {
-            Some(s) => catalog.commit_projection_prepared(
-                catalog_epoch,
-                retirements,
-                sources,
-                crate::segments::SourceGeneration {
-                    binding: s.segments().and_then(OpenedSegmentSet::binding),
-                    owner: source_owner
-                        .as_ref()
-                        .expect("source publication has an owner"),
-                    declaration: declaration
-                        .as_ref()
-                        .expect("source publication has a declaration"),
-                },
-                prepare,
-            ),
-            None => catalog.commit_rows_prepared(catalog_epoch, retirements, sources, prepare),
-        };
+        let result = catalog.commit_prepared(
+            catalog_epoch,
+            retirements,
+            sources,
+            source_generation(projection.as_ref(), &source_owner, &declaration),
+            embedding.as_ref(),
+            prepare,
+        );
         let (_, (mut guard, prepared, intent)) = result.map_err(|error| {
             if prepared_commit {
                 self.fence_ingest(
@@ -297,6 +288,40 @@ impl NodeServiceImpl {
             self.verify_projection_decision(source, &catalog, intent.as_ref())?;
         }
         Ok((next_claim, intent))
+    }
+
+    /// The model of the vectors a publication adds, which the catalog records
+    /// with them: the binding's embedding when the publication brings one,
+    /// else the one this shard states. A publication that adds vectors under
+    /// no embedding is refused, since which model made them could not be
+    /// shown at the next open.
+    fn publication_embedding(
+        &self,
+        projection: Option<SourcePublication<'_>>,
+        sources: &[SegmentSource<'_>],
+    ) -> Result<Option<crate::pb::VectorEmbedding>, Status> {
+        if !sources.iter().any(|source| source.vector_path.is_some()) {
+            return Ok(None);
+        }
+        let segments = projection.as_ref().and_then(|s| s.segments());
+        let bound = segments
+            .and_then(OpenedSegmentSet::binding)
+            .map(|binding| {
+                crate::mapped_vector::decode(&binding.vector_binding, &binding.plan_fingerprint)
+            })
+            .transpose()?
+            .flatten()
+            .and_then(|binding| binding.embedding);
+        let stated = match bound {
+            Some(embedding) => Some(embedding),
+            None => read_shard(&self.state).stated_embedding()?,
+        };
+        stated.map(Some).ok_or_else(|| {
+            Status::failed_precondition(
+                "the publication adds vectors but the shard states no embedding, so which \
+                 model made them could not be recorded",
+            )
+        })
     }
 
     /// The shard for a publication that was prepared over `expected`, or why
@@ -438,4 +463,19 @@ impl NodeServiceImpl {
             live,
         })
     }
+}
+
+/// The source generation a projection publishes under; `None` for plain rows.
+fn source_generation<'a>(
+    projection: Option<&'a SourcePublication<'_>>,
+    owner: &'a Option<crate::pb::storage::SourceIndexOwner>,
+    declaration: &'a Option<crate::pb::storage::IndexGenerationDeclaration>,
+) -> Option<crate::segments::SourceGeneration<'a>> {
+    projection.map(|s| crate::segments::SourceGeneration {
+        binding: s.segments().and_then(OpenedSegmentSet::binding),
+        owner: owner.as_ref().expect("source publication has an owner"),
+        declaration: declaration
+            .as_ref()
+            .expect("source publication has a declaration"),
+    })
 }

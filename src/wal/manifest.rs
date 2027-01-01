@@ -107,6 +107,13 @@ pub struct WalManifest {
     /// log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_from: Option<MadeFrom>,
+    /// The embedding the log's vectors came from, as canonical protobuf
+    /// `VectorEmbedding` bytes: the node's stated embedding when the
+    /// generation was created. Empty when the node stated none (a mapped
+    /// shard's binding names it instead) or in a log from before the
+    /// record; a child rebuilt from the log records this embedding.
+    #[serde(default)]
+    pub vector_embedding: Vec<u8>,
     /// The log that the shard gave up before this one. `None` in every other log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_loss: Option<super::AfterLoss>,
@@ -270,7 +277,36 @@ pub fn check_manifest_tables(held: &WalManifest, fresh: &WalManifest) -> Result<
     Ok(())
 }
 
+/// `bytes` as a readable embedding, for a refusal.
+pub fn describe_embedding(bytes: &[u8]) -> String {
+    match WalManifest::decode_embedding(bytes) {
+        Ok(Some(embedding)) => crate::mapped_vector::describe(&embedding),
+        Ok(None) => "no embedding".to_string(),
+        Err(error) => error,
+    }
+}
+
 impl WalManifest {
+    /// The embedding the log's vectors came from, when it records one.
+    pub fn embedding(&self) -> Result<Option<crate::pb::VectorEmbedding>, String> {
+        Self::decode_embedding(&self.vector_embedding)
+    }
+
+    fn decode_embedding(bytes: &[u8]) -> Result<Option<crate::pb::VectorEmbedding>, String> {
+        use prost::Message;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        let embedding = crate::pb::VectorEmbedding::decode(bytes)
+            .map_err(|e| format!("the manifest's vector_embedding does not decode: {e}"))?;
+        if embedding.encode_to_vec() != bytes {
+            return Err("the manifest's vector_embedding is not canonical".into());
+        }
+        crate::mapped_vector::check_embedding(&embedding)
+            .map_err(|e| format!("the manifest's vector_embedding: {e}"))?;
+        Ok(Some(embedding))
+    }
+
     /// The rows the shard sealed when this generation was created: the
     /// row count a log with no flush marker yet stands for.
     pub(super) fn started_over(&self) -> u64 {

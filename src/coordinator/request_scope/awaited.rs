@@ -38,23 +38,32 @@ pub(in crate::coordinator) struct AwaitedCall {
 }
 
 /// The outcome of `call` until `deadline`, or what `late` says after it. What the copy says
-/// itself, if only an error, ends the wait that `_awaited` stands for.
+/// itself, if only an error and in the last moment, ends the wait that `awaited` stands for.
 pub(in crate::coordinator) async fn awaited_until<T>(
-    (deadline, _awaited): (Instant, Option<AwaitedCall>),
+    (deadline, awaited): (Instant, Option<AwaitedCall>),
     call: impl Future<Output = Result<T, Status>>,
     late: impl FnOnce() -> Status,
 ) -> Result<T, Status> {
     let answer = tokio::time::timeout_at(deadline, call).await;
+    if let (Ok(_), Some(awaited)) = (&answer, &awaited) {
+        awaited.is_over();
+    }
     answer.unwrap_or_else(|_| Err(late()))
+}
+
+impl AwaitedCall {
+    /// Nobody awaits it any more.
+    fn is_over(&self) {
+        let mut awaited = self.scope.awaited.lock().expect(POISONED);
+        awaited.calls.retain(|call| call.0 != self.number);
+    }
 }
 
 impl Drop for AwaitedCall {
     fn drop(&mut self) {
-        if self.until <= Instant::now() {
-            return;
+        if self.until > Instant::now() {
+            self.is_over();
         }
-        let mut awaited = self.scope.awaited.lock().expect(POISONED);
-        awaited.calls.retain(|call| call.0 != self.number);
     }
 }
 

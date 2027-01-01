@@ -75,6 +75,8 @@ fn add_row(store: &mut Bm25Store, row: u32, id: u32, has_vector: bool) {
     if has_vector {
         store.set_vector_span("vector", row, span(id)).unwrap();
     }
+    let key = format!("case-{id}");
+    store.set_routing_key(row, key.as_bytes()).unwrap();
     let identity = DocumentIdentity {
         document_key: format!("key-{id}").into_bytes(),
         version: 7,
@@ -214,7 +216,7 @@ fn output_sources<'a>(
         .collect()
 }
 
-/// Every live row of `after` keeps its lineage, its place in its
+/// Every live row of `after` keeps its lineage, its routing key, its place in its
 /// parent's rows, and, in a segment with vectors, its vector's span.
 /// The rows are found by identity: the rebuild drops the deleted row and
 /// renumbers the rest.
@@ -237,6 +239,8 @@ fn assert_lineage_and_spans(after: &OpenedSegmentSet) -> usize {
             );
             let want = has_vectors.then(|| span(id));
             assert_eq!(reader.vector_span("vector", row), want, "id {id}");
+            let key = format!("case-{id}");
+            assert_eq!(reader.routing_key(row), Some(key.as_bytes()));
             checked += 1;
         }
         let parents: usize = (100..106)

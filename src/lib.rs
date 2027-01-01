@@ -46,6 +46,8 @@ pub(crate) mod dense_execution;
 pub mod dense_policy;
 pub mod derived;
 pub mod diagnostics;
+#[cfg(test)]
+pub(crate) mod disk_watch;
 pub mod document_catalog;
 pub mod document_contract;
 #[cfg(feature = "net")]

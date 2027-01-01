@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[path = "embedding_record.rs"]
+mod embedding_record;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shard_that_can_not_compact_from_segments_is_refused_by_name() {
     let (analysis, _mock) = start_mock_analysis().await;

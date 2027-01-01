@@ -104,6 +104,9 @@ struct CatalogPlacer<'a> {
     build: &'a TreeBuild<'a>,
     index: usize,
     catalog: SegmentCatalog,
+    /// The source's embedding, recorded with the first segment that adds
+    /// vectors: a child with words only records none.
+    embedding: Option<crate::pb::VectorEmbedding>,
     root: PathBuf,
     backend_kind: &'a str,
     documents: u64,
@@ -124,10 +127,16 @@ impl<'a> CatalogPlacer<'a> {
                 root.display()
             ));
         }
+        let catalog = SegmentCatalog::open(&root)?;
+        let embedding = crate::reshard::child_catalog::source_embedding(
+            &build.plan.manifest,
+            build.plan.binding.as_ref(),
+        )?;
         Ok(Self {
             build,
             index,
-            catalog: SegmentCatalog::open(&root)?,
+            catalog,
+            embedding,
             root,
             backend_kind,
             documents: 0,
@@ -206,21 +215,24 @@ impl<'a> CatalogPlacer<'a> {
         let segment_id = format!("g{generation}-c{index}-p{ordinal}");
         let has_vectors = image.num_vectors != 0;
         self.catalog
-            .append(SegmentSource {
-                multi_res_path: image.multi_res_path.as_deref(),
-                segment_id: &segment_id,
-                generation,
-                // Labels are shard-local: the node adds its slot offset
-                // when it serves the catalog.
-                base_label: slot - self.build.plan.slot_offsets[index],
-                backend_kind: self.backend_kind,
-                vector_path: has_vectors.then_some(image.vector_path.as_path()),
-                exact_vector_path: has_vectors.then_some(image.exact_vector_path.as_path()),
-                bm25_path,
-                live_docs_path: live_path,
-                partition_column: self.cut_column(),
-                parents_colocated: false,
-            })
+            .append_recording(
+                SegmentSource {
+                    multi_res_path: image.multi_res_path.as_deref(),
+                    segment_id: &segment_id,
+                    generation,
+                    // Labels are shard-local: the node adds its slot offset
+                    // when it serves the catalog.
+                    base_label: slot - self.build.plan.slot_offsets[index],
+                    backend_kind: self.backend_kind,
+                    vector_path: has_vectors.then_some(image.vector_path.as_path()),
+                    exact_vector_path: has_vectors.then_some(image.exact_vector_path.as_path()),
+                    bm25_path,
+                    live_docs_path: live_path,
+                    partition_column: self.cut_column(),
+                    parents_colocated: false,
+                },
+                self.embedding.as_ref(),
+            )
             .map_err(|error| {
                 format!(
                     "child {index} ({}): seal segment {segment_id}: {error}",
@@ -241,6 +253,13 @@ impl<'a> CatalogPlacer<'a> {
                 "child {index} ({leaf}): the sealed segments hold {} documents, routing counted \
                  {placed}",
                 self.documents
+            ));
+        }
+        if self.vectors > 0 && self.catalog.snapshot().manifest().embedding.is_none() {
+            return Err(format!(
+                "child {index} ({leaf}) holds {} vectors, but the source log records no \
+                 embedding and no mapped binding names one; rebuild the source shard",
+                self.vectors
             ));
         }
         if let Some(column) = self.cut_column() {

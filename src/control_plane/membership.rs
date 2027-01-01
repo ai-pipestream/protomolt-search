@@ -227,6 +227,8 @@ impl DurableControlPlane {
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
                 log_position,
+                rows_past_position: replica.rows_past_position,
+                parts_past_position: replica.parts_past_position,
                 first_log_id: replica.first_log_id,
                 confirmed: true,
                 closed: replica.closed,
@@ -236,6 +238,7 @@ impl DurableControlPlane {
                 given_up: replica.removed && replica.given_up,
                 configured: replica.configured,
                 is_of_an_earlier_primary,
+                keeps_its_rows: replica.keeps_its_rows,
             },
         );
         state.revision = revision;

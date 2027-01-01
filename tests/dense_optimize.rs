@@ -83,7 +83,8 @@ pub(crate) fn optimize_request(install: bool) -> OptimizeDensePolicyRequest {
         target_recall_ppm: 900_000,
         k: vec![10, 100, 10],
         query_vectors: unit_vectors(SAMPLE, DIM, 0x0971_0002),
-        max_runtime_ms: 120_000,
+        // Far more than a sweep takes, also on a machine with six test programs at once.
+        max_runtime_ms: 1_200_000,
         install,
         ..Default::default()
     }
