@@ -10,6 +10,8 @@
 //! per collection its shards name.
 
 mod began_anew;
+#[cfg(test)]
+mod called_off_tests;
 mod closed;
 #[cfg(test)]
 mod closed_report_tests;

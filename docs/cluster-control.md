@@ -846,6 +846,10 @@ another one. So is a copy to a node that has the shard closed or in its own
 configuration (`configured` in its report): that node neither replaces nor removes
 what it has.
 
+A copy that is ready follows its primary, whether its action is done, still listed or
+called off. So one that was only waiting for the last rows of the old node when the
+move was called off gets every later write, and searches can go on using it.
+
 The old node writes down the action for which it has stopped the writes,
 `<root>/moves/<shard_id>`, before it reports it. It looks at that file before the
 shard's listener accepts after a restart, because a client with the old routes
