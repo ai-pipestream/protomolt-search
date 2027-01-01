@@ -42,6 +42,11 @@ fn stands_at(placed: &mut PlacedShard, cursor: &ReplicaCursor, held: HeldAtCurso
     // identity would be compared with none in them.
     placed.cursor_log_earlier.clone_from(&cursor.log_earlier);
     placed.held_at_cursor = Some(held);
+    // The source's live log goes on from where the copy stood (it refuses a
+    // place past a cut), so the copy has nothing that the source lacks. A
+    // mark left by the image of another node would stay for good: this copy
+    // needs no image that would clear it.
+    placed.keeps_its_rows.clear();
 }
 
 /// What a copy lacks after a round of its catch-up.

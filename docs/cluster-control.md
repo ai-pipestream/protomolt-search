@@ -767,7 +767,10 @@ on it. Its report says why (`keeps_its_rows`): the plane then plans no image for
 gives the copy that the shard lacks to another node, and names it in
 `refused_actions` with the command that frees its node. Once the primary's log
 covers the copy again, as when the right backup goes in after a wrong one, the plane
-plans its image, and the node takes it by the same comparison. A copy that is only not
+plans its image, and the node takes it by the same comparison. A copy that still follows
+the primary needs none, as when the node it turned down had taken over for a while and
+the former primary leads again: it is a ready copy once it has read on in that
+primary's log, which refuses a copy that stands past a cut. A copy that is only not
 ready, such as one still catching up, does not say so and is waited for. Since a
 kept copy is not ready, `ForcePromoteReplica`, which takes only a ready copy, cannot
 make it the primary: if the primary is then lost for good, its rows can be kept only
