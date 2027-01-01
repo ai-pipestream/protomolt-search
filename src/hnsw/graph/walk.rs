@@ -4,7 +4,8 @@
 use super::beam::LayerSearch;
 use super::search_layer::AwareSearch;
 use super::{
-    Filter, Hook, LinkCells, Route, Scored, Scratch, SearchStats, Steering, View, Walk, NO_NODE,
+    Filter, Hook, LinkCells, Route, Scored, Scratch, SearchStats, Settle, Steering, Unsettled,
+    View, Walk, NO_NODE,
 };
 use crate::vector::Mask;
 
@@ -237,9 +238,18 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             }
         }
         let adaptive = aware.route.is_some();
+        // A first beam that may go deeper once told pauses only on the plain
+        // beam; a walk through the mask searches the whole width at once.
+        let ef = match search.settle {
+            Some(Settle {
+                otherwise: Unsettled::PauseFull(width),
+                ..
+            }) => width,
+            _ => search.ef,
+        };
         let request = AwareSearch {
             q: search.q,
-            ef: search.ef,
+            ef,
             allow: aware.allow,
             visit_budget: aware.budget,
             patience: search.patience,
@@ -248,7 +258,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         let outcome = self.search_layer_aware(&request, &[ep], scratch, hook, &mut stats);
         if outcome == Walk::Completed
             && adaptive
-            && scratch.res.len() < search.ef.max(1).min(aware.allowed)
+            && scratch.res.len() < ef.max(1).min(aware.allowed)
         {
             return (scratch.drain_results(), stats, Walk::Short);
         }

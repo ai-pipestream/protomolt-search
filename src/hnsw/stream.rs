@@ -449,7 +449,7 @@ impl HnswIndex {
         let plan = Plan {
             defer_opportunistic: true,
             settle: options.candidate_depth.map(|depth| aside.settle(depth)),
-            ..self.plan(ef, &effective_options)?
+            ..self.stream_plan(ef, &effective_options, aside)?
         };
         let n2r = self.node_to_row_slice();
         let prune = effective_options.prune_floor.unwrap_or(f32::NEG_INFINITY);

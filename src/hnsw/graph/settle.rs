@@ -135,10 +135,15 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         let Some(settle) = search.settle else {
             return false;
         };
-        if stats.doublings == MAX_DOUBLINGS || beam.cut_short() || !beam.is_full(scratch) {
+        if beam.cut_short() || !beam.is_full(scratch) {
             return false;
         }
         if let Unsettled::Deepen(width) = settle.otherwise {
+            // The whole walk doubles as often past its width as a walk of
+            // that width from the start: the first beam's doublings under
+            // it do not count.
+            let past = (beam.width() / width.max(1)).checked_ilog2().unwrap_or(0);
+            stats.doublings = stats.doublings.min(past);
             if beam.width() < width {
                 beam.widen_to(width);
                 if let Some(next) = next {
@@ -152,12 +157,13 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         let Some(last) = scratch.res.nth_best(best, &mut scratch.ranks) else {
             return false;
         };
-        if scratch.found.late(last) * 100 <= best * LATE_PERCENT {
-            // A first beam that settled goes on deeper once it is told.
-            if let Unsettled::PauseFull(width) = settle.otherwise {
-                if beam.width() < width {
-                    scratch.pause(beam, next, stats.doublings);
-                }
+        let settled = scratch.found.late(last) * 100 <= best * LATE_PERCENT;
+        if settled || stats.doublings == MAX_DOUBLINGS {
+            // A first beam that settled, or may not double again, goes on
+            // deeper once it is told: it is settled for the first depth's
+            // rows only, however wide it grew.
+            if let Unsettled::PauseFull(_) = settle.otherwise {
+                scratch.pause(beam, next, stats.doublings);
             }
             return false;
         }

@@ -8,7 +8,7 @@ use super::*;
 use crate::hnsw::stream::{PausedQuery, Resumed};
 use crate::vector::VectorStreamSummary;
 
-type Sent = BTreeMap<i64, u32>;
+pub(super) type Sent = BTreeMap<i64, u32>;
 
 /// Take a batch into `sent`; no row comes twice.
 fn take(sent: &mut Sent, batch: &crate::vector::VectorStreamBatch<'_>) {
@@ -17,7 +17,7 @@ fn take(sent: &mut Sent, batch: &crate::vector::VectorStreamBatch<'_>) {
     }
 }
 
-fn at_once(
+pub(super) fn at_once(
     index: &HnswIndex,
     query: &[f32],
     options: VectorSearchOptions<'_>,
@@ -37,15 +37,20 @@ fn at_once(
     (sent, summary)
 }
 
-struct First {
-    sent: Sent,
+pub(super) struct First {
+    pub(super) sent: Sent,
     summary: VectorStreamSummary,
     best: Vec<f32>,
-    paused: Option<PausedQuery>,
+    pub(super) paused: Option<PausedQuery>,
 }
 
 /// The first pass, under a live floor that rises to `floor` at once.
-fn first(index: &HnswIndex, query: &[f32], options: VectorSearchOptions<'_>, floor: f32) -> First {
+pub(super) fn first(
+    index: &HnswIndex,
+    query: &[f32],
+    options: VectorSearchOptions<'_>,
+    floor: f32,
+) -> First {
     let mut sent = Sent::new();
     let (summary, best, paused) = index
         .stream_pausing(
@@ -68,7 +73,7 @@ fn first(index: &HnswIndex, query: &[f32], options: VectorSearchOptions<'_>, flo
 }
 
 /// Go on from `paused` for `bar`, taking the new rows into `sent`.
-fn go_on(
+pub(super) fn go_on(
     index: &HnswIndex,
     query: &[f32],
     options: VectorSearchOptions<'_>,
