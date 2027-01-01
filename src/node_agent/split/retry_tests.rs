@@ -185,8 +185,7 @@ pub(in crate::node_agent) async fn add_documents_of(
     keys: &[String],
 ) -> Result<(), Status> {
     let mut client = client_of(addr).await?;
-    // Every document that waits is one of the same writer. The shard can have gone
-    // since this client connected, which is for the caller to judge.
+    // All that waits is of this one writer. Whether a shard may be gone is the caller's say.
     let health = client.health(HealthRequest {}).await?.into_inner();
     let mut own = health.waits_for_vector;
     let documents = keys.iter().map(|key| AddDocumentsRequest {
