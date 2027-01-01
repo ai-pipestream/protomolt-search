@@ -50,26 +50,13 @@ pub(crate) struct PendingCommit {
 
 impl PendingCommit {
     pub(crate) fn uncertainty(&self) -> Option<&str> {
-        match &self.settlement {
-            Settlement::Uncertain(reason) => Some(reason),
-            _ => None,
-        }
+        self.settlement.uncertainty()
     }
 
     /// Retire replaced inputs only after the marker removal is durable.
     /// Cleanup failures can leave unreferenced files for offline retirement.
     pub(crate) fn complete(&mut self) -> std::io::Result<()> {
         self.settlement.finish(&self.index_path, &self.marker)?;
-        let retire_dir = |dir: &Path| {
-            if dir.exists() {
-                if let Err(error) = std::fs::remove_dir_all(dir) {
-                    eprintln!(
-                        "compaction: retiring {} failed ({error}); remove it by hand",
-                        dir.display()
-                    );
-                }
-            }
-        };
         let retire_file = |file: &Path| {
             if file.exists() {
                 if let Err(error) = std::fs::remove_file(file) {
@@ -82,11 +69,25 @@ impl PendingCommit {
         };
         let root = crate::node::segments_root(&self.index_path);
         for id in &self.marker.replaced_segments {
-            retire_dir(&SegmentCatalog::segment_dir(&root, id));
+            retire_segment(&root, id);
         }
         retire_file(&manifest_backup_path(&root));
         retire_file(&live_docs_backup_path(&self.index_path));
         Ok(())
+    }
+}
+
+/// Remove a segment that a committed cutover replaced. Only logged on failure:
+/// nothing reads the files.
+pub(super) fn retire_segment(root: &Path, id: &str) {
+    let dir = SegmentCatalog::segment_dir(root, id);
+    if dir.exists() {
+        if let Err(error) = std::fs::remove_dir_all(&dir) {
+            eprintln!(
+                "compaction: retiring {} failed ({error}); remove it by hand",
+                dir.display()
+            );
+        }
     }
 }
 

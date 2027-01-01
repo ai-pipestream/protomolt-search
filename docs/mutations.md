@@ -464,15 +464,31 @@ segments, WAL generations and backups remain available. Once settlement
 succeeds, failure to retire an unreferenced input is logged and the
 committed generation can still be flushed and reopened.
 
-On startup a settlement file, even a partial one, stops the shard before
-catalog or WAL recovery. An ordinary process crash can also leave this file during settlement. The same refusal applies with the commit marker
-present or absent. Keep all writers and automatic restarts stopped,
-preserve a copy of the entire shard (including its WAL, work directory,
-marker, settlement file and backups), and verify the storage independently.
-Restore a verified consistent snapshot or rebuild from an authoritative
-source on healthy storage before resuming service. Use a build that checks
-the settlement file throughout recovery. Neither deleting the file by hand
-nor repeating a successful sync establishes which state survived an error.
+A start that finds a settlement file finishes what a stop cut short. Everything
+that a commit or a rollback needs is on disk before the file is made, and nothing
+old is removed before the marker's removal is confirmed, so no row is missing:
+
+| The file says | The marker | The start |
+|---|---|---|
+| no disk error, or is empty | is there | nothing was removed: clears the file away and rolls back |
+| no disk error | is gone | the commit or the rollback had ended: removes the segments that the live list doesn't name and the file, and opens |
+| a disk error | either | refuses |
+| anything else, as a file of an older build | either | refuses |
+
+The process that gets a disk error notes it in the file, over its first byte, and a
+start goes by that note, since a disk can confirm a folder later that it failed to
+write. A process can be killed before it has noted the error. So a start writes a
+new file into the folder before it has the folder synced: ext4, XFS and btrfs refuse
+that once their journal has failed, where ext4 and btrfs confirm the folder alone
+though the old name is still on disk. A file system without a journal has no such
+memory; keep shards on one that has.
+
+After a refusal keep all writers and automatic restarts stopped, preserve a copy of
+the entire shard (including its WAL, work directory, marker, settlement file and
+backups), and verify the storage independently. Restore a verified consistent
+snapshot or rebuild from an authoritative source on healthy storage before resuming
+service. Neither deleting the file by hand nor repeating a successful sync
+establishes which state survived an error.
 
 Crash durability requires a local filesystem with atomic namespace
 operations, persistent hard links, and working file and directory fsync

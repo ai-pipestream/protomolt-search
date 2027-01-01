@@ -13,6 +13,8 @@ mod recovery;
 mod rollback;
 mod settlement;
 pub(crate) use settlement::refuse_unsettled;
+mod unsettled;
+pub(crate) use unsettled::settle;
 mod shadow;
 mod staged_commit;
 #[cfg(all(test, feature = "net"))]
