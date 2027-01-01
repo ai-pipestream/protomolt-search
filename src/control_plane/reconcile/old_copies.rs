@@ -67,12 +67,29 @@ fn stands_past_the_end(copy: &StoredReplica, primary: &StoredReplica) -> bool {
 /// refused every record then, however long it asks, while the primary can keep the
 /// generation that the plane knows (one that took over reports its image's). A copy that
 /// states no place in a log shows nothing here.
+/// It says so once the primary has reported after the copy did: a copy can stand in a log
+/// that the primary has begun since the report that the plane has, by a compaction.
 pub(in crate::control_plane) fn is_left_behind(
     copy: &StoredReplica,
     primary: &StoredReplica,
 ) -> bool {
+    copy.primary_reports >= PRIMARY_HAS_SPOKEN && may_be_left_behind(copy, primary)
+}
+
+/// [`is_left_behind`] by the reports there are, also when that of `primary` can be the
+/// older one. Enough to lay no image over `copy` and to remove no other for it.
+fn may_be_left_behind(copy: &StoredReplica, primary: &StoredReplica) -> bool {
     let positions = (primary.log_position.as_ref()).zip(copy.log_position.as_ref());
     positions.is_some_and(|(of, at)| of.has_left_behind(at)) || stands_past_the_end(copy, primary)
+}
+
+/// Whether nothing but an older report of `primary` speaks against `copy`: the next ones
+/// settle it, and until then it neither gets an image nor loses one that is on its way.
+pub(super) fn awaits_its_primary(copy: &StoredReplica, primary: &StoredReplica) -> bool {
+    !copy.is_of_an_earlier_primary
+        && !copy.keeps_its_rows
+        && !is_left_behind(copy, primary)
+        && !stands_apart(copy, primary)
 }
 
 /// Whether `copy` gets the rows that `primary` takes. One that does not lacks them until
@@ -96,6 +113,17 @@ impl DurableControlPlane {
             Some(primary) => follows(copy, primary),
             None => !copy.is_of_an_earlier_primary,
         }
+    }
+
+    /// Whether `copy` stands for the rows of its primary when another copy goes: one that
+    /// [`may_be_left_behind`] does not.
+    pub(in crate::control_plane) fn surely_follows_its_primary(
+        state: &StoredState,
+        copy: &StoredReplica,
+    ) -> bool {
+        let primary = Self::primary_on_record(state, &copy.shard_id);
+        Self::follows_its_primary(state, copy)
+            && !primary.is_some_and(|primary| may_be_left_behind(copy, primary))
     }
 
     /// The reason that the plan gives for a copy of `primary` on `target`.
@@ -162,7 +190,7 @@ impl DurableControlPlane {
         let can_have_more = |copy: &StoredReplica| {
             let is_apart = copy.is_of_an_earlier_primary
                 || copy.keeps_its_rows
-                || is_left_behind(copy, primary);
+                || may_be_left_behind(copy, primary);
             is_apart && !has_all(copy) || stands_apart(copy, primary)
         };
         let copies = state.replicas.values();
@@ -172,6 +200,19 @@ impl DurableControlPlane {
             .filter(|copy| Self::active_node(state, &copy.node_id))
             .map(|copy| copy.node_id.clone())
             .collect()
+    }
+
+    /// Those of `own` ([`Self::with_records_of_its_own`]) that do not only
+    /// [`awaits_its_primary`].
+    pub(super) fn known_to_keep_theirs(
+        state: &StoredState,
+        primary: &StoredReplica,
+        own: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        let copy_on = |id: &String| state.replicas.get(&replica_key(&primary.shard_id, id));
+        let is_known =
+            |id: &&String| copy_on(id).is_some_and(|copy| !awaits_its_primary(copy, primary));
+        own.iter().filter(is_known).cloned().collect()
     }
 
     /// Call off the copies of `primary`'s shard planned onto `nodes`: their nodes would

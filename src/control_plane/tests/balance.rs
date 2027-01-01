@@ -372,6 +372,7 @@ fn a_copy_that_is_left_behind_keeps_no_shard_off_its_domain() {
         for (lease, domain) in [(&a, "z1"), (&c, "z3")] {
             measured(&plane, lease, domain, 100, now, NodeResidency::Server, now);
         }
+        let mut copies = Vec::new();
         for shard_id in ["s0", "s1"] {
             for (lease, role, log) in [
                 (&a, ShardReplicaRole::Primary, "log-a"),
@@ -380,8 +381,12 @@ fn a_copy_that_is_left_behind_keeps_no_shard_off_its_domain() {
                 let mut copy = replica_state(shard_id, role, 1_000, 1, 0..=u64::MAX);
                 copy.addr = format!("{shard_id}.{}:100", lease.node_id);
                 copy.log_position.as_mut().unwrap().log_id = log.into();
-                report_replica(&plane, lease, copy, now);
+                copies.push((lease, copy));
             }
+        }
+        // The primary says twice where it is, after its copy did.
+        for (lease, copy) in copies.iter().chain(&copies).chain(&copies) {
+            report_replica(&plane, lease, copy.clone(), now);
         }
         let pool = |_: &str| BalancePool {
             leaf: "leaf-x".into(),

@@ -307,7 +307,8 @@ impl DurableControlPlane {
         // primary's node is emptied: the node of that copy turns the image down, and
         // only an operator who gives the copy up lets one go over it.
         let own = Self::with_records_of_its_own(state, primary);
-        Self::call_off_copies_to(state, primary, &own);
+        let keep_theirs = Self::known_to_keep_theirs(state, primary, &own);
+        Self::call_off_copies_to(state, primary, &keep_theirs);
         let under_way = Self::copies_under_way(state, primary, &copy_nodes);
         let need_copy = copy_nodes.len() + under_way < self.policy.replication_factor
             || primary_state != StoredNodeState::Active;
@@ -337,7 +338,7 @@ impl DurableControlPlane {
         let is_spared = |id: &str| is_free(id) && !own.contains(id);
         let target = target.or_else(|| Self::choose_target(state, is_spared, source_domain));
         let Some(target) = target else {
-            let refusal = Self::no_target(state, primary, &kept, &own);
+            let refusal = Self::no_target(state, primary, &kept, &keep_theirs);
             state.refused.extend(refusal);
             return Ok(());
         };

@@ -17,6 +17,13 @@ fn a_and_b(plane: &DurableControlPlane) -> [NodeLease; 2] {
     [a, b]
 }
 
+/// `a` reports `copy` twice, the second time surely after what `b` said before.
+fn speaks(plane: &DurableControlPlane, a: &NodeLease, copy: ShardReplicaState) {
+    for _ in 0..2 {
+        report_replica(plane, a, copy.clone(), 3);
+    }
+}
+
 /// The copy of `a` in `log`, which `change` completes.
 fn a_in(log: &str, change: impl FnOnce(&mut LogPosition)) -> ShardReplicaState {
     let mut copy = copy_of(Primary, 120, Some(log));
@@ -50,7 +57,7 @@ fn a_copy_in_another_log_than_its_primary_gets_an_image() {
     for (way, change) in ways {
         let plane = DurableControlPlane::in_memory(policy());
         let [a, b] = a_and_b(&plane);
-        report_replica(&plane, &a, a_in("log-new", change), 3);
+        speaks(&plane, &a, a_in("log-new", change));
         let plan = plane.reconcile(false, 4).unwrap().0;
         let copies = copies_planned(&plan);
         assert_eq!(copies.len(), 1, "{way}: {plan:?}");
@@ -114,7 +121,7 @@ fn a_copy_that_is_left_behind_and_not_needed_is_named() {
     of_b.tombstones = 3;
     report_replica(&plane, &b, of_b.clone(), 2);
     let c = join(&plane, "c", 2);
-    report_replica(&plane, &a, a_in("log-new", compacted), 3);
+    speaks(&plane, &a, a_in("log-new", compacted));
     let mut of_c = a_in("log-new", compacted);
     of_c.role = Replica as i32;
     report_replica(&plane, &c, of_c, 3);
@@ -167,7 +174,7 @@ fn a_copy_past_a_restored_primary_is_named_while_another_node_takes_the_copy() {
             end_clock: 90,
         }];
     });
-    report_replica(&plane, &a, restored, 3);
+    speaks(&plane, &a, restored);
     let plan = plane.reconcile(false, 4).unwrap().0;
     let copies = copies_planned(&plan);
     assert_eq!(copies.len(), 1, "{plan:?}");
@@ -196,7 +203,7 @@ fn a_copy_that_can_have_more_than_a_restored_primary_gets_no_image() {
             report_replica(&plane, &b, b_at(110, true), 3);
             restored.log_position.as_mut().unwrap().earlier = vec![end(90)];
         }
-        report_replica(&plane, &a, restored, 3);
+        speaks(&plane, &a, restored);
         let plan = plane.reconcile(false, 4).unwrap().0;
         assert!(
             copies_planned(&plan).is_empty(),
@@ -225,6 +232,52 @@ fn a_copy_in_a_newer_log_than_its_primary_reported_counts() {
     assert!(copies_planned(&plan).is_empty(), "{plan:?}");
     assert!(plan.refused_actions.is_empty(), "{plan:?}");
     assert_eq!(route(&plan).1, "b");
+}
+
+/// `b` gets its copy for a move, after a compaction that the plane has not heard of: its
+/// log is none that the last report of `a` knows, and the two name nothing of each other.
+/// The move goes on, and `b` is not named, until `a` has said where it stands. If that is
+/// another log still, the move is called off.
+#[test]
+fn a_move_goes_on_while_the_primary_has_not_reported_since() {
+    for is_restored in [false, true] {
+        let plane = DurableControlPlane::in_memory(policy());
+        let [a, b] = a_and_b(&plane);
+        let request = DrainNodeRequest {
+            node_id: "a".into(),
+            lease_token: a.lease_token,
+            collection: String::new(),
+        };
+        let moves = |plan: &ClusterPlan| {
+            let copies = copies_planned(plan);
+            copies
+                .iter()
+                .map(|it| it.target_node_id.clone())
+                .collect::<Vec<_>>()
+        };
+        plane.drain(request, 3).unwrap();
+        let plan = plane.reconcile(false, 3).unwrap().0;
+        assert_eq!(moves(&plan), ["b"]);
+        let in_new = |role, log| {
+            let mut copy = a_in(log, |it| it.wal_generation += 1);
+            copy.role = role as i32;
+            copy
+        };
+        report_replica(&plane, &b, in_new(Replica, "log-new"), 3);
+        for _ in 0..2 {
+            let plan = plane.reconcile(false, 4).unwrap().0;
+            assert_eq!(moves(&plan), ["b"], "{plan:?}");
+            assert!(plan.refused_actions.is_empty(), "{plan:?}");
+            assert_eq!(route(&plan).1, "b");
+        }
+        let log = ["log-new", "log-of-a-backup"][usize::from(is_restored)];
+        speaks(&plane, &a, in_new(Primary, log));
+        let plan = plane.reconcile(false, 5).unwrap().0;
+        assert_eq!(moves(&plan).is_empty(), is_restored, "{plan:?}");
+        let mut refused = plan.refused_actions.iter();
+        let is_named = refused.any(|it| it.reason.contains("on node \"b\" can't follow"));
+        assert_eq!(is_named, is_restored, "{plan:?}");
+    }
 }
 
 /// `a` is to remove its copy, and `b` has the only other one: that does not stand for the

@@ -220,7 +220,8 @@ async fn a_copy_refuses_the_image_of_a_shard_that_began_anew() {
     // One that does not know which log it began with.
     report.first_log_id = None;
     let mut control = ClusterControlClient::new(it.plane.clone());
-    for (number, names_its_log) in [(1_000, true), (1_001, false)] {
+    // The second one is surely from after what `c` said.
+    for (number, names_its_log) in [(1_000, true), (1_001, true), (1_002, false)] {
         if !names_its_log {
             report.log_position = None;
         }
@@ -243,7 +244,7 @@ async fn a_copy_refuses_the_image_of_a_shard_that_began_anew() {
         let plan = it.c.plan().await.unwrap();
         let mut named = plan.refused_actions.iter();
         let is_named = named.any(|it| it.reason.contains("on node \"c\" can't follow"));
-        assert_eq!(is_named, names_its_log, "{plan:?}");
+        assert_eq!(is_named, number == 1_001, "{plan:?}");
         let of_c = it.record_of("c").await;
         assert!(of_c.ready, "{of_c:?}");
     }

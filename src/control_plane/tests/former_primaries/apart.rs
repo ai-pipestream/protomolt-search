@@ -136,8 +136,10 @@ fn a_copy_in_a_log_apart_from_the_primary_is_neither_counted_nor_replaced() {
             log_id: "log-a".into(),
             end_clock: 100,
         }];
-        report_replica(&plane, &b, restored, 3);
         report_replica(&plane, &c, copy_of(Replica, 110, Some("log-a")), 3);
+        for _ in 0..2 {
+            report_replica(&plane, &b, restored.clone(), 3);
+        }
         if has_d {
             join(&plane, "d", 3);
         }

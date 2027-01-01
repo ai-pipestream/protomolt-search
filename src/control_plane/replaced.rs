@@ -263,7 +263,7 @@ impl DurableControlPlane {
             // One that does not follow its primary lacks the rows taken since.
             is_of_shard
                 && held.is_sure()
-                && Self::follows_its_primary(state, held)
+                && Self::surely_follows_its_primary(state, held)
                 && is_there(&held.node_id)
                 && stays(state, held)
         };

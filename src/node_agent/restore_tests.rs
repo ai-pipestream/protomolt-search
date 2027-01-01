@@ -32,7 +32,12 @@ async fn reports_no_place(a: &NodeAgent) {
 /// plan names the way out.
 async fn assert_c_keeps_its_files(it: &Pair, names_its_log: bool) {
     match names_its_log {
-        true => drop(it.a.report_all().await.unwrap()),
+        true => {
+            // The second one is surely from after what `c` said.
+            for _ in 0..2 {
+                it.a.report_all().await.unwrap();
+            }
+        }
         false => reports_no_place(&it.a).await,
     }
     let refused = it.c.run_once().await.unwrap_err();
