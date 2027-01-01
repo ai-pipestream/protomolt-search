@@ -61,7 +61,7 @@ pub(crate) fn refuse_if_in_use(proc_root: &Path, index_path: &Path) -> Result<Un
             Err(error) if command.is_empty() => {
                 hidden.push(format!("{pid} ({}): {error}", short_name(&dir, &command)))
             }
-            Err(error) if runs_like_a_node(&command) => {
+            Err(error) if runs_like_a_node(&command, index_path, &files) => {
                 hidden.push(format!("{pid} ({}): {error}", command.join(" ")))
             }
             Err(_) => unseen
@@ -155,16 +155,67 @@ fn live_command(proc_dir: &Path) -> Option<Vec<String>> {
     )
 }
 
-/// A process started as a node names its shard or role on its command line.
-fn runs_like_a_node(command: &[String]) -> bool {
+/// Whether a process run as `command` may be a node that holds the shard at
+/// `index_path`, which is `files`: our program under its own name, or any
+/// program (renamed, or started through a wrapper) with the role of a node,
+/// the shard as its index, or a data directory. One with a role that no node
+/// takes (a worker with `--role text`) is not, nor is one whose index is
+/// something else. Any data directory counts, since a link or a mount can
+/// lead from it to the shard where this process doesn't see it.
+fn runs_like_a_node(command: &[String], index_path: &Path, files: &ShardFiles) -> bool {
     let program = command.first().map(Path::new).and_then(Path::file_name);
     let program = program.map(|name| name.to_string_lossy());
-    program.is_some_and(|name| name.starts_with("pipestream-search"))
-        || command.iter().skip(1).any(|arg| {
-            ["--index", "--role", "--data-dir"]
+    if program.is_some_and(|name| name.starts_with("pipestream-search")) {
+        return true;
+    }
+    let args = command.get(1..).unwrap_or_default();
+    let mut roles = flag_values(args).filter(|(flag, _)| *flag == "--role");
+    if let Some((_, first)) = roles.next() {
+        let is_node = |role: &str| matches!(role, "node" | "both");
+        return is_node(first) || roles.any(|(_, role)| is_node(role));
+    }
+    flag_values(args).any(|(flag, value)| match flag {
+        "--index" => files.are_of(Path::new(value), index_path),
+        "--data-dir" => true,
+        _ => false,
+    })
+}
+
+impl ShardFiles {
+    /// Whether these are the files of a node's index `value`: by its name, the
+    /// one given here or the one the files really have, as a container may
+    /// mount them elsewhere, or by where its links lead.
+    fn are_of(&self, value: &Path, index_path: &Path) -> bool {
+        let Some(name) = value.file_name() else {
+            return false;
+        };
+        let mut segments = name.to_os_string();
+        segments.push(".segments");
+        let is_here =
+            |path: &Path| std::fs::canonicalize(path).is_ok_and(|real| self.paths.contains(&real));
+        index_path.file_name() == Some(name)
+            || is_here(value)
+            || is_here(&value.with_file_name(&segments))
+            || self
+                .paths
                 .iter()
-                .any(|flag| arg.starts_with(flag))
-        })
+                .filter_map(|path| path.file_name())
+                .any(|real| real == name || real == segments)
+    }
+}
+
+/// Each `--flag=value`, and each `--flag value` whose value is no flag.
+fn flag_values(args: &[String]) -> impl Iterator<Item = (&str, &str)> {
+    args.iter().enumerate().filter_map(|(at, arg)| {
+        if !arg.starts_with("--") {
+            return None;
+        }
+        if let Some((flag, value)) = arg.split_once('=') {
+            return Some((flag, value));
+        }
+        let value = args.get(at + 1).filter(|next| !next.starts_with("--"))?;
+        Some((arg.as_str(), value.as_str()))
+    })
 }
 
 /// Whether the process has one of `files` open or mapped.

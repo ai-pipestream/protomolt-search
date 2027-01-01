@@ -317,6 +317,18 @@ async fn a_binding_naming_another_model_is_refused() {
     );
 }
 
+/// Asks [`waits_when_asked`] to wait this many seconds.
+const WAIT: &str = "RECORD_EMBEDDING_TEST_WAIT";
+
+/// Nothing, unless asked to wait: then this program holds itself mapped as
+/// long as a test needs a process to look at.
+#[test]
+fn waits_when_asked() {
+    if let Ok(seconds) = std::env::var(WAIT) {
+        std::thread::sleep(std::time::Duration::from_secs(seconds.parse().unwrap()));
+    }
+}
+
 /// A node maps its segments and can close their files: the mapping alone counts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_process_that_only_maps_a_shard_file_is_refused() {
@@ -324,11 +336,15 @@ async fn a_process_that_only_maps_a_shard_file_is_refused() {
     let dir = tempdir("mapped");
     let path = shard(&dir, "one");
     old_shard(&path, "model-a").await;
-    // The loader maps the program it runs and keeps no file open.
+    // The loader maps the program it runs and keeps no file open. This test
+    // program runs under any name (a system tool may not: a multi-call one
+    // ends at once under a name it doesn't know), and waits when asked.
     let program = segments_root(&path).join("holder");
-    std::fs::copy("/bin/sleep", &program).unwrap();
+    std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
     let mut holder = std::process::Command::new(&program)
-        .arg("60")
+        .args(["--exact", "waits_when_asked", "--test-threads=1"])
+        .env(WAIT, "60")
+        .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
     // Until the program is mapped there is nothing to see.
