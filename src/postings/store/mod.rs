@@ -4,6 +4,7 @@ mod columns;
 mod heap;
 mod ingest;
 mod loader;
+mod routing_keys;
 mod vector_spans;
 pub use self::vector_spans::check_vector_span;
 mod view;

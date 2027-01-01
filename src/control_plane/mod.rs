@@ -13,7 +13,10 @@ mod clock;
 mod grants;
 mod log_position;
 #[cfg(feature = "net")]
-pub(crate) use self::log_position::{are_of_one_shard, has_all_of};
+pub(crate) use self::log_position::{
+    are_of_one_shard, has_all_of, has_all_of_in_log, names_no_record, names_the_log_of,
+    went_on_before,
+};
 mod membership;
 mod moves;
 mod other_rows;
@@ -212,6 +215,33 @@ impl DurableControlPlane {
     #[cfg(test)]
     pub(crate) fn let_pass(&self, ms: u64) {
         self.clock.let_pass(ms);
+    }
+
+    /// A copy of `shard_id` from its primary onto `target`, as a plan can order one,
+    /// with the id the plane gives it.
+    #[cfg(test)]
+    pub(crate) fn order_copy(&self, shard_id: &str, target: &str) -> crate::pb::PlacementAction {
+        let mut state = self.lock_state().unwrap();
+        let mut copies = state.replicas.values();
+        let is_primary = |copy: &&state::StoredReplica| {
+            copy.shard_id == shard_id && copy.role == state::StoredRole::Primary
+        };
+        let primary = copies.find(is_primary).unwrap().clone();
+        let spec = state::ActionSpec {
+            kind: crate::pb::PlacementActionKind::CopyReplica,
+            peer_shard_id: String::new(),
+            peer_source_generation: 0,
+            target_node_id: target.into(),
+            target_generation: primary.generation,
+            reason: "a test asks for it",
+            child_slot_ranges: Vec::new(),
+        };
+        Self::push_action(&mut state, &primary, spec).unwrap();
+        let actions = Self::plan_actions(&state);
+        let mut copies = actions.into_iter();
+        copies
+            .find(|action| action.shard_id == shard_id && action.target_node_id == target)
+            .unwrap()
     }
 
     /// Bind this plane to a collection. State written before

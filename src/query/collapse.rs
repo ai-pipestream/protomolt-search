@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use tonic::Status;
 
-use super::cursor::{page, Cursor};
+use super::cursor::{page, Boundary, Cursor, Cut};
 use super::refuse;
 use super::response::{fill_projected, ms};
 use super::run::Base;
@@ -12,12 +12,25 @@ use crate::coordinator::CoordinatorServiceImpl;
 use crate::pb::QueryHit;
 
 /// What a page step produced: the page, or the depth a single-leaf
-/// collapse must re-run at to find its groups. The leaf's order is
-/// depth-independent, so a deeper pool only adds groups after the ones
-/// already found.
+/// collapse must re-run at to find its groups.
 pub(super) enum Paged {
-    Done(Vec<QueryHit>, Vec<crate::pb::QueryGroup>, String, String),
+    Done(Page),
     Deepen(u32),
+}
+
+/// The page a step cut.
+pub(super) struct Page {
+    pub(super) hits: Vec<QueryHit>,
+    pub(super) groups: Vec<crate::pb::QueryGroup>,
+    pub(super) next: String,
+    pub(super) executed: String,
+    /// `QueryResponse.rows_before_cursor`.
+    pub(super) before_cursor: u32,
+    /// The rank at which the cursor's boundary stands now, when rows before
+    /// it left this page short and the request is to be searched again that
+    /// much deeper. The page is the one in hand: it is served as it is when
+    /// that search gives no answer.
+    pub(super) again: Option<u32>,
 }
 
 /// A collapse group's identity: an integer or a facet term.
@@ -103,13 +116,55 @@ fn group_key(value: &crate::pb::projected_value::Value, column: &str) -> Result<
 }
 
 /// One page step over a fetched pool: `pool_depth` is how deep the pool
-/// was fetched, and `may_deepen` whether a single-leaf collapse may
-/// re-run deeper when the pool holds too few groups.
+/// was fetched, `may_deepen` whether a single-leaf collapse may re-run
+/// deeper when the pool holds too few groups, and `page_may_deepen`
+/// whether a page that rows before its cursor left short may.
 pub(super) struct PageStep<'a> {
     pub(super) base: &'a Base<'a>,
     pub(super) cursor: Option<&'a Cursor>,
     pub(super) pool_depth: u32,
     pub(super) may_deepen: bool,
+    pub(super) page_may_deepen: bool,
+}
+
+impl PageStep<'_> {
+    /// The rank to search this request again from, when `cut` is short of
+    /// its page only because rows came to stand before the boundary, and
+    /// a search that much deeper is within the limits, one of the few a
+    /// request gets, and likely to end in the request's time: twice what
+    /// this run took is left of it.
+    fn search_deeper(&self, cut: &Cut, k: u32, pool_full: bool) -> Option<u32> {
+        let base = self.base;
+        if !self.page_may_deepen || !base.deeper.may_run_again() {
+            return None;
+        }
+        let depth = cut.depth_of_whole_page(k, self.pool_depth, pool_full)?;
+        let within = base.coordinator.check_depth(depth, "cursor depth").is_ok()
+            && base.coordinator.has_time_for(base.t_total.elapsed());
+        within.then_some(cut.boundary)
+    }
+
+    /// What a cursor whose row the pool lacks means. A dense leaf's walk
+    /// can miss a row it found for the page before, and its pool is in the
+    /// order of the scores, so its page starts at the row's place. Any
+    /// other pool holds every row it held before, or the corpus changed.
+    fn boundary(&self) -> Boundary {
+        match self.base.plan.shape {
+            super::selection::Shape::Dense { .. } => Boundary::MayBeMissed,
+            _ => Boundary::MustBeThere,
+        }
+    }
+
+    /// The page as it is served: rows found before the cursor are counted
+    /// and the answer says so.
+    fn served(&self, cut: &Cut) -> u32 {
+        let before = cut.found_before(self.cursor);
+        if before > 0 {
+            let stage = self.base.plan.shape.stage();
+            self.base.coordinator.rows_before_cursor(stage, before);
+        }
+        before
+    }
 }
 
 /// The candidate pool as collapse groups, in first-appearance order;
@@ -138,6 +193,30 @@ fn group_hits(hits: Vec<QueryHit>, keys: &HashMap<u64, GroupKey>) -> Grouped {
     Grouped { index, groups }
 }
 
+/// The page of a request without a collapse, with the rank to search it
+/// again from when rows before its cursor left it short.
+fn plain_page(
+    step: &PageStep<'_>,
+    hits: Vec<QueryHit>,
+    executed: String,
+    pool_full: bool,
+) -> Result<Paged, Status> {
+    let k = effective_k(step.base);
+    let mut cut = page(hits, k, step.cursor, step.boundary(), pool_full)?;
+    let again = step.search_deeper(&cut, k, pool_full);
+    if step.base.req.k == 0 {
+        cut.next.clear();
+    }
+    Ok(Paged::Done(Page {
+        before_cursor: step.served(&cut),
+        hits: cut.hits,
+        groups: Vec::new(),
+        next: cut.next,
+        executed,
+        again,
+    }))
+}
+
 /// Cut the page, or collapse the candidate pool into groups and cut
 /// the page of groups. A full pool that holds too few groups either
 /// deepens (a single leaf) or refuses naming selection_k (a fixed
@@ -150,15 +229,11 @@ pub(super) async fn page_or_collapse(
 ) -> Result<Paged, Status> {
     let req = step.base.req;
     let k = effective_k(step.base);
+    let pool_full = hits.len() as u64 >= u64::from(step.pool_depth);
     let Some(collapse) = req.collapse.as_ref() else {
-        let (hits, mut next) = page(hits, k, step.cursor)?;
-        if req.k == 0 {
-            next.clear();
-        }
-        return Ok(Paged::Done(hits, Vec::new(), next, executed));
+        return plain_page(step, hits, executed, pool_full);
     };
     let t0 = std::time::Instant::now();
-    let pool_full = hits.len() as u64 >= u64::from(step.pool_depth);
     let ids: Vec<u64> = hits.iter().map(|h| h.doc_id).collect();
     let keys = collapse_keys(step.base.coordinator, collapse, &ids).await?;
     let grouped = group_hits(hits, &keys);
@@ -172,7 +247,11 @@ pub(super) async fn page_or_collapse(
         .iter()
         .map(|(_, hits)| hits[0].clone())
         .collect();
-    let (page_reps, mut next) = page(reps, k, step.cursor)?;
+    // A full pool proves no end: a page of groups that groups before the
+    // boundary left short keeps its cursor.
+    let cut = page(reps, k, step.cursor, Boundary::MustBeThere, pool_full)?;
+    let before_cursor = step.served(&cut);
+    let (page_reps, mut next) = (cut.hits, cut.next);
     if req.k == 0 {
         next.clear();
     }
@@ -206,12 +285,14 @@ pub(super) async fn page_or_collapse(
     if let Some(p) = prof.as_mut() {
         p.collapse_ms = ms(t0);
     }
-    Ok(Paged::Done(
-        page_reps,
-        out_groups,
+    Ok(Paged::Done(Page {
+        hits: page_reps,
+        groups: out_groups,
         next,
-        format!("{executed}+collapse"),
-    ))
+        executed: format!("{executed}+collapse"),
+        before_cursor,
+        again: None,
+    }))
 }
 
 /// A full pool's verdict on its group count: the depth to re-run at

@@ -213,6 +213,10 @@ pub struct SegmentSetManifest {
     pub source_owner: Option<SegmentSourceOwner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_declaration: Option<SegmentGenerationDeclaration>,
+    /// The embedding the set's vectors came from; absent until the first
+    /// seal of vectors, and final from then on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<super::SegmentEmbedding>,
     pub epoch: u64,
     pub segments: Vec<SegmentMetadata>,
     /// The integer column a partitioned compaction ordered this set by;
@@ -231,6 +235,7 @@ impl Default for SegmentSetManifest {
             binding: None,
             source_owner: None,
             generation_declaration: None,
+            embedding: None,
             epoch: 0,
             segments: Vec::new(),
             partition_key: None,

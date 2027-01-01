@@ -8,10 +8,10 @@ use super::super::super::format::{
     COLUMN_KIND_DERIVED, COLUMN_KIND_F64, COLUMN_KIND_FACET, COLUMN_KIND_GEO, COLUMN_KIND_I64,
     COLUMN_KIND_I64_PRESENT, COLUMN_KIND_INDEX_BINDING, COLUMN_KIND_MAP_F64, COLUMN_KIND_MAP_FACET,
     COLUMN_KIND_MAP_I64, COLUMN_KIND_MAP_U64, COLUMN_KIND_POSITIONS, COLUMN_KIND_POS_LENGTHS,
-    COLUMN_KIND_SENTENCES, COLUMN_KIND_SOURCES, COLUMN_KIND_SPLADE, COLUMN_KIND_U64,
-    COLUMN_KIND_VECTOR_BINDING, COLUMN_KIND_VECTOR_SPAN, DERIVED_ENTRY_NAME,
-    POSITIONS_ENTRY_PREFIX, POS_LENGTHS_ENTRY_PREFIX, SENTENCES_ENTRY_PREFIX, SOURCES_ENTRY_NAME,
-    SPLADE_ENTRY_PREFIX,
+    COLUMN_KIND_ROUTING_KEYS, COLUMN_KIND_SENTENCES, COLUMN_KIND_SOURCES, COLUMN_KIND_SPLADE,
+    COLUMN_KIND_U64, COLUMN_KIND_VECTOR_BINDING, COLUMN_KIND_VECTOR_SPAN, DERIVED_ENTRY_NAME,
+    POSITIONS_ENTRY_PREFIX, POS_LENGTHS_ENTRY_PREFIX, ROUTING_KEYS_ENTRY_NAME,
+    SENTENCES_ENTRY_PREFIX, SOURCES_ENTRY_NAME, SPLADE_ENTRY_PREFIX,
 };
 use super::{invalid, MapView};
 
@@ -30,6 +30,7 @@ pub(super) struct V7Columns {
     pub(super) splades: Vec<(Vec<u8>, u64, u64)>,
     /// Per vector field: its name and the offset of its span section.
     pub(super) vector_spans: Vec<(Vec<u8>, u64)>,
+    pub(super) routing_keys: Option<(u64, u64)>,
     pub(super) source_section: Option<(u64, u64)>,
     pub(super) integer_maps: Vec<(u8, u64, u64)>,
     pub(super) tail_sections_start: u64,
@@ -83,7 +84,7 @@ impl V7Columns {
             .map(|p| p.1)
             .or_else(|| self.splades.first().map(|s| s.1))
             .or_else(|| self.vector_spans.first().map(|s| s.1))
-            .unwrap_or(file_len);
+            .unwrap_or(self.spans_end(file_len));
         self.integer_maps_end = self
             .source_section
             .map_or(self.tail_sections_start, |(off, _)| off);
@@ -95,6 +96,11 @@ impl V7Columns {
             .unsigned_integers
             .first()
             .map_or(self.unsigned_end, |entry| entry.2);
+    }
+
+    /// Where the span sections end: the routing keys are the last section.
+    pub(super) fn spans_end(&self, file_len: u64) -> u64 {
+        self.routing_keys.map_or(file_len, |(off, _)| off)
     }
 
     pub(super) fn field_groups_end(&self) -> u64 {
@@ -339,6 +345,16 @@ impl V7Columns {
                     })?;
                 self.vector_spans.push((field.to_vec(), view.u64_at(base)?));
                 Ok(base + 8)
+            }
+            COLUMN_KIND_ROUTING_KEYS => {
+                if ctx.col_name != ROUTING_KEYS_ENTRY_NAME.as_bytes() {
+                    return Err(invalid(format!(
+                        "column {i}: kind {COLUMN_KIND_ROUTING_KEYS} must be named \
+                         {ROUTING_KEYS_ENTRY_NAME:?}"
+                    )));
+                }
+                self.routing_keys = Some((view.u64_at(base)?, view.u64_at(base + 8)?));
+                Ok(base + 16)
             }
             COLUMN_KIND_SOURCES => {
                 if ctx.col_name != SOURCES_ENTRY_NAME.as_bytes() {

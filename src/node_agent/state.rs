@@ -8,7 +8,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::files::create_dir_durably;
-use crate::pb::LogPosition;
+use super::place::further::{FurtherPlace, LiveRound};
+use super::place::{HeldAtCursor, OwnLog};
+use crate::pb::{HealthResponse, LogPosition};
 use crate::wal::{EarlierLog, MadeFrom};
 
 /// The durable record of a dynamically placed shard
@@ -71,6 +73,12 @@ pub struct PlacedShard {
     /// shard back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replaced: bool,
+    /// Why no image may go over the copy: it can have records that the image of its
+    /// source lacks (`node_agent::overwrite`). Until an image goes in, the copy has read
+    /// on in its primary's log, or it is given up, it is reported not ready, so nothing
+    /// counts on it as a copy.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub keeps_its_rows: String,
     /// The replication cursor after the last successful catch-up.
     pub cursor_generation: u64,
     pub cursor_clock: u64,
@@ -89,6 +97,19 @@ pub struct PlacedShard {
     /// log as a copy that is still in one of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cursor_log_earlier: Vec<EarlierLog>,
+    /// What the copy held at the cursor, so that the rows of a round that was cut
+    /// off can be told from those before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_at_cursor: Option<HeldAtCursor>,
+    /// Where the copy's own log stood then, so that rows put there from outside since
+    /// can be told (`node_agent::place`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_log_at_cursor: Option<OwnLog>,
+    /// How far past the cursor a round got that was cut off (`place::further`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub further: Option<FurtherPlace>,
+    #[serde(skip)]
+    pub round: LiveRound,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
     /// The action for which the copy asks its source to take no more writes; 0 for
@@ -168,6 +189,15 @@ impl PlacedShard {
     pub(super) fn reported_generation(&self, is_primary: bool) -> u64 {
         let before = self.generation_before.filter(|_| !is_primary);
         before.unwrap_or(self.source_generation)
+    }
+
+    /// Whether the copy keeps rows of its own, which an operator can have lead: it turned
+    /// an image down, or its rows were replaced from outside. One whose node was killed
+    /// while an image went over it has no whole shard on record: unless it was ready
+    /// before, it is none.
+    pub(super) fn is_kept(&self, health: &HealthResponse) -> bool {
+        let is_whole = self.installed || self.ready;
+        is_whole && (!self.keeps_its_rows.is_empty() || self.was_put_back(health))
     }
 
     /// Whether the copy can take the log of `node_id` from the cursor on. Each

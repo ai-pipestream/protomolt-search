@@ -5,7 +5,8 @@ use std::io;
 
 use super::super::super::columns::{
     integer_present, ColumnSet, FacetStore, GeoStore, IntStore, MapFacetStore, MapNumericStore,
-    NumericStore, UintStore, VectorSpanStore, FACET_ABSENT, INTEGER_ABSENT,
+    NumericStore, RoutingKeySection, RoutingKeyStore, UintStore, VectorSpanStore, FACET_ABSENT,
+    INTEGER_ABSENT,
 };
 use super::super::super::format::COLUMN_KIND_MAP_I64;
 use super::v6::V6ColumnMetas;
@@ -39,6 +40,12 @@ pub(super) fn decode_v6_column_set(
         metas.geos,
     )?;
     let vector_spans = read_vector_spans(view, n_slots, metas.vector_spans)?;
+    let routing_keys = match metas.routing_keys {
+        Some((offset, length)) => RoutingKeySection::open(view.at(offset, length)?)
+            .map(RoutingKeyStore::read)
+            .ok_or_else(|| invalid("the routing-key section's counts exceed its length"))?,
+        None => RoutingKeyStore::default(),
+    };
     Ok(ColumnSet {
         facets,
         numerics,
@@ -50,6 +57,7 @@ pub(super) fn decode_v6_column_set(
         unsigned_integers,
         geos,
         vector_spans,
+        routing_keys,
         binding: metas.binding,
         derived: metas.derived,
         entry_bytes: 0,

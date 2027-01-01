@@ -63,7 +63,7 @@ impl Pair {
     }
 
     /// With the shard `node` at `addr`, which has `rows` rows.
-    async fn of(
+    pub(super) async fn of(
         dir: PathBuf,
         copies: usize,
         node: NodeServiceImpl,
@@ -203,7 +203,8 @@ async fn an_empty_shard_takes_nothing_from_its_good_copy() {
 }
 
 /// `c` can reach the empty shard before `a` has found out, and `a` can be one that
-/// never does.
+/// never does. The log of the empty shard has nothing of what `c` holds, so the plan sends
+/// `c` no image. One planned on a report that names no log is refused by the node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_refuses_the_image_of_a_shard_that_began_anew() {
     let it = Pair::new("image", 2).await;
@@ -218,21 +219,34 @@ async fn a_copy_refuses_the_image_of_a_shard_that_began_anew() {
     assert!(report.ready && report.rows == 1, "{report:?}");
     // One that does not know which log it began with.
     report.first_log_id = None;
-    let report = ReportShardRequest {
-        node_id: "a".into(),
-        lease_token: again.lease().unwrap().lease_token,
-        replica: Some(report),
-        number: 1_000,
-        ..Default::default()
-    };
     let mut control = ClusterControlClient::new(it.plane.clone());
-    control.report_shard(report).await.unwrap();
-    let request = ReconcileClusterRequest::default();
-    control.reconcile_cluster(request).await.unwrap();
-    for _ in 0..2 {
-        let refused = it.c.run_once().await.unwrap_err();
-        assert!(refused.contains("began anew without the rows"), "{refused}");
-        assert_eq!(it.rows_of_c().await, ROWS);
+    // The second one is surely from after what `c` said.
+    for (number, names_its_log) in [(1_000, true), (1_001, true), (1_002, false)] {
+        if !names_its_log {
+            report.log_position = None;
+        }
+        let report = ReportShardRequest {
+            node_id: "a".into(),
+            lease_token: again.lease().unwrap().lease_token,
+            replica: Some(report.clone()),
+            number,
+            ..Default::default()
+        };
+        control.report_shard(report).await.unwrap();
+        let request = ReconcileClusterRequest::default();
+        control.reconcile_cluster(request).await.unwrap();
+        for _ in 0..2 {
+            let refused = it.c.run_once().await.unwrap_err();
+            let is_image = refused.contains("began anew without the rows");
+            assert_eq!(is_image, !names_its_log, "{refused}");
+            assert_eq!(it.rows_of_c().await, ROWS);
+        }
+        let plan = it.c.plan().await.unwrap();
+        let mut named = plan.refused_actions.iter();
+        let is_named = named.any(|it| it.reason.contains("on node \"c\" can't follow"));
+        assert_eq!(is_named, number == 1_001, "{plan:?}");
+        let of_c = it.record_of("c").await;
+        assert!(of_c.ready, "{of_c:?}");
     }
     it.end();
 }
@@ -257,30 +271,25 @@ async fn a_shard_with_its_files_goes_on() {
 }
 
 /// An operator loads a new shard with a backup of another one before its node has read
-/// that it leads. The plane knows the shard already, and so does its copy.
+/// that it leads. The plane knows the shard already. With a copy, see
+/// `restore_tests`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_shard_that_gets_a_backup_goes_on() {
-    for copies in [1, 2] {
-        let dir = directory(&format!("empty-start-loaded-{copies}"));
-        let (_, backup, _other) = filled(dir.join("other")).await;
-        let (node, addr, _) = empty(dir.join("source")).await;
-        let first_log_id = node.first_log_id();
-        let it = Pair::of(dir, copies, node.clone(), addr.clone(), 0).await;
+    let dir = directory("empty-start-loaded-1");
+    let (_, backup, _other) = filled(dir.join("other")).await;
+    let (node, addr, _) = empty(dir.join("source")).await;
+    let first_log_id = node.first_log_id();
+    let it = Pair::of(dir, 1, node.clone(), addr.clone(), 0).await;
+    for _ in 0..2 {
+        install_from(&addr, &backup).await;
         for _ in 0..2 {
-            install_from(&addr, &backup).await;
-            for _ in 0..2 {
-                it.a.report_all().await.unwrap();
-                let a = it.record_of("a").await;
-                assert!(a.ready && a.closed.is_empty() && a.rows == ROWS, "{a:?}");
-                if copies > 1 {
-                    it.c.run_once().await.unwrap();
-                    assert_eq!(it.rows_of_c().await, ROWS);
-                }
-            }
-            assert_eq!(node.first_log_id(), first_log_id);
+            it.a.report_all().await.unwrap();
+            let a = it.record_of("a").await;
+            assert!(a.ready && a.closed.is_empty() && a.rows == ROWS, "{a:?}");
         }
-        it.end();
+        assert_eq!(node.first_log_id(), first_log_id);
     }
+    it.end();
 }
 
 /// It is the shard of its image, and has none yet.

@@ -44,5 +44,6 @@ impl ColumnSet {
                 .map(|c| vec_bytes(&c.vals) + vec_bytes(&c.present)))
             + sum(self.geos.iter().map(|c| vec_bytes(&c.vals)))
             + sum(self.vector_spans.iter().map(|c| vec_bytes(&c.vals)))
+            + self.routing_keys.heap_bytes()
     }
 }

@@ -145,8 +145,9 @@ pub(super) async fn for_both(label: &'static str, case: fn(Shard)) {
 
 /// However slow the disk is, no search waits for it while a compaction puts its files
 /// in place: nobody has the shard's lock at a wait, its two short holds of the lock
-/// included. The flush that closes the compaction has it, for the live-docs sidecar
-/// and for the removal of the marker, and for nothing else.
+/// included. The flush that closes the compaction has it, for the live-docs sidecar,
+/// for the removal of the marker and for the note of the newest log, and for nothing
+/// else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn searches_go_on_at_every_wait_of_a_cutover_for_the_disk() {
     for_both("open-at-each-wait", |shard| {
@@ -168,13 +169,17 @@ async fn searches_go_on_at_every_wait_of_a_cutover_for_the_disk() {
         let held: Vec<_> = held.map(|(path, _, landed)| (path, landed)).collect();
         let folder = shard.directory().to_path_buf();
         let settling = crate::compaction::settlement::settlement_path(&shard.index_path);
-        let of_the_closing_flush = [
+        let mut of_the_closing_flush = vec![
             (folder.clone(), true),
             (settling, true),
             (folder.clone(), true),
             (folder.clone(), false),
             (folder, false),
         ];
+        if shard.config.wal {
+            // The note that names the shard's newest log.
+            of_the_closing_flush.push((wal::wal_dir(&shard.index_path), false));
+        }
         assert_eq!(held, of_the_closing_flush);
         shard.remove();
     })

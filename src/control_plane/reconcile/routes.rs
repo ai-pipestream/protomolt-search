@@ -75,7 +75,7 @@ impl DurableControlPlane {
             .find(|copy| copy.role == StoredRole::Primary)?;
         let replica = copies.iter().find(|replica| {
             replica.ready
-                && !replica.is_of_an_earlier_primary
+                && super::old_copies::follows(replica, primary)
                 && !Self::is_of_another_shard(state, replica, primary)
                 && replica.role == StoredRole::Replica
                 && Self::active_node(state, &replica.node_id)

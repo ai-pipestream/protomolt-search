@@ -60,12 +60,12 @@ pub(super) async fn execute_dense(
             route = "search:turbo_rerank";
         }
     }
-    let mut answer = match answer_pool(&mut run, hits, route, response.request_id).await? {
+    let (mut answer, again) = match answer_pool(&mut run, hits, route, response.request_id).await? {
         Answer::Deepen(depth) => return Ok(Routed::Deepen(depth)),
-        Answer::Paged(response) => *response,
+        Answer::Paged(response, again) => (*response, again),
     };
     report_dense(run, &mut answer);
-    Ok(Routed::Done(Box::new(answer)))
+    Ok(Routed::page(answer, again))
 }
 
 fn explain_native_hits(explain: bool, id: &str, hits: &mut [QueryHit]) {

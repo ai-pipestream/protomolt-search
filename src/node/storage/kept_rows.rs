@@ -277,7 +277,9 @@ impl NodeServiceImpl {
             return Ok(());
         }
         let writes = Arc::clone(&self.mutation_gate).write_owned().await;
-        let restored = Restorer::new(self, writes).run().await;
+        // On the heap, as it is large and seldom needed: every write and every step of the
+        // node worker that can open a shard would hold it otherwise.
+        let restored = Box::pin(Restorer::new(self, writes).run()).await;
         let Err(status) = restored else {
             self.config.write_memory.report_past_limit();
             return Ok(());
@@ -347,8 +349,9 @@ impl NodeServiceImpl {
                     add.first_id
                 )));
             }
-            // A vector's routing key is for the log, which has it.
-            self.apply_batch_locked(&mut guard, add.batch.unwrap_or_default(), None)?;
+            let key = add.stable_routing_keys.into_iter().next();
+            let key = key.filter(|key| !key.is_empty());
+            self.apply_batch_locked(&mut guard, add.batch.unwrap_or_default(), key)?;
         }
         Ok(())
     }

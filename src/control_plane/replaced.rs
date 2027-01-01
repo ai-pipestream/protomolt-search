@@ -260,7 +260,12 @@ impl DurableControlPlane {
         let is_beside = |held: &StoredReplica| {
             let is_of_shard = held.shard_id == action.shard_id
                 && !dropped.is_some_and(|dropped| held.begins_unlike(dropped));
-            is_of_shard && held.is_sure() && is_there(&held.node_id) && stays(state, held)
+            // One that does not follow its primary lacks the rows taken since.
+            is_of_shard
+                && held.is_sure()
+                && Self::surely_follows_its_primary(state, held)
+                && is_there(&held.node_id)
+                && stays(state, held)
         };
         let mut left = state.replaced.iter().flat_map(|replaced| &replaced.copies);
         action.kind == DROP

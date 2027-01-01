@@ -57,6 +57,10 @@ impl PendingCommit {
     /// Cleanup failures can leave unreferenced files for offline retirement.
     pub(crate) fn complete(&mut self) -> std::io::Result<()> {
         self.settlement.finish(&self.index_path, &self.marker)?;
+        if !self.marker.walless {
+            let wal_dir = crate::wal::wal_dir(&self.index_path);
+            crate::wal::remember(&wal_dir, self.marker.new_wal_generation);
+        }
         let retire_file = |file: &Path| {
             if file.exists() {
                 if let Err(error) = std::fs::remove_file(file) {
