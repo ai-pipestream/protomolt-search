@@ -250,3 +250,25 @@ async fn a_silent_shard_tells_of_the_others_whose_calls_are_dropped() {
     let silent = shards.map(|(shard, address)| scope.waited_for(shard, address));
     assert_eq!(silent.collect::<Vec<_>>(), [true, true, false, false]);
 }
+
+/// A copy that answers in the moment its time ends has answered. It is not silent with
+/// the one that never does.
+#[tokio::test(start_paused = true)]
+async fn an_answer_in_the_last_moment_is_not_a_silence() {
+    let over = CoordinatorServiceImpl::new([A, B].map(String::from).to_vec());
+    let request = over.enter_request(RequestAsks::default(), None);
+    let request = request.unwrap().expect("a new request");
+    let end = tokio::time::Instant::now() + Duration::from_secs(1);
+    let in_time = async {
+        tokio::time::sleep_until(end).await;
+        Ok(Response::new(()))
+    };
+    let silence = std::future::pending::<Result<Response<()>, Status>>();
+    let answered = request.shard_call(1, end).answer("a read", in_time).await;
+    answered.expect("an answer in time");
+    let late = request.shard_call(0, end).answer("a read", silence).await;
+    late.unwrap_err();
+    let scope = request.entered().unwrap();
+    let silent = [scope.waited_for(0, A), scope.waited_for(1, B)];
+    assert_eq!(silent, [true, false]);
+}
