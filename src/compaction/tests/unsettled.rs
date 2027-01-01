@@ -30,11 +30,16 @@ fn set_names(index_path: &Path, names: &Names) {
 
 /// Copies of a shard's directory at every wait of `work` for the disk: as a killed
 /// process leaves it, and as a machine does that lost what was not confirmed of the
-/// two names, with nothing or with zeros in a file whose contents were not confirmed.
-fn stopped_at_each_wait<T>(index_path: &Path, work: impl FnOnce() -> T) -> (Vec<PathBuf>, T) {
+/// two names, of which the disk has `confirmed` before the work, with nothing or with
+/// zeros in a file whose contents were not confirmed.
+fn stopped_at_each_wait<T>(
+    index_path: &Path,
+    mut confirmed: Names,
+    work: impl FnOnce() -> T,
+) -> (Vec<PathBuf>, T) {
     let taken = Arc::new(Mutex::new(Vec::new()));
     let (copies, index) = (Arc::clone(&taken), index_path.to_path_buf());
-    let (settling, mut confirmed) = (settlement_path(index_path), names(index_path));
+    let settling = settlement_path(index_path);
     let result = watched(
         move |path| {
             let directory = index.parent().unwrap();
@@ -104,14 +109,23 @@ async fn a_stop_at_any_wait_of_a_compaction_leaves_a_shard_that_opens() {
     for_both("stopped-while-settling", |shard| {
         let rows = sorted(served_texts(&shard.node));
         let (copies, answer) =
-            stopped_at_each_wait(&shard.index_path, || cutover_lock::compact(&shard.node));
+            stopped_at_each_wait(&shard.index_path, names(&shard.index_path), || {
+                cutover_lock::compact(&shard.node)
+            });
         answer.unwrap();
         let (mut ended, mut not_ended) = (0, 0);
         for copy in copies {
             let index_path = copy.join(shard.index_path.file_name().unwrap());
             let [marker, settling] = names(&index_path);
             if settling.is_some() {
-                let (again, settled) = stopped_at_each_wait(&index_path, || settle(&index_path));
+                // A process can be killed before the disk has confirmed that the marker is
+                // gone. Until the start has that, a machine that stops can bring it back.
+                let text = settling.as_ref().and_then(|it| it.get(1..));
+                let on_disk = marker.clone().or(text.map(Vec::from));
+                let (again, settled) =
+                    stopped_at_each_wait(&index_path, [on_disk, settling.clone()], || {
+                        settle(&index_path)
+                    });
                 settled.unwrap();
                 assert_eq!(names(&index_path), [marker.clone(), None]);
                 assert_eq!(again.len(), 6, "a new name, its folder, and the removal");
