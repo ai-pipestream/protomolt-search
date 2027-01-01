@@ -91,10 +91,11 @@ impl Row {
         let analyzed = std::mem::take(&mut self.analyzed);
         let applied = store::apply_bm25_row(shard, self.doc_id, &self.doc, analyzed, &columns);
         let has_landed = shard.next_doc_id() > self.doc_id;
+        let mut stored = applied;
         if has_landed {
             self.note_scattered_parent(shard);
+            stored = stored.and(self.keep_routing_key(shard));
         }
-        let mut stored = applied;
         if let (Ok(()), Some(vector)) = (&stored, self.vector.take()) {
             let dim = vector.dim();
             stored = vector.commit(guard);
@@ -117,6 +118,13 @@ impl Row {
         }
         settle(&mut guard.wal, staged, has_landed);
         stored
+    }
+
+    fn keep_routing_key(&self, shard: &mut Bm25Shard) -> Result<(), Status> {
+        let Some(key) = &self.routing_key else {
+            return Ok(());
+        };
+        (shard.set_routing_key(self.doc_id, key)).map_err(Status::internal)
     }
 
     fn note_scattered_parent(&self, shard: &mut Bm25Shard) {

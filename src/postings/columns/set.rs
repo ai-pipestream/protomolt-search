@@ -2,9 +2,11 @@
 
 use std::io;
 
+use super::super::format::ROUTING_KEYS_ENTRY_BYTES;
 use super::heap;
 use super::map_stores::{MapFacetStore, MapNumericStore};
 use super::metadata::{binding_entry_size, derived_entry_size, StoredBinding, StoredDerived};
+use super::routing_keys::RoutingKeyStore;
 use super::stores::{
     dictionary_sorted, validate_column_names, FacetStore, GeoStore, IntStore, NumericStore,
     UintStore,
@@ -103,6 +105,8 @@ pub(in crate::postings) struct ColumnSet {
     pub(in crate::postings) unsigned_integers: Vec<UintStore>,
     pub(in crate::postings) geos: Vec<GeoStore>,
     pub(in crate::postings) vector_spans: Vec<VectorSpanStore>,
+    /// The key a split routes each row by (`COLUMN_KIND_ROUTING_KEYS`).
+    pub(in crate::postings) routing_keys: RoutingKeyStore,
     pub(in crate::postings) binding: Option<StoredBinding>,
     pub(in crate::postings) derived: Option<StoredDerived>,
     /// Heap bytes of the dictionary values and map entries set so far.
@@ -122,6 +126,7 @@ impl ColumnSet {
             && self.unsigned_integers.is_empty()
             && self.geos.is_empty()
             && self.vector_spans.is_empty()
+            && self.routing_keys.is_empty()
             && self.binding.is_none()
             && self.derived.is_none()
     }
@@ -139,6 +144,7 @@ impl ColumnSet {
             + self.unsigned_integers.len()
             + self.geos.len()
             + self.vector_spans.len()
+            + usize::from(!self.routing_keys.is_empty())
             + usize::from(self.binding.is_some())
             + usize::from(self.derived.is_some())
     }
@@ -195,6 +201,10 @@ impl ColumnSet {
                 .iter()
                 .map(|c| 2 + c.entry_name().len() as u64 + 1 + 8)
                 .sum::<u64>()
+            + match self.routing_keys.is_empty() {
+                true => 0,
+                false => ROUTING_KEYS_ENTRY_BYTES,
+            }
             + binding_entry_size(self.binding.as_ref())
             + derived_entry_size(self.derived.as_ref())
     }

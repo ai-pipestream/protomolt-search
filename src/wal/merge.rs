@@ -2,10 +2,10 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::fs::OpenOptions;
 use std::io;
 use std::path::PathBuf;
 
+use super::anew::cut_log;
 use super::frames::RecordReader;
 use crate::pb::wal::WalRecord;
 
@@ -24,22 +24,46 @@ struct Cursor {
     /// checksum.
     held: Option<(WalRecord, u64, u32)>,
     taken: Position,
+    /// Up to where the records that are taken need the file of sources.
+    sources_end: u64,
+    /// Why the file ends before its end: the record there can't be read.
+    damage: Option<io::Error>,
+    /// Whether the log is lost, so that a disk that doesn't read ends a file as well.
+    is_lost: bool,
+}
+
+/// Whether `error` says that the bytes are not what was written. Any other can be gone with
+/// the next try.
+pub(super) fn is_damage(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::NotFound
+    )
 }
 
 impl Cursor {
-    fn open(path: PathBuf, taken: Position) -> io::Result<Self> {
+    fn open(path: PathBuf, taken: Position, is_lost: bool) -> io::Result<Self> {
         let mut cursor = Self {
             reader: RecordReader::open_at(&path, taken.offset, taken.records + 1)?,
             path,
             held: None,
             taken,
+            sources_end: 0,
+            damage: None,
+            is_lost,
         };
         cursor.hold_next()?;
         Ok(cursor)
     }
 
     fn hold_next(&mut self) -> io::Result<()> {
-        let next = self.reader.next_record()?;
+        let next = match self.reader.next_record() {
+            Err(error) if self.is_lost || is_damage(&error) => {
+                self.damage = Some(error);
+                None
+            }
+            next => next?,
+        };
         self.held = next.map(|record| (record, self.reader.offset(), self.reader.last_crc()));
         Ok(())
     }
@@ -54,6 +78,7 @@ impl Cursor {
             offset: end,
             records: self.taken.records + 1,
         };
+        self.sources_end = self.reader.sources_end();
         self.hold_next()?;
         Ok((record, crc))
     }
@@ -66,9 +91,7 @@ impl Cursor {
             self.take()?;
         }
         if std::fs::metadata(&self.path)?.len() > kept.offset {
-            let file = OpenOptions::new().write(true).open(&self.path)?;
-            file.set_len(kept.offset)?;
-            file.sync_all()?;
+            cut_log(&self.path, kept.offset, kept.records)?;
         }
         Ok(self.taken.records - kept.records)
     }
@@ -85,26 +108,64 @@ pub(super) struct Merge {
 }
 
 impl Merge {
-    /// Read on from `positions`, behind the record of clock `after`.
+    /// Read on from `positions`, behind the record of clock `after`. A record that can't be
+    /// read ends its file ([`Self::damage`]).
     pub(super) fn open(
         positions: impl IntoIterator<Item = (PathBuf, Position)>,
         after: u64,
     ) -> io::Result<Self> {
         let cursors = positions
             .into_iter()
-            .map(|(path, taken)| Cursor::open(path, taken))
+            .map(|(path, taken)| Cursor::open(path, taken, false))
             .collect::<io::Result<Vec<_>>>()?;
+        Ok(Self::over(cursors, after))
+    }
+
+    /// Read a log that may be damaged from its start: each file up to the first record
+    /// that can't be read.
+    pub(super) fn open_damaged(files: Vec<PathBuf>) -> io::Result<Self> {
+        let cursors = files
+            .into_iter()
+            .map(|path| Cursor::open(path, Position::default(), true))
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(Self::over(cursors, 0))
+    }
+
+    /// Whether every record of the files has been read, and none of them is damaged. A
+    /// record that a crash left half written at the end of a file is none.
+    pub(super) fn is_at_the_end(&self) -> bool {
+        self.order.is_empty() && self.damage().is_none()
+    }
+
+    /// The files with a record that can't be read, and why. The merge has every record of
+    /// them before it, and none behind it.
+    pub(super) fn damage(&self) -> Option<String> {
+        let damaged = |cursor: &Cursor| {
+            let error = cursor.damage.as_ref()?;
+            Some(format!("{}: {error}", cursor.path.display()))
+        };
+        let damaged: Vec<_> = self.cursors.iter().filter_map(damaged).collect();
+        (!damaged.is_empty()).then(|| damaged.join("; "))
+    }
+
+    /// Up to where the records read so far need the file of sources.
+    pub(super) fn sources_end(&self) -> u64 {
+        let ends = self.cursors.iter().map(|cursor| cursor.sources_end);
+        ends.max().unwrap_or(0)
+    }
+
+    fn over(cursors: Vec<Cursor>, after: u64) -> Self {
         let order = cursors
             .iter()
             .enumerate()
             .filter_map(|(file, cursor)| Some(Reverse((cursor.held_clock()?, file))))
             .collect();
-        Ok(Self {
+        Self {
             cursors,
             order,
             next_clock: after + 1,
             crc: 0,
-        })
+        }
     }
 
     /// The next record up to clock `last`. `None` past it, and where a
@@ -141,6 +202,16 @@ impl Merge {
     pub(super) fn files_at(&self, positions: &[Position]) -> Vec<(PathBuf, Position)> {
         let paths = self.cursors.iter().map(|cursor| cursor.path.clone());
         paths.zip(positions.iter().copied()).collect()
+    }
+
+    /// Whether a file has bytes behind its place in `kept`.
+    pub(super) fn goes_beyond(&self, kept: &[Position]) -> io::Result<bool> {
+        for (cursor, kept) in self.cursors.iter().zip(kept) {
+            if std::fs::metadata(&cursor.path)?.len() > kept.offset {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Cut every file back to its place in `kept`. Returns how many

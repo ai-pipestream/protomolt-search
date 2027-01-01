@@ -19,6 +19,8 @@ pub(super) struct Bm25Build<'a> {
     pub(super) transplanted: Option<BTreeMap<u64, Vec<AnalyzedField>>>,
     /// Source spans by parent id, recorded under `vector_field`.
     pub(super) spans: SourceSpans<'a>,
+    /// The key each parent id is routed by, for those that have one.
+    pub(super) routing_keys: BTreeMap<u64, Vec<u8>>,
 }
 
 /// The source spans a child records: by parent id, under one vector field.
@@ -102,6 +104,11 @@ impl Bm25Build<'_> {
             i = end;
         }
         self.spans.record(&mut builder, &mapped.row_parent_ids)?;
+        for (row, parent) in (0u32..).zip(&mapped.row_parent_ids) {
+            if let Some(key) = self.routing_keys.get(parent) {
+                builder.set_routing_key(row, key)?;
+            }
+        }
         // The children stay bound to the plan the parents were written
         // under, and to the derived-column declaration (the kind-15
         // entry); replay must not launder either away.
@@ -295,7 +302,11 @@ pub(in crate::reshard) fn write_store_range(
     let vector_field = span_fields.first().copied().unwrap_or("");
     let mut spans = BTreeMap::new();
     let mut transplanted: BTreeMap<u64, Vec<AnalyzedField>> = BTreeMap::new();
+    let mut routing_keys = BTreeMap::new();
     for row in lo..hi {
+        if let Some(key) = reader.routing_key(row) {
+            routing_keys.insert(parent_ids[row as usize], key.to_vec());
+        }
         if Bm25Index::text(reader, row).is_none() {
             continue;
         }
@@ -338,6 +349,7 @@ pub(in crate::reshard) fn write_store_range(
             vector_field,
             by_parent: spans,
         },
+        routing_keys,
     }
     .write(mapped, &mut no_analyze)
 }
@@ -376,6 +388,9 @@ mod tests {
             .with_positions(&["body"])
             .with_sentences(&["body"]);
         store.add_document(1, "late".into(), document);
+        for (row, key) in [(0, "a"), (1, "b")] {
+            store.set_routing_key(row, key.as_bytes()).unwrap();
+        }
         let path = directory.join("child.bm25");
         store.save(&path).unwrap();
         let whole = Bm25Reader::open(&path).unwrap();
@@ -390,6 +405,9 @@ mod tests {
                 crate::postings::Bm25Index::doc_count(&part),
             );
             assert_eq!(rows, (1, documents), "from row {lo}");
+            let key = [b"a", b"b"][lo as usize];
+            assert_eq!(part.routing_key(0), Some(key.as_slice()));
+            assert_eq!(part.routing_key_rows(), 1);
         }
         std::fs::remove_dir_all(&directory).unwrap();
     }

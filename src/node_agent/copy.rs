@@ -200,6 +200,7 @@ impl NodeAgent {
             && self.follows_the_log(&placed, source).await?;
         let has_rows = placed.installed || placed.ready;
         if !is_current && !(has_rows && self.is_primary_of(&action.shard_id, plan)) {
+            self.refuse_unservable_source(action, source).await?;
             // The source does not stop its writes for as long as this takes.
             self.asks_no_more(&action.shard_id, plan).await?;
             self.take_image(action, source, plan, &node).await?;

@@ -343,6 +343,9 @@ impl NodeServiceImpl {
             .check_slot_room(first_row as u64, count as u64)?;
         super::spans::check_batch_spans(guard, &spans, first_row, count)?;
         check_log_takes_dimension(guard, prepared.dim)?;
+        if stable_routing_key.is_some() {
+            self.ensure_bm25_builder(guard)?;
+        }
         // Invalidate before the first mutation, including failures after a
         // provider commit. Neither snapshot copy nor admitted physical reads
         // may keep using the pre-append generation claim.
@@ -353,10 +356,11 @@ impl NodeServiceImpl {
             prepared,
             &logged_multi_rows,
             &spans,
-            stable_routing_key,
+            stable_routing_key.as_ref(),
         );
         let first_id = stored.inspect_err(|_| guard.drop_stores_beyond(had))?;
         super::spans::record_batch_spans(guard, &spans, first_row)?;
+        super::keys::record_batch_key(guard, stable_routing_key.as_deref(), first_row)?;
         Ok((count as u64, first_id))
     }
 
@@ -367,7 +371,7 @@ impl NodeServiceImpl {
         prepared: PreparedBatch,
         logged_multi_rows: &[Vec<u8>],
         spans: &[crate::pb::OffsetSpan],
-        stable_routing_key: Option<Vec<u8>>,
+        stable_routing_key: Option<&Vec<u8>>,
     ) -> Result<u64, Status> {
         let dim = prepared.dim;
         let first_id = self.ensure_vector_stores(guard, dim)?;
@@ -376,7 +380,7 @@ impl NodeServiceImpl {
             first_id,
             logged_multi_rows,
             spans,
-            stable_routing_key.as_ref(),
+            stable_routing_key,
         );
         let staged = stage(&mut guard.wal, records)?;
         if let Err(status) = commit_vectors(guard, prepared) {

@@ -61,6 +61,7 @@ fn consumer_preparation_precedes_publication_and_can_refuse_it() {
         before.epoch(),
         &[retire("old", &[0])],
         vec![source(&output, "new", 2)],
+        None,
         |candidate| {
             assert_eq!(ids(candidate), [1, 2, 3]);
             assert_eq!(ids(&catalog.snapshot()), [0, 1]);
@@ -76,6 +77,7 @@ fn consumer_preparation_precedes_publication_and_can_refuse_it() {
             before.epoch(),
             &[retire("old", &[0])],
             vec![source(&output, "new", 2)],
+            None,
             |candidate| {
                 assert_eq!(std::fs::read(root.join(SET_FILE)).unwrap(), bytes);
                 Ok(Arc::clone(candidate))
@@ -268,4 +270,91 @@ fn concurrent_row_updates_have_one_epoch_winner() {
     );
     assert_eq!(catalog.snapshot().epoch(), 2);
     assert_eq!(ids(&catalog.snapshot()).len(), 1);
+}
+
+#[test]
+fn a_segment_with_vectors_records_its_embedding_in_the_same_manifest() {
+    let input = publication_fixture("embedding-append", &["one", "two"]);
+    let next = publication_fixture("embedding-append-next", &["three", "four"]);
+    let root = input.root.join("catalog");
+    let catalog = SegmentCatalog::open(&root).unwrap();
+    let model_a = crate::harness::embedding("model-a", 8);
+    let first = catalog
+        .append_recording(source(&input, "first", 0), Some(&model_a))
+        .unwrap();
+    // One publication: the segment and the record arrive together.
+    assert_eq!(first.epoch(), 1);
+    assert_eq!(first.embedding(), Some(model_a.clone()));
+    let model_b = crate::harness::embedding("model-b", 8);
+    let refused = catalog
+        .append_recording(source(&next, "second", 2), Some(&model_b))
+        .unwrap_err();
+    assert!(
+        refused.contains("model-a") && refused.contains("model-b"),
+        "{refused}"
+    );
+    assert!(!SegmentCatalog::segment_dir(&root, "second").exists());
+    let reopened = SegmentCatalog::open(&root).unwrap().snapshot();
+    assert_eq!(reopened.embedding(), Some(model_a));
+    assert_eq!(ids(&reopened), [0, 1]);
+}
+
+#[test]
+fn vectors_published_without_a_record_cannot_be_given_one_later() {
+    let input = publication_fixture("embedding-late", &["one", "two"]);
+    let next = publication_fixture("embedding-late-next", &["three", "four"]);
+    let root = input.root.join("catalog");
+    let catalog = SegmentCatalog::open(&root).unwrap();
+    catalog.append(source(&input, "first", 0)).unwrap();
+    let model = crate::harness::embedding("model-a", 8);
+    let refused = catalog
+        .append_recording(source(&next, "second", 2), Some(&model))
+        .unwrap_err();
+    assert!(refused.contains("no recorded embedding"), "{refused}");
+    let after = catalog.snapshot();
+    let refused = catalog
+        .commit_rows_prepared(
+            after.epoch(),
+            &[],
+            vec![source(&next, "second", 2)],
+            Some(&model),
+            |_| Ok(()),
+        )
+        .unwrap_err();
+    assert!(refused.contains("no recorded embedding"), "{refused}");
+    assert_eq!(catalog.snapshot().embedding(), None);
+}
+
+#[test]
+fn a_row_commit_records_the_embedding_of_the_vectors_it_adds() {
+    let input = publication_fixture("embedding-commit", &["one", "two"]);
+    let output = publication_fixture("embedding-commit-next", &["three", "four"]);
+    let root = input.root.join("catalog");
+    let catalog = SegmentCatalog::open(&root).unwrap();
+    let model_a = crate::harness::embedding("model-a", 8);
+    let (published, ()) = catalog
+        .commit_rows_prepared(
+            0,
+            &[],
+            vec![source(&input, "first", 0)],
+            Some(&model_a),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(published.embedding(), Some(model_a.clone()));
+    let model_b = crate::harness::embedding("model-b", 8);
+    let refused = catalog
+        .commit_rows_prepared(
+            published.epoch(),
+            &[],
+            vec![source(&output, "second", 2)],
+            Some(&model_b),
+            |_| Ok(()),
+        )
+        .unwrap_err();
+    assert!(
+        refused.contains("model-a") && refused.contains("model-b"),
+        "{refused}"
+    );
+    assert_eq!(catalog.snapshot().epoch(), published.epoch());
 }

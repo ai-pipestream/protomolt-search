@@ -3,10 +3,10 @@
 
 use super::*;
 
-struct Random(u64);
+pub(super) struct Random(u64);
 
 impl Random {
-    fn below(&mut self, end: u64) -> u64 {
+    pub(super) fn below(&mut self, end: u64) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -15,13 +15,13 @@ impl Random {
 }
 
 /// A shard under random writes and random faults against the list of what was confirmed.
-struct Trial {
-    config: NodeConfig,
-    node: NodeServiceImpl,
-    random: Random,
+pub(super) struct Trial {
+    pub(super) config: NodeConfig,
+    pub(super) node: NodeServiceImpl,
+    pub(super) random: Random,
     /// Each row's text, and whether it is deleted.
-    rows: Vec<(String, bool)>,
-    vectors: usize,
+    pub(super) rows: Vec<(String, bool)>,
+    pub(super) vectors: usize,
     refused: usize,
     /// Whether the last step was a flush: it stores nothing new, so its refusal says nothing
     /// of what is stored.
@@ -29,7 +29,7 @@ struct Trial {
 }
 
 impl Trial {
-    fn new(seed: u64) -> Self {
+    pub(super) fn new(seed: u64) -> Self {
         let (config, node) = wal_shard(&format!("random-{seed}"));
         Self {
             config,
@@ -42,7 +42,7 @@ impl Trial {
         }
     }
 
-    fn fault(&mut self) {
+    pub(super) fn fault(&mut self) {
         let step = STEPS[self.random.below(4) as usize];
         let (after, times) = (self.random.below(6), 1 + self.random.below(4));
         faults::fail(
@@ -53,7 +53,7 @@ impl Trial {
         );
     }
 
-    fn write(&mut self) -> Result<(), Status> {
+    pub(super) fn write(&mut self) -> Result<(), Status> {
         let waiting = self.rows.len() - self.vectors;
         let count = self.rows.len() as u64;
         let text = format!("row {count} common");
@@ -100,7 +100,7 @@ impl Trial {
         Ok(())
     }
 
-    fn check(&self) {
+    pub(super) fn check(&self) {
         let served = match self.rows.is_empty() {
             true => Vec::new(),
             false => served_texts(&self.node),
@@ -157,13 +157,13 @@ impl Trial {
             self.check();
             if self.random.below(3) == 0 {
                 faults::clear(shard_dir(&self.config));
-                look_after(&self.node.state);
+                look_after(&self.node.sealer);
                 assert_eq!(trouble(&self.node), None);
                 self.check_log();
             }
         }
         faults::clear(shard_dir(&self.config));
-        look_after(&self.node.state);
+        look_after(&self.node.sealer);
         let waiting = (self.rows.len() - self.vectors) as u64;
         if waiting > 0 {
             let batch = vectors(self.vectors as u64, waiting);

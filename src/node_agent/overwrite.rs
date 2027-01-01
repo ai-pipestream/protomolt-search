@@ -11,6 +11,7 @@ use crate::pb::node_service_server::NodeService;
 use crate::pb::{HealthRequest, HealthResponse, LogPosition, ShardReplicaState};
 
 use super::host::node_health;
+use super::place::end_of_its_log;
 use super::{NodeAgent, PlacedShard};
 
 impl NodeAgent {
@@ -35,14 +36,7 @@ impl NodeAgent {
             let first_log = &live.wal_first_log_id;
             super::began_anew::check_same_shard(&source.shard_id, node, first_log)?;
         }
-        let of_source = LogPosition {
-            wal_generation: live.wal_generation,
-            clock: live.wal_high_watermark,
-            log_id: live.wal_log_id.clone(),
-            made_from: live.wal_made_from.clone(),
-            earlier: live.wal_earlier_logs.clone(),
-            took_in: live.wal_took_in.clone(),
-        };
+        let of_source = end_of_its_log(&live);
         self.lacks_rows_here(node, &of_source, source, leads(&live))
             .await?;
         Ok(Some(live))
@@ -81,7 +75,7 @@ impl NodeAgent {
 
     /// Why a copy at `of_source` can lack records of the copy here, if it can. One that
     /// does not lead yet can't tell, and the copy here stays as ready as it is.
-    async fn lacks_rows_here(
+    pub(super) async fn lacks_rows_here(
         &self,
         node: &NodeServiceImpl,
         of_source: &LogPosition,
@@ -101,7 +95,7 @@ impl NodeAgent {
             .await
             .map_err(|e| format!("health of shard {shard_id:?}: {e}"))?
             .into_inner();
-        let here = position_here(&placed, &health);
+        let here = position_here(&placed.as_stated(&health), &health);
         let why = why_it_keeps_its_rows(&placed, &source.node_id, here, &health, of_source);
         let Some(why) = why else {
             return Ok(());
@@ -145,6 +139,11 @@ pub(super) fn why_it_keeps_its_rows(
     health: &HealthResponse,
     of_source: &LogPosition,
 ) -> Option<String> {
+    if placed.was_put_back(health) {
+        let why = "had its rows replaced since it noted how far it had read, as by a backup \
+                   restored onto it,";
+        return (health.document_slots > 0).then(|| why.to_string());
+    }
     let follows = placed.goes_on_from(node_id);
     let Some(here) = here else {
         let has_rows = health.document_slots > 0;
@@ -184,17 +183,10 @@ pub(super) fn why_it_keeps_its_rows(
 }
 
 /// Where the copy here stands: one that led in its own log, as far as its log goes;
-/// one that follows, where its cursor is.
+/// one that follows, where it states to be.
 fn position_here(placed: &PlacedShard, health: &HealthResponse) -> Option<LogPosition> {
     if placed.leads {
-        return health.wal_clocked.then(|| LogPosition {
-            wal_generation: health.wal_generation,
-            clock: health.wal_high_watermark,
-            log_id: health.wal_log_id.clone(),
-            made_from: health.wal_made_from.clone(),
-            earlier: health.wal_earlier_logs.clone(),
-            took_in: health.wal_took_in.clone(),
-        });
+        return health.wal_clocked.then(|| end_of_its_log(health));
     }
     (!placed.cursor_log.is_empty()).then(|| placed.cursor())
 }
