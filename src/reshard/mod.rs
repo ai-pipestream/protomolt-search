@@ -78,6 +78,7 @@ pub use self::tree_split::{
     TreeSplitOptions, BUILD_BYTES_PER_ROW,
 };
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::analyzer::SessionLayers;
@@ -144,6 +145,9 @@ pub struct ChildImage {
     /// The written BM25 sidecar (absent when the child received no
     /// documents).
     pub bm25_path: Option<PathBuf>,
+    /// Without a BM25 sidecar, the key each parent global id is routed by;
+    /// else the sidecar has the keys and this is empty.
+    pub(crate) routing_keys: BTreeMap<u64, Vec<u8>>,
     /// Global id base for this child in the NEW generation.
     pub slot_offset: u64,
     /// Inclusive hash-range bounds this child covers (see [`bucket_of`]).

@@ -12,10 +12,10 @@ use super::super::format::{
     COLUMN_KIND_ANALYSIS_BINDING, COLUMN_KIND_BINDING, COLUMN_KIND_DERIVED, COLUMN_KIND_F64,
     COLUMN_KIND_FACET, COLUMN_KIND_GEO, COLUMN_KIND_I64, COLUMN_KIND_I64_PRESENT,
     COLUMN_KIND_INDEX_BINDING, COLUMN_KIND_MAP_F64, COLUMN_KIND_MAP_FACET, COLUMN_KIND_MAP_I64,
-    COLUMN_KIND_MAP_U64, COLUMN_KIND_POSITIONS, COLUMN_KIND_POS_LENGTHS, COLUMN_KIND_SENTENCES,
-    COLUMN_KIND_SOURCES, COLUMN_KIND_SPLADE, COLUMN_KIND_U64, COLUMN_KIND_VECTOR_BINDING,
-    COLUMN_KIND_VECTOR_SPAN, POSITIONS_ENTRY_PREFIX, POS_LENGTHS_ENTRY_PREFIX,
-    SENTENCES_ENTRY_PREFIX, SPLADE_ENTRY_PREFIX,
+    COLUMN_KIND_MAP_U64, COLUMN_KIND_POSITIONS, COLUMN_KIND_POS_LENGTHS, COLUMN_KIND_ROUTING_KEYS,
+    COLUMN_KIND_SENTENCES, COLUMN_KIND_SOURCES, COLUMN_KIND_SPLADE, COLUMN_KIND_U64,
+    COLUMN_KIND_VECTOR_BINDING, COLUMN_KIND_VECTOR_SPAN, POSITIONS_ENTRY_PREFIX,
+    POS_LENGTHS_ENTRY_PREFIX, SENTENCES_ENTRY_PREFIX, SPLADE_ENTRY_PREFIX,
 };
 use super::{validate_structure_v6, Bm25Reader, FieldSlice, SortedNumbers};
 
@@ -68,6 +68,7 @@ impl Bm25Reader {
             binding: cols.binding,
             derived: cols.derived,
             source_section: cols.source_section,
+            routing_keys: cols.routing_keys,
             lineage_index: std::sync::OnceLock::new(),
             parent_index: std::sync::OnceLock::new(),
             integrity: table,
@@ -149,6 +150,7 @@ struct DecodedV7Columns {
     binding: Option<StoredBinding>,
     derived: Option<StoredDerived>,
     source_section: Option<(u64, u64, crate::source_archive::SourceArchiveReader)>,
+    routing_keys: Option<(u64, u64)>,
 }
 
 impl DecodedV7Columns {
@@ -320,6 +322,10 @@ impl DecodedV7Columns {
             COLUMN_KIND_SENTENCES => {
                 field_by_prefixed_name(fields, name, SENTENCES_ENTRY_PREFIX, kind).sentences_off =
                     Some(u64_at(map, base));
+                Ok(base + 16)
+            }
+            COLUMN_KIND_ROUTING_KEYS => {
+                self.routing_keys = Some((u64_at(map, base), u64_at(map, base + 8)));
                 Ok(base + 16)
             }
             COLUMN_KIND_SOURCES => {

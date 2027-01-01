@@ -28,7 +28,8 @@ pub(super) async fn held_now(
     Ok(HeldAtCursor::of(health.get_ref()))
 }
 
-/// A placed copy has read the log of its source up to `cursor`, and holds what `held` says.
+/// A placed copy has read the log of its source up to `cursor`, which the source has just
+/// served, and holds what `held` says.
 fn stands_at(placed: &mut PlacedShard, cursor: &ReplicaCursor, held: HeldAtCursor) {
     // The note belongs to the log it was read for: under another name
     // it says nothing until the source states it for that one.
@@ -42,6 +43,11 @@ fn stands_at(placed: &mut PlacedShard, cursor: &ReplicaCursor, held: HeldAtCurso
     // identity would be compared with none in them.
     placed.cursor_log_earlier.clone_from(&cursor.log_earlier);
     placed.held_at_cursor = Some(held);
+    // The source's live log goes on from where the copy stood (it refuses a
+    // place past a cut), so the copy has nothing that the source lacks. A
+    // mark left by the image of another node would stay for good: this copy
+    // needs no image that would clear it.
+    placed.keeps_its_rows.clear();
 }
 
 /// What a copy lacks after a round of its catch-up.
@@ -218,8 +224,9 @@ impl NodeAgent {
         );
     }
 
-    /// Placed replicas that finished their bootstrap keep following their
-    /// primary between plan changes. Every replica is tried, all at once, so a
+    /// Placed replicas that are ready keep following their primary between plan
+    /// changes: searches go to them, whether the plane took their copy action as
+    /// done, still lists it, or called it off. Every replica is tried, all at once, so a
     /// primary that does not answer holds up only its own copies; the first
     /// failure is returned.
     pub(super) async fn follow_primaries(&self, plan: &ClusterPlan) -> Result<(), String> {
@@ -230,7 +237,7 @@ impl NodeAgent {
                 continue;
             };
             // Without `installed` the cursor can be that of another image.
-            if !placed.ready || !placed.installed || placed.completed_action == 0 {
+            if !placed.ready || !placed.installed {
                 continue;
             }
             let Some(primary) = plan.replicas.iter().find(|record| {
@@ -245,6 +252,7 @@ impl NodeAgent {
             if !self.role_of(&shard_id).await.admits(plan, self) {
                 continue;
             }
+            self.ends_what_was_called_off(&shard_id, plan);
             let goes_on = placed.goes_on_from(&primary.node_id);
             following.push(Box::pin(async move {
                 let followed =
@@ -267,6 +275,17 @@ impl NodeAgent {
             .into_iter()
             .find_map(Result::err)
             .map_or(Ok(()), Err)
+    }
+
+    /// A copy that waits for the last rows of a hand-over waits no more once `plan`
+    /// lists no action for it. How long it waited counts when a hand-over fails
+    /// ([`super::last_rows::Asks::failed`]), and a later one has its own time.
+    fn ends_what_was_called_off(&self, shard_id: &str, plan: &ClusterPlan) {
+        let node_id = &self.inner.config.node_id;
+        let mut actions = plan.actions.iter();
+        if !actions.any(|it| it.shard_id == shard_id && &it.target_node_id == node_id) {
+            self.asks_of(shard_id, |asks| asks.since = None);
+        }
     }
 
     /// Run `sync_once` from the persisted cursor until the primary's

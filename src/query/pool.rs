@@ -14,8 +14,10 @@ use crate::pb::{QueryHit, QueryResponse};
 /// How a pool was answered.
 pub(super) enum Answer {
     /// The page cut from this run's pool; the route finishes it with
-    /// what only it reports.
-    Paged(Box<QueryResponse>),
+    /// what only it reports. With a rank, rows before the cursor left the
+    /// page short: the request is to be run again from that rank of its
+    /// boundary, and this page is the one in hand.
+    Paged(Box<QueryResponse>, Option<u32>),
     /// A single-leaf collapse found too few groups: the request must be
     /// re-run with a pool this deep.
     Deepen(u32),
@@ -27,9 +29,25 @@ pub(super) enum Routed {
     Done(Box<QueryResponse>),
     /// The pool depth the entry point re-runs the request at.
     Deepen(u32),
+    /// The rank of the cursor's boundary the entry point re-runs the
+    /// request from, and the page in hand: the short page this run cut,
+    /// finished, which is served when the run after it gives no answer.
+    Deeper(u32, Box<QueryResponse>),
     /// A shard was lost after rows of it were selected: the entry point runs
     /// the request again without it.
     Again,
+}
+
+impl Routed {
+    /// A finished page, to be searched again from `again` when it names a
+    /// rank.
+    pub(super) fn page(response: QueryResponse, again: Option<u32>) -> Self {
+        let response = Box::new(response);
+        match again {
+            Some(boundary) => Self::Deeper(boundary, response),
+            None => Self::Done(response),
+        }
+    }
 }
 
 /// Reorder the selected pool, cut the page (or the page of collapse
@@ -60,12 +78,13 @@ pub(super) async fn answer_pool(
         cursor: run.cursor.as_ref(),
         pool_depth: run.depths.fetch_k,
         may_deepen: run.depths.collapse_may_deepen,
+        page_may_deepen: run.depths.page_may_deepen,
     };
-    let (mut hits, mut groups, next, executed) =
-        match page_or_collapse(&step, hits, executed, &mut run.prof).await? {
-            Paged::Deepen(depth) => return Ok(Answer::Deepen(depth)),
-            Paged::Done(hits, groups, next, executed) => (hits, groups, next, executed),
-        };
+    let page = match page_or_collapse(&step, hits, executed, &mut run.prof).await? {
+        Paged::Deepen(depth) => return Ok(Answer::Deepen(depth)),
+        Paged::Done(page) => page,
+    };
+    let (mut hits, mut groups, next, executed) = (page.hits, page.groups, page.next, page.executed);
     if let Some(document) = &run.document {
         expand_groups(coordinator, document, &mut hits, &mut groups).await?;
     }
@@ -79,9 +98,10 @@ pub(super) async fn answer_pool(
         finish_prof(run.prof.take(), base.t_total),
     );
     response.groups = groups;
+    response.rows_before_cursor = page.before_cursor;
     response.prefix_expansions = boosted.prefixes;
     response.synonym_expansions = boosted.synonyms;
     response.aggregate =
         aggregate_pool(coordinator, run.pool_aggregate.as_ref(), &pool_ids).await?;
-    Ok(Answer::Paged(Box::new(response)))
+    Ok(Answer::Paged(Box::new(response), page.again))
 }
