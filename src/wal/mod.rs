@@ -77,9 +77,9 @@ pub use layout::{
 };
 pub use manifest::{
     check_manifest_tables, new_log_id, read_manifest, write_manifest, ColumnTable, EarlierLog,
-    WalManifest,
+    WalManifest, EARLIER_LOGS,
 };
-pub use origin::{MadeFrom, TakenIn};
+pub use origin::{MadeFrom, TakenIn, REMEMBERED};
 pub use recover::durable_clock;
 pub(crate) use stage::Staged;
 #[cfg(test)]

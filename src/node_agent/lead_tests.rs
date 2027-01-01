@@ -126,9 +126,12 @@ async fn a_node_that_had_the_shard_once_takes_no_rows_for_its_new_copy() {
 /// `a` was lost for a while, `c` took over and got a row, and then `c` was lost and
 /// an operator made `a` the primary again, giving up that row: the plane does not
 /// promote a copy that lacks a write. So `c` has a row of its own, also when both
-/// count as many, and the log of `a` alone does not make its copy whole.
+/// count as many, and the log of `a` alone does not make its copy whole. Neither
+/// does an image of `a` go over it when `a` is emptied: that row is on no other
+/// node, so the drain waits for an operator to give the copy up, and the plan says
+/// so (`old_copy_tests` follows that way out).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_copy_that_was_the_primary_gets_what_it_lacks() {
+async fn a_copy_that_was_the_primary_keeps_what_the_primary_lacks() {
     for rows_since in [1, 0] {
         let it = two_copies(&format!("to-and-fro-{rows_since}")).await;
         it.lose(&it.a).await;
@@ -157,9 +160,19 @@ async fn a_copy_that_was_the_primary_gets_what_it_lacks() {
             let _ = it.c.run_once().await;
             let _ = it.a.run_once().await;
         }
-        assert!(it.a.shard_ids().is_empty(), "{rows_since} rows since");
-        assert_eq!(it.primary().await, "c");
-        assert_eq!(it.moved().await, *it.taken.lock().unwrap());
+        let plan = it.plan().await;
+        let mut refused = plan.refused_actions.iter();
+        let names_c = |it: &crate::pb::RefusedPlacementAction| {
+            it.reason.contains("node \"c\"") && it.reason.contains("give-up-copy")
+        };
+        assert!(
+            refused.any(names_c),
+            "{rows_since}: {:?}",
+            plan.refused_actions
+        );
+        assert_eq!(it.a.shard_ids(), ["s0"], "{rows_since} rows since");
+        assert_eq!(it.primary().await, "a");
+        it.a.stop();
         it.ended();
     }
 }
