@@ -10,8 +10,9 @@ use super::closed_tests::over;
 use super::lead_tests::two_copies;
 use super::moves_tests::{lose, on_record_as_primary, Move, Writes};
 use super::split::retry_tests::{add_rows, agent_with};
-use super::{NodeAgent, PlacedShard, TestPoint};
+use super::{host::node_health, NodeAgent, PlacedShard, TestPoint};
 use crate::pb::cluster_control_client::ClusterControlClient;
+use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{
     DeleteDocumentsRequest, FlushRequest, GetDocumentsRequest, PlacementAction,
@@ -286,6 +287,44 @@ async fn a_copy_that_asked_too_early_gets_the_image_once_the_chosen_one_leads() 
     other.run_once().await.unwrap();
     let texts = texts_at(&other.shard_addr("s0").unwrap()).await;
     assert!(texts.iter().any(|it| it.contains("on the chosen one")));
+    chosen.stop();
+    other.stop();
+    it.ended();
+}
+
+/// The image is compared with the copy as well, after its source was. One that came from the
+/// chosen one before that leads is turned down with no mark on the copy, and the same image
+/// of a source that leads with the mark.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_image_from_before_the_chosen_one_leads_leaves_no_mark() {
+    let (it, chosen, other) = with_a_chosen_copy("image-before-the-lead").await;
+    let copies = it.plan().await.replicas;
+    let mut of_chosen = copies
+        .into_iter()
+        .filter(|it| it.node_id == chosen.node_id());
+    let record = of_chosen.next().unwrap();
+    let node = other.served("s0").unwrap().node;
+    let request = crate::pb::InstallSnapshotFromRequest {
+        source: Some(Source::PeerAddr(record.addr.clone())),
+        ..Default::default()
+    };
+    let mut live = node_health(&record.addr, other.keepalive()).await.unwrap();
+    let image = node.stage_image(request).await.unwrap();
+    assert_ne!(live.follow_turn, 0, "it leads already");
+    for (leads, says) in [
+        (false, "the next round asks again"),
+        (true, "follows no copy of node"),
+    ] {
+        if leads {
+            live.follow_turn = 0;
+        }
+        let refused = other.lacks_rows_of_image(&node, &image, &record, Some(&live));
+        let refused = refused.await.unwrap_err();
+        assert!(refused.contains(says), "{refused}");
+        let marked = !other.placed("s0").unwrap().keeps_its_rows.is_empty();
+        assert_eq!(marked, leads, "{refused}");
+    }
+    image.discard().await;
     chosen.stop();
     other.stop();
     it.ended();
