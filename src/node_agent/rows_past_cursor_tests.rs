@@ -5,9 +5,8 @@ use super::closed_tests::over;
 use super::cut_off_round_tests::cursor_of;
 use super::lead_tests::started_again;
 use super::moves_tests::{lose, Move, Writes};
-use super::place::Held;
+use super::place::{Held, HeldAtCursor};
 use super::split::retry_tests::{add_rows, agent_with, ROWS};
-use super::state::HeldAtCursor;
 use super::{NodeAgent, PlacedShard};
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{DeleteDocumentsRequest, FlushRequest, HealthResponse, PlacementAction};
@@ -249,7 +248,7 @@ fn parts_are_counted_past_the_place() {
         let past = placed.past_cursor(&now);
         assert_eq!((past.whole_rows, past.parts), (whole_rows, parts));
     }
-    placed.held_at_cursor.as_mut().unwrap().parts = None;
+    placed.held_at_cursor.as_mut().unwrap().filled = None;
     let past = placed.past_cursor(&held(7, 8, 2));
     assert_eq!((past.whole_rows, past.parts), (2, 0));
 }

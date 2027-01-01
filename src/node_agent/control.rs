@@ -10,8 +10,7 @@ use crate::pb::{
 };
 
 use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, shard_bytes};
-use super::place::{end_of_its_log, health_here};
-use super::state::PastCursor;
+use super::place::{end_of_its_log, health_here, PastCursor};
 use super::{NodeAgent, PlacedShard, ServedShard};
 use crate::slot_range::rows_of;
 

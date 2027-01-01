@@ -15,7 +15,86 @@ use crate::node::NodeServiceImpl;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{HealthRequest, HealthResponse, LogPosition};
 
-use super::state::{HeldAtCursor, PlacedShard};
+use super::state::PlacedShard;
+
+/// The whole rows of a copy, and how far the records that it read fill it. A compaction
+/// of the copy, which drops rows, starts another generation of its own log, and the
+/// numbers of two generations say nothing about each other.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HeldAtCursor {
+    pub generation: u64,
+    pub whole_rows: u64,
+    /// Nothing in a note from before this was counted, which shows none past it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filled: Option<Filled>,
+}
+
+/// What a copy has past the place that it states, from a round of its catch-up that was
+/// cut off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PastCursor {
+    pub(super) whole_rows: u64,
+    pub(super) parts: u64,
+}
+
+impl HeldAtCursor {
+    pub(super) fn of(health: &HealthResponse) -> Self {
+        Self {
+            generation: health.wal_generation,
+            whole_rows: match health.num_vectors {
+                0 => health.document_slots,
+                vectors => vectors.min(health.document_slots),
+            },
+            filled: Some(Filled::of(health)),
+        }
+    }
+}
+
+impl PlacedShard {
+    /// What the copy, which is as `health` says, has past the cursor.
+    pub(super) fn past_cursor(&self, health: &HealthResponse) -> PastCursor {
+        let now = HeldAtCursor::of(health);
+        let then = self.held_at_cursor.filter(|_| !self.leads);
+        let then = then.filter(|then| then.generation == now.generation);
+        then.map_or(PastCursor::default(), |then| PastCursor {
+            whole_rows: now.whole_rows.saturating_sub(then.whole_rows),
+            parts: match (now.filled, then.filled) {
+                (Some(now), Some(then)) => now.parts().saturating_sub(then.parts()),
+                _ => 0,
+            },
+        })
+    }
+}
+
+/// How far the slots of a copy are filled, and how many deletes it has. Within one log
+/// each record with data makes one of the three greater.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Filled {
+    pub documents: u64,
+    pub vectors: u64,
+    pub deletes: u64,
+}
+
+impl Filled {
+    fn of(health: &HealthResponse) -> Self {
+        Self {
+            documents: health.document_slots,
+            vectors: health.num_vectors,
+            deletes: health.deleted_docs,
+        }
+    }
+
+    /// The parts that records brought: each document, each vector and each delete is one.
+    fn parts(&self) -> u64 {
+        self.documents + self.vectors + self.deletes
+    }
+
+    fn has_all_of(&self, other: &Self) -> bool {
+        self.documents >= other.documents
+            && self.vectors >= other.vectors
+            && self.deletes >= other.deletes
+    }
+}
 
 /// Where a copy's own log stands.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -89,7 +168,9 @@ impl PlacedShard {
         if noted.log_id.is_empty() || !health.wal_clocked {
             let now = HeldAtCursor::of(health);
             let then = self.held_at_cursor.unwrap_or_default();
-            return now.whole_rows >= then.whole_rows && now.parts >= then.parts;
+            let (now_filled, then_filled) = (now.filled, then.filled.unwrap_or_default());
+            let has_parts = now_filled.is_some_and(|now| now.has_all_of(&then_filled));
+            return now.whole_rows >= then.whole_rows && has_parts;
         }
         let noted = LogPosition {
             wal_generation: noted.generation,
