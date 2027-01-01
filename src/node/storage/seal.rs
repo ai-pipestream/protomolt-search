@@ -373,6 +373,11 @@ impl TailSealer {
         if guard.pending_compaction.is_some() {
             return Ok(());
         }
+        if guard.cutover_under_way {
+            return Err(Status::failed_precondition(
+                "a compaction is publishing its rows on this shard; try again once it is done",
+            ));
+        }
         let marker = crate::compaction::marker_path(index_path);
         let on_disk = marker.try_exists().map_err(|e| {
             Status::internal(format!(
@@ -494,10 +499,7 @@ impl TailSealer {
 
 impl NodeServiceImpl {
     /// See [`TailSealer::check_no_stranded_marker`].
-    pub(in crate::node) fn check_no_stranded_marker(
-        &self,
-        guard: &ShardState,
-    ) -> Result<(), Status> {
+    pub(crate) fn check_no_stranded_marker(&self, guard: &ShardState) -> Result<(), Status> {
         self.sealer.check_no_stranded_marker(guard)
     }
 
