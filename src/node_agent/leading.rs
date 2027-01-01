@@ -31,6 +31,8 @@ impl NodeAgent {
                 placed.open = true;
                 placed.may_be_cut_off = may_be_cut_off;
                 placed.closed_for_move = 0;
+                // Its rows are the shard's from here on.
+                placed.keeps_its_rows.clear();
             })?;
         }
         let node = shard.node.clone();

@@ -194,3 +194,50 @@ async fn a_follower_in_a_log_no_longer_named_keeps_its_rows_until_given_up() {
     assert!(moved, "the files moved away");
     assert!(whole, "the given-up copy did not take an image");
 }
+
+/// The primary is lost for good while `c`, the only other copy, keeps its rows from it. An
+/// operator has `c` lead: it is a ready primary from its first report on, takes rows, and
+/// keeps nothing back any more. The next copy is made from it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_kept_its_rows_leads_when_it_is_forced() {
+    let it = two_copies("named-forced").await;
+    it.c.update_placed("s0", |placed| {
+        placed.cursor_log = "an identity whose name a list dropped".into();
+        placed.cursor_log_made_from = None;
+        placed.cursor_log_earlier.clear();
+    })
+    .unwrap();
+    let plan = it.plan().await;
+    let node = it.c.served("s0").unwrap().node;
+    let action = it.record_of_the_plane.order_copy("s0", "c");
+    let source = copy_of(&it, "a").await;
+    let laid_in = it.c.take_image(&action, &source, &plan, &node).await;
+    laid_in.expect_err("the image went over the copy");
+    it.c.report_all().await.unwrap();
+
+    it.lose(&it.a).await;
+    assert_eq!(
+        it.primary().await,
+        "a",
+        "a copy that is not ready took over"
+    );
+    super::lost_rows_tests::force(&it.plane, "c").await;
+    it.c.report_all().await.unwrap();
+    assert!(copy_of(&it, "c").await.ready, "the primary is not ready");
+    it.c.lead_once().await.unwrap();
+    assert!(it.c.placed("s0").unwrap().keeps_its_rows.is_empty());
+    let addr = it.c.shard_addr("s0").unwrap();
+    add_rows(&addr, &["on c alone".into()]).await.unwrap();
+    assert!(has(&it.c, "on c alone").await);
+
+    let mut config = it.c.inner.config.clone();
+    config.node_id = "d".into();
+    config.data_dir = config.data_dir.parent().unwrap().join("data-of-d");
+    let d = over(it.plane.clone(), config);
+    d.register().await.unwrap();
+    rounds(&it.c, &d).await;
+    assert!(has(&d, "on c alone").await, "no copy of the new primary");
+    d.stop();
+    it.a.stop();
+    it.ended();
+}

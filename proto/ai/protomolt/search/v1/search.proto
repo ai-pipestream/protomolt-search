@@ -9032,7 +9032,8 @@ message ForcePromoteReplicaRequest {
   // The collection the shard belongs to (docs/collections.md).
   string collection = 1;
   string shard_id = 2;
-  // The node whose ready replica becomes the primary.
+  // The node whose replica becomes the primary: a ready one, or one that keeps its rows
+  // (ShardReplicaState.keeps_its_rows).
   string node_id = 3;
   // Must be true: the caller accepts that the records the replica has
   // not applied are lost. Refused with INVALID_ARGUMENT otherwise.

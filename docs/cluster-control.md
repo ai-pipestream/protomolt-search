@@ -768,11 +768,15 @@ gives the copy that the shard lacks to another node, and names it in
 `refused_actions` with the command that frees its node. Once the primary's log
 covers the copy again, as when the right backup goes in after a wrong one, the plane
 plans its image, and the node takes it by the same comparison. A copy that is only not
-ready, such as one still catching up, does not say so and is waited for. Since a
-kept copy is not ready, `ForcePromoteReplica`, which takes only a ready copy, cannot
-make it the primary: if the primary is then lost for good, its rows can be kept only
-by bringing that primary back (a planned change lets an operator force such a copy
-and names what may be missing). A known limit: a takeover takes in the log that the new primary read, not the
+ready, such as one still catching up, does not say so and is waited for. A kept copy
+never takes over by itself. If the primary is lost for good, `refused_actions` names the
+copy, with how far it is known to lack the primary's records or that this can't be told,
+and `ForcePromoteReplica` makes it the primary: the operator says with it that its rows
+are to be the shard's. Without `accept_record_loss` the call is refused and says the
+same about what the copy lacks. `forced_promotions` records how many records were given
+up, and leaves the number out when nobody knows it.
+
+A known limit: a takeover takes in the log that the new primary read, not the
 logs that the old primary took in, so a third copy that fell behind before two
 takeovers in a row stands in a log that the second new primary does not name, and is
 turned down though it lacks nothing; `give-up-copy` is the way out until the takeover
@@ -1332,7 +1336,8 @@ The ways out:
   the plane's record still holds it as the primary, and it takes over
   again when it reports, with no step by anyone.
 - `ForcePromoteReplica` with `accept_record_loss = true` makes a named
-  ready replica the primary. It is refused while the shard has a
+  replica the primary: a ready one, or one that keeps its rows from an image, which
+  never takes over by itself. It is refused while the shard has a
   serving primary: a ready one whose node holds a lease, also while that
   node is emptied (it hands the shard over itself). It is refused, too, while
   the node of the old primary can still take writes because its lease has not

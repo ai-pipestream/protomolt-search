@@ -258,6 +258,7 @@ fn generation_and_ready(
     let is_taken = placed.split_action != 0
         && record.is_some_and(|record| record.slot_offset == placed.slot_offset);
     let generation = placed.reported_generation(role == ShardReplicaRole::Primary as i32);
-    let keeps = !placed.keeps_its_rows.is_empty();
+    // An operator can have had such a copy lead. Its rows are the shard's then.
+    let keeps = role == ShardReplicaRole::Replica as i32 && !placed.keeps_its_rows.is_empty();
     (generation, placed.ready && !keeps || is_taken)
 }
