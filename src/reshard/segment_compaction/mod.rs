@@ -138,9 +138,9 @@ pub fn compact_segments_partitioned(
         cuts.build_threaded(options)?
     };
     let _ = std::fs::remove_dir_all(&spill_root);
-    // The spill strips stable keys, so a per-image recompute from its
-    // records can neither prove keyed colocation nor disprove the set's:
-    // carry the source set's verdict onto every output directly.
+    // A row's key does not prove that its parent is whole in this shard: a
+    // split by id can have scattered it. So the source set's verdict goes onto
+    // every output, whatever the rows say.
     let mut images = placed.images;
     for image in &mut images {
         image.parents_colocated = set.parents_colocated();

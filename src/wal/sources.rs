@@ -1,6 +1,7 @@
 //! Generation-local source interning. Row records carry addresses, while WAL
 //! readers restore self-contained documents for replay and replication.
 
+use super::anew::cut_sources;
 use super::bucket::{Syncs, ToSync};
 use super::frames::{read_frame, read_frame_limited, write_frame, FrameRead};
 use crate::pb::storage::{SourceBlob, SourceRecord};
@@ -244,15 +245,86 @@ impl Writer {
     }
 }
 
+/// Cut the file of sources in `dir` at the first blob behind `needed` that can't be read:
+/// the writer goes on behind the last one that can. Returns why it was cut. No record of the
+/// log needs what is behind `needed`.
+pub(super) fn cut_damage(dir: &Path, needed: u64) -> io::Result<Option<String>> {
+    let path = path(dir);
+    let mut file = match File::open(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        opened => opened?,
+    };
+    let len = file.metadata()?.len();
+    let start = needed.max(MAGIC.len() as u64);
+    // A shorter one has no blob, and the writer begins it again.
+    if len < start {
+        return Ok(None);
+    }
+    let read = if needed == 0 {
+        header(&mut file).map(|()| start)
+    } else {
+        file.seek(SeekFrom::Start(start))
+    };
+    let (end, error) = match read {
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => (0, error),
+        read => {
+            read?;
+            match read_blobs(&mut io::BufReader::new(&mut file), start, len)? {
+                (_, None) => return Ok(None),
+                (end, Some(error)) => (end, error),
+            }
+        }
+    };
+    cut_sources(&path, end)?;
+    Ok(Some(format!("{}: {error}", path.display())))
+}
+
+/// Read the blobs from `end` to the end of a file of `len` bytes. Returns where the last one
+/// ends that can be read, and what is wrong with the next. One that a crash left half
+/// written is not wrong.
+fn read_blobs(
+    reader: &mut impl Read,
+    mut end: u64,
+    len: u64,
+) -> io::Result<(u64, Option<io::Error>)> {
+    loop {
+        let start = end;
+        let room = (len - start).saturating_sub(8);
+        let mut next = reader.by_ref().take(len - start);
+        // A length that goes past the end is that of a torn one, as for the writer.
+        let blob = match read_frame_limited(&mut next, &mut end, room) {
+            Ok(FrameRead::Frame(bytes, _)) => SourceWalBlob::decode(bytes.as_slice())
+                .map_err(|error| invalid(&error.to_string()))
+                .and_then(|blob| validate(&blob)),
+            Ok(_) => return Ok((start, None)),
+            Err(_) if end == start + 4 => return Ok((start, None)),
+            Err(error) => Err(error),
+        };
+        match blob {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                return Ok((start, Some(error)))
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 pub(super) struct Reader {
     file: File,
+    /// Where the last blob ends that a record has needed.
+    end: u64,
 }
 
 impl Reader {
     pub(super) fn open(dir: &Path) -> io::Result<Self> {
         let mut file = File::open(dir.join(NAME))?;
         header(&mut file)?;
-        Ok(Self { file })
+        Ok(Self { file, end: 0 })
+    }
+
+    pub(super) fn end(&self) -> u64 {
+        self.end
     }
 
     fn blob(&mut self, address: &SourceBlob) -> io::Result<SourceWalBlob> {
@@ -283,8 +355,10 @@ impl Reader {
         {
             return Err(invalid("WAL source content address mismatch"));
         }
-        let blob = SourceWalBlob::decode(bytes.as_slice()).map_err(io::Error::other)?;
+        let blob = SourceWalBlob::decode(bytes.as_slice())
+            .map_err(|error| invalid(&format!("undecodable WAL source blob: {error}")))?;
         validate(&blob)?;
+        self.end = self.end.max(offset);
         Ok(blob)
     }
 

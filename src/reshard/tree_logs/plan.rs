@@ -97,19 +97,6 @@ impl<'a> TreePlan<'a> {
     fn open_sources(&mut self) -> Result<(), String> {
         if self.options.source == TreeRowSource::Segments {
             self.sources = Some(open_segment_sources(self.gens)?);
-            if let Some(child) = self
-                .children
-                .iter()
-                .find(|child| self.shards_of_leaf(child.code) > 1)
-            {
-                return Err(format!(
-                    "leaf {:?} has {} shards, which are tiled by stable routing keys, and \
-                     sealed segments carry no routing keys; give the leaf one shard or split \
-                     from the logs",
-                    child.leaf,
-                    self.shards_of_leaf(child.code)
-                ));
-            }
         }
         self.source_columns = match &self.sources {
             Some((_, tables)) => Some(tables.columns.clone()),
@@ -183,8 +170,8 @@ impl<'a> TreePlan<'a> {
         self.check_derive_list(declaration)
     }
 
-    /// Every `--derive` name is a column of the declaration, readable from
-    /// the row source, and not the column the spill is cut on.
+    /// Every `--derive` name is a column of the declaration and not the
+    /// column the spill is cut on.
     fn check_derive_list(&self, declaration: &Declaration) -> Result<(), String> {
         let options = self.options;
         for name in &options.derive {
@@ -196,16 +183,6 @@ impl<'a> TreePlan<'a> {
                     .collect();
                 return Err(format!(
                     "--derive={name} names no column of the declaration ({names:?})"
-                ));
-            }
-            if options.source == TreeRowSource::Segments
-                && declaration
-                    .column(name)
-                    .is_some_and(|column| column.reads_stable_key)
-            {
-                return Err(format!(
-                    "--derive={name} reads the stable routing key, and sealed segments carry \
-                     none; split from the logs"
                 ));
             }
         }

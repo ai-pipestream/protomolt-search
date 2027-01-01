@@ -96,6 +96,8 @@ struct Row {
     materialized: Option<Vec<u8>>,
     /// The vector's source span, with the vector field it is recorded under.
     span: Option<FieldSpan>,
+    /// The key the row is routed by.
+    routing_key: Option<Vec<u8>>,
     bytes: usize,
 }
 

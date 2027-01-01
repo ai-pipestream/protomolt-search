@@ -7,6 +7,7 @@ use crate::postings::StoredBinding;
 fn persisted_config(index_path: PathBuf) -> NodeConfig {
     NodeConfig {
         index_path: Some(index_path),
+        vector_embedding: crate::harness::test_embedding(8),
         ..Default::default()
     }
 }
@@ -25,6 +26,7 @@ fn configuring_and_appending_vectors_require_a_new_snapshot_flush() {
                 NodeConfig {
                     index_path: Some(path.clone()),
                     wal,
+                    vector_embedding: crate::harness::test_embedding(8),
                     ..Default::default()
                 },
                 None,
@@ -144,6 +146,7 @@ fn copy_rechecks_mutations_after_acquiring_the_seal_fence_with_or_without_wal() 
             NodeConfig {
                 index_path: Some(path.clone()),
                 wal,
+                vector_embedding: crate::harness::test_embedding(8),
                 ..Default::default()
             },
         );

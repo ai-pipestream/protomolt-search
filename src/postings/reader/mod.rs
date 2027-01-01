@@ -18,7 +18,7 @@ use std::path::Path;
 
 use super::columns::{
     FacetSlice, GeoSlice, IntegerMapSlice, IntegerSlice, MapFacetSlice, MapNumericSlice,
-    NumericSlice, StoredBinding, StoredDerived, UnsignedSlice,
+    NumericSlice, RoutingKeySection, StoredBinding, StoredDerived, UnsignedSlice,
 };
 use super::format::{check_magic, integrity_eager, parse_integrity, IntegrityTable};
 #[cfg(doc)]
@@ -102,6 +102,8 @@ pub struct Bm25Reader {
     /// The derived-column declaration read from the kind-17 entry.
     derived: Option<StoredDerived>,
     source_section: Option<(u64, u64, crate::source_archive::SourceArchiveReader)>,
+    /// Offset and length of the kind-21 section, when the file has one.
+    routing_keys: Option<(u64, u64)>,
     /// The file's integrity table. Open verified the table itself and
     /// the eagerly-read sections; [`Self::verify_integrity`] checks
     /// everything.
@@ -156,6 +158,22 @@ impl Bm25Reader {
     /// The vector fields this file records source spans for.
     pub fn vector_span_fields(&self) -> impl Iterator<Item = &str> {
         self.vector_spans.iter().map(|(name, _)| name.as_str())
+    }
+
+    /// The key a split routes row `slot` by. `None` when the row has none or
+    /// the file, written before keys were kept, knows none.
+    pub fn routing_key(&self, slot: u32) -> Option<&[u8]> {
+        self.routing_key_section()?.get(slot)
+    }
+
+    /// How many rows the routing keys cover; 0 when the file has none.
+    pub fn routing_key_rows(&self) -> u64 {
+        self.routing_key_section().map_or(0, |it| it.covered())
+    }
+
+    fn routing_key_section(&self) -> Option<RoutingKeySection<'_>> {
+        let (off, len) = self.routing_keys?;
+        RoutingKeySection::open(self.map.get(off as usize..(off + len) as usize)?)
     }
 
     /// Visit stored rows for an exact key; does not apply visibility or grants.

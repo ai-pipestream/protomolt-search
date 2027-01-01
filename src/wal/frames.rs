@@ -137,6 +137,11 @@ impl RecordReader {
         self.offset
     }
 
+    /// Up to where the records read so far need the file of sources.
+    pub(super) fn sources_end(&self) -> u64 {
+        self.sources.as_ref().map_or(0, sources::Reader::end)
+    }
+
     /// The checksum in the frame of the record read last.
     pub(super) fn last_crc(&self) -> u32 {
         self.last_crc

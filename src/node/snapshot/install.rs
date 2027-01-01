@@ -215,6 +215,7 @@ impl NodeServiceImpl {
         self.check_no_stranded_marker(&guard)?;
         prepared.check_provider(&guard)?;
         let first_log_id = becomes.first_log_id(self, &guard, manifest)?;
+        prepared.check_embedding(&guard)?;
         let root = segments_root(path);
         let (num_vectors, num_documents) =
             crate::segments::SegmentCatalog::with_generation_lock(&root, || {

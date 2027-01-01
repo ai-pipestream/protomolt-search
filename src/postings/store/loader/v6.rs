@@ -9,10 +9,10 @@ use super::super::super::format::{
     COLUMN_KIND_ANALYSIS_BINDING, COLUMN_KIND_BINDING, COLUMN_KIND_DERIVED, COLUMN_KIND_F64,
     COLUMN_KIND_FACET, COLUMN_KIND_GEO, COLUMN_KIND_I64, COLUMN_KIND_I64_PRESENT,
     COLUMN_KIND_INDEX_BINDING, COLUMN_KIND_MAP_F64, COLUMN_KIND_MAP_FACET, COLUMN_KIND_MAP_I64,
-    COLUMN_KIND_MAP_U64, COLUMN_KIND_POSITIONS, COLUMN_KIND_POS_LENGTHS, COLUMN_KIND_SENTENCES,
-    COLUMN_KIND_SOURCES, COLUMN_KIND_SPLADE, COLUMN_KIND_U64, COLUMN_KIND_VECTOR_BINDING,
-    COLUMN_KIND_VECTOR_SPAN, POSITIONS_ENTRY_PREFIX, POS_LENGTHS_ENTRY_PREFIX,
-    SENTENCES_ENTRY_PREFIX, SPLADE_ENTRY_PREFIX,
+    COLUMN_KIND_MAP_U64, COLUMN_KIND_POSITIONS, COLUMN_KIND_POS_LENGTHS, COLUMN_KIND_ROUTING_KEYS,
+    COLUMN_KIND_SENTENCES, COLUMN_KIND_SOURCES, COLUMN_KIND_SPLADE, COLUMN_KIND_U64,
+    COLUMN_KIND_VECTOR_BINDING, COLUMN_KIND_VECTOR_SPAN, POSITIONS_ENTRY_PREFIX,
+    POS_LENGTHS_ENTRY_PREFIX, SENTENCES_ENTRY_PREFIX, SPLADE_ENTRY_PREFIX,
 };
 use super::super::super::DocLineage;
 use super::super::{Bm25Store, FieldStore};
@@ -38,6 +38,7 @@ pub(super) struct V6ColumnMetas {
     splades: Vec<(String, u64, u64)>,
     pub(super) binding: Option<StoredBinding>,
     pub(super) derived: Option<StoredDerived>,
+    pub(super) routing_keys: Option<(u64, u64)>,
     sources: Option<(u64, u64)>,
 }
 
@@ -303,6 +304,14 @@ impl V6ColumnMetas {
         Ok(Some(next))
     }
 
+    /// Where the one section of `kind` lies: the sources or the routing keys.
+    fn note_section(&mut self, kind: u8, section: (u64, u64)) {
+        match kind {
+            COLUMN_KIND_SOURCES => self.sources = Some(section),
+            _ => self.routing_keys = Some(section),
+        }
+    }
+
     fn parse_meta_entry(
         &mut self,
         view: &PayloadView<'_>,
@@ -329,8 +338,9 @@ impl V6ColumnMetas {
                 self.sentences.push((field, view.u64_at(base)?));
                 Ok(base + 16)
             }
-            COLUMN_KIND_SOURCES => {
-                self.sources = Some((view.u64_at(base)?, view.u64_at(base + 8)?));
+            COLUMN_KIND_ROUTING_KEYS | COLUMN_KIND_SOURCES => {
+                let section = (view.u64_at(base)?, view.u64_at(base + 8)?);
+                self.note_section(kind, section);
                 Ok(base + 16)
             }
             COLUMN_KIND_POS_LENGTHS => {

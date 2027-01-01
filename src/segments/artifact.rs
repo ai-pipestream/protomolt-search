@@ -103,11 +103,17 @@ pub(super) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Stri
     let mut file = std::fs::File::create(path)
         .map_err(|error| format!("create {}: {error}", path.display()))?;
     file.write_all(&bytes)
-        .and_then(|_| file.sync_all())
+        .and_then(|_| {
+            #[cfg(test)]
+            crate::disk_watch::syncing(path);
+            file.sync_all()
+        })
         .map_err(|error| format!("write {}: {error}", path.display()))
 }
 
 pub(super) fn sync_directory(path: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    crate::disk_watch::syncing(path);
     std::fs::File::open(path)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("sync {}: {error}", path.display()))

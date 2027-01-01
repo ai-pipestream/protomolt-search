@@ -13,6 +13,9 @@ pub(super) fn validate_manifest(manifest: &SegmentSetManifest) -> Result<(), Str
     if let Some(declaration) = &manifest.generation_declaration {
         declaration.decode()?;
     }
+    if let Some(embedding) = &manifest.embedding {
+        embedding.decode()?;
+    }
     let mut ids = BTreeSet::new();
     let mut previous_end = None;
     for segment in &manifest.segments {

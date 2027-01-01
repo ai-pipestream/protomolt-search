@@ -44,8 +44,9 @@ fn band_year(i: usize) -> i64 {
 
 /// A WAL-backed shard whose rows carry `year` and the old tree's default
 /// code (every ninth row carries none), analyzed natively so the
-/// children can be served and queried without a sidecar.
-async fn banded_shard(dir: &Path, corpus: &[f32]) -> PathBuf {
+/// children can be served and queried without a sidecar; with a vector
+/// of `corpus` each, or with words only.
+async fn banded_shard(dir: &Path, corpus: &[f32], with_vectors: bool) -> PathBuf {
     let (shift, scale) = fit_calibration(DIM, BIT_WIDTH, &corpus[..DIM * 64]);
     let index_path = dir.join("archive.tv");
     let (addr, _handle) = start_empty_node(NodeConfig {
@@ -100,20 +101,9 @@ async fn banded_shard(dir: &Path, corpus: &[f32]) -> PathBuf {
         .into_inner()
         .added;
     assert_eq!(added as usize, N);
-    let (tx, rx) = mpsc::channel(8);
-    let vectors = corpus.to_vec();
-    tokio::spawn(async move {
-        for chunk in vectors.chunks(50 * DIM) {
-            let batch = AddVectorsRequest::vectors_only(chunk.to_vec(), 0, TEST_MODEL);
-            tx.send(batch).await.unwrap();
-        }
-    });
-    let added = pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
-        .await
-        .unwrap()
-        .into_inner()
-        .added;
-    assert_eq!(added as usize, N);
+    if with_vectors {
+        add_banded_vectors(&client, corpus).await;
+    }
     assert!(
         client
             .flush(FlushRequest {})
@@ -123,6 +113,24 @@ async fn banded_shard(dir: &Path, corpus: &[f32]) -> PathBuf {
             .written
     );
     index_path
+}
+
+/// A vector of `corpus` for each of the shard's [`N`] rows.
+async fn add_banded_vectors(client: &NodeServiceClient<tonic::transport::Channel>, corpus: &[f32]) {
+    let (tx, rx) = mpsc::channel(8);
+    let vectors = corpus.to_vec();
+    tokio::spawn(async move {
+        for chunk in vectors.chunks(50 * DIM) {
+            let batch = AddVectorsRequest::vectors_only(chunk.to_vec(), 0, TEST_MODEL);
+            tx.send(batch).await.unwrap();
+        }
+    });
+    let added = pipestream_search::harness::add_vectors(client, ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner()
+        .added;
+    assert_eq!(added as usize, N);
 }
 
 async fn count_where(c: &CoordinatorServiceImpl, cel: &str, pruning_expected: u32) -> Vec<u64> {
@@ -171,9 +179,13 @@ struct Banded {
 
 impl Banded {
     async fn new(name: &str) -> Self {
+        Self::made(name, true).await
+    }
+
+    async fn made(name: &str, with_vectors: bool) -> Self {
         let dir = tempdir(name);
         let corpus = unit_vectors(N, DIM, 0x9A1E_0002);
-        let index_path = banded_shard(&dir, &corpus).await;
+        let index_path = banded_shard(&dir, &corpus, with_vectors).await;
         let gen = reshard::resolve_gen(&pipestream_search::wal::wal_dir(&index_path)).unwrap();
         let tree = band_tree();
         let children = reshard::tree_children(&Placement::validate(&tree).unwrap()).unwrap();
@@ -271,6 +283,7 @@ impl Banded {
                 placement_tree: Some(std::sync::Arc::new(
                     PinnedLeaf::pin(&self.tree, "placement", child.code).unwrap(),
                 )),
+                vector_embedding: pipestream_search::harness::test_embedding(DIM),
                 ..Default::default()
             })
             .await;
@@ -440,4 +453,47 @@ async fn a_re_placement_split_that_cannot_place_every_row_is_refused() {
         .split(&banded.tree, "narrow", &[0, 10, 2_000])
         .unwrap_err();
     assert!(err.contains("past the next child's offset 10"), "{err}");
+}
+
+/// A split of a shard with words only records no embedding in its
+/// children, so each opens under any model, as the shard did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_children_of_a_shard_with_words_only_record_no_embedding() {
+    let banded = Banded::made("words-only-children", false).await;
+    let out = banded.bands();
+    for (index, child) in out.images.children.iter().enumerate() {
+        assert_eq!(child.num_documents, banded.expected[index], "child {index}");
+        assert_eq!(child.num_vectors, 0, "child {index}");
+        let root = pipestream_search::node::segments_root(&child.vector_path);
+        let set = pipestream_search::segments::OpenedSegmentSet::open(&root).unwrap();
+        assert_eq!(set.embedding(), None, "child {index}");
+        pipestream_search::node::NodeServiceImpl::open(
+            NodeConfig {
+                index_path: Some(child.vector_path.clone()),
+                slot_offset: child.slot_offset,
+                analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
+                integer_fields: vec!["year".to_string(), "placement".to_string()],
+                vector_embedding: Some(pipestream_search::harness::embedding("model-b", DIM)),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("child {index} under model-b: {error}"));
+    }
+}
+
+/// A split of a shard with vectors whose log records no model, as a log
+/// from before the record, is refused: no child would say which model made
+/// its vectors.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_of_vectors_whose_log_records_no_model_is_refused() {
+    let banded = Banded::new("children-without-a-model").await;
+    let mut log = pipestream_search::wal::read_manifest(&banded.gen).unwrap();
+    assert!(!log.vector_embedding.is_empty());
+    log.vector_embedding.clear();
+    pipestream_search::wal::write_manifest(&banded.gen, &log).unwrap();
+    let refused = banded
+        .split(&banded.tree, "bands", &[0, 1_000, 2_000])
+        .unwrap_err();
+    assert!(refused.contains("records no embedding"), "{refused}");
 }
