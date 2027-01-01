@@ -20686,7 +20686,9 @@ export type ForcedPromotion = Message<"ai.protomolt.search.v1.ForcedPromotion"> 
   /**
    * The records given up: the replaced primary's last reported clock
    * minus the replica's, when both stated a position in one log
-   * generation. Unset when the positions cannot be compared, so the
+   * generation. When the replica stood past the record where the primary's
+   * log went on from its own, as after older files of the primary were put
+   * back, the primary's clock minus that record. Unset when the positions cannot be compared, so the
    * number is unknown.
    *
    * @generated from field: optional uint64 records_given_up = 4;

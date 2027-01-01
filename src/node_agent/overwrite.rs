@@ -11,7 +11,7 @@ use crate::pb::node_service_server::NodeService;
 use crate::pb::{HealthRequest, HealthResponse, LogPosition, ShardReplicaState};
 
 use super::host::node_health;
-use super::place::end_of_its_log;
+use super::place::{end_of_its_log, health_here};
 use super::{NodeAgent, PlacedShard};
 
 impl NodeAgent {
@@ -82,36 +82,111 @@ impl NodeAgent {
         source: &ShardReplicaState,
         source_leads: bool,
     ) -> Result<(), String> {
-        let shard_id = &source.shard_id;
-        let config = &self.inner.config;
-        let keeps_its_rows = |why: &str| keeps_its_rows(shard_id, source, why, config);
-        let Some(placed) = self.placed(shard_id) else {
+        let Some(why) = self.why_it_can_lack_rows(node, of_source, source).await? else {
             return Ok(());
         };
+        if !source_leads {
+            return Err(format!(
+                "node {:?} is to lead shard {:?} and does not yet, so its log does not name the \
+                 one it followed, and nothing shows that it has every record of the copy here; \
+                 the next round asks again",
+                source.node_id, source.shard_id
+            ));
+        }
+        self.notes_that_it_keeps_them(source, &why)
+    }
+
+    /// Note on the copy here that it keeps its rows, for `why`. The error says so.
+    fn notes_that_it_keeps_them(
+        &self,
+        source: &ShardReplicaState,
+        why: &str,
+    ) -> Result<(), String> {
+        let refused = keeps_its_rows(&source.shard_id, source, why, &self.inner.config);
+        self.update_placed(&source.shard_id, |placed| {
+            placed.keeps_its_rows.clone_from(&refused);
+        })?;
+        Err(refused)
+    }
+
+    /// What the copy here has that a copy at `of_source` can lack, if anything.
+    async fn why_it_can_lack_rows(
+        &self,
+        node: &NodeServiceImpl,
+        of_source: &LogPosition,
+        source: &ShardReplicaState,
+    ) -> Result<Option<String>, String> {
+        let shard_id = &source.shard_id;
+        let Some(placed) = self.placed(shard_id) else {
+            return Ok(None);
+        };
         if !(placed.installed || placed.ready) {
-            return Ok(());
+            return Ok(None);
         }
         let health = NodeService::health(node, Request::new(HealthRequest {}))
             .await
             .map_err(|e| format!("health of shard {shard_id:?}: {e}"))?
             .into_inner();
         let here = position_here(&placed.as_stated(&health), &health);
-        let why = why_it_keeps_its_rows(&placed, &source.node_id, here, &health, of_source);
-        let Some(why) = why else {
+        let node_id = &source.node_id;
+        Ok(why_it_keeps_its_rows(
+            &placed, node_id, here, &health, of_source,
+        ))
+    }
+
+    /// Whether the copy here, which is whole and not ready, can have records that `primary`
+    /// lacks: note it, or take the note back. The plane plans no image for a copy that it
+    /// sees to have some, so no check before an image says it, and only a noted copy can be
+    /// made the primary by an operator. An answer can be out of date by the time it is
+    /// noted, so each round asks again.
+    pub(super) async fn looks_for_rows_of_its_own(
+        &self,
+        primary: &ShardReplicaState,
+    ) -> Result<(), String> {
+        let shard_id = &primary.shard_id;
+        let live = node_health(&primary.addr, self.keepalive()).await;
+        // It does not begin to lead meanwhile: its rows are the shard's then.
+        let _role = self.role_of(shard_id).await;
+        let (Some(shard), Some(placed)) = (self.served(shard_id), self.placed(shard_id)) else {
             return Ok(());
         };
-        if !source_leads {
-            return Err(format!(
-                "node {:?} is to lead shard {shard_id:?} and does not yet, so its log does not \
-                 name the one it followed, and nothing shows that it has every record of the copy \
-                 here; the next round asks again",
-                source.node_id
-            ));
+        if !placed.installed || placed.ready || placed.leads {
+            return Ok(());
         }
-        let refused = keeps_its_rows(&why);
-        let noted = refused.clone();
-        self.update_placed(shard_id, |placed| placed.keeps_its_rows.clone_from(&noted))?;
-        Err(refused)
+        let is_noted = !placed.keeps_its_rows.is_empty();
+        let Ok(live) = live else {
+            // Its last report can lack a later name of its log, so only an end before the
+            // place of the copy shows something.
+            let mut reported = primary.log_position.iter();
+            let health = health_here(shard_id, &shard.node).await?;
+            let here = placed.as_stated(&health).cursor();
+            if is_noted || !reported.any(|it| crate::control_plane::went_on_before(it, &here)) {
+                return Ok(());
+            }
+            let why = format!(
+                "stands at record {} of log {:?}, past where the log that node {:?} last reported \
+                 went on from it",
+                here.clock, here.log_id, primary.node_id
+            );
+            return self.notes_that_it_keeps_them(primary, &why);
+        };
+        // One that is to lead and does not yet can't tell what it has, and one that began
+        // anew is for the plane to judge.
+        let first_log = &live.wal_first_log_id;
+        let is_same = super::began_anew::check_same_shard(shard_id, &shard.node, first_log);
+        if !leads(&live) || is_same.is_err() {
+            return Ok(());
+        }
+        let of_primary = end_of_its_log(&live);
+        let why = self.why_it_can_lack_rows(&shard.node, &of_primary, primary);
+        match why.await? {
+            Some(why) if !is_noted => self.notes_that_it_keeps_them(primary, &why),
+            None if is_noted => {
+                self.update_placed(shard_id, |placed| placed.keeps_its_rows.clear())?;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -230,3 +305,6 @@ fn keeps_its_rows(
         config.collection
     )
 }
+
+#[cfg(test)]
+mod spared_tests;

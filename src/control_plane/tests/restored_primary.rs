@@ -3,7 +3,7 @@
 //! the shard lacks to a free node, and names the kept copy with the command that frees
 //! its node.
 
-use crate::control_plane::state::StoredRole;
+use crate::control_plane::state::{StoredLogPosition, StoredRole};
 use crate::pb::{LogPosition, PlacementActionKind};
 
 use super::*;
@@ -16,6 +16,14 @@ fn report(plane: &DurableControlPlane, lease: &NodeLease, role: ShardReplicaRole
         wal_generation: 1,
         clock: 10,
         log_id: log.into(),
+        // The log of a restored primary went on from the one of its backup.
+        earlier: (role == ShardReplicaRole::Primary)
+            .then(|| crate::pb::LogEnd {
+                log_id: "log-of-the-backup".into(),
+                end_clock: 7,
+            })
+            .into_iter()
+            .collect(),
         ..Default::default()
     });
     let request = ReportShardRequest {
@@ -243,6 +251,13 @@ fn a_kept_copy_takes_over_by_force() {
     for (log, given_up, says) in [
         ("log-before", None, "not comparable"),
         (
+            "log-of-the-backup",
+            Some(3),
+            "stands at record 10 of log \"log-of-the-backup\", 3 past record 7, where the \
+             primary's log went on from it, and lacks what the primary wrote in the 3 records \
+             after that, up to its last report",
+        ),
+        (
             "log-restored",
             Some(0),
             "node \"c\" is at clock 10, as far as",
@@ -404,4 +419,42 @@ fn a_kept_copy_is_not_forced_beside_a_living_primary() {
         refused.message().contains("serving primary on node \"a\""),
         "{refused:?}"
     );
+}
+
+/// Where the log of a primary went on from that of a copy, which is a number only while the
+/// two logs have one clock and the copy stands past that end.
+#[test]
+fn the_end_from_which_a_restored_log_went_on() {
+    let end = |log_id: &str| crate::pb::LogEnd {
+        log_id: log_id.into(),
+        end_clock: 7,
+    };
+    let primary = LogPosition {
+        wal_generation: 1,
+        clock: 12,
+        log_id: "restored".into(),
+        earlier: vec![end("before")],
+        took_in: vec![end("taken in")],
+        ..Default::default()
+    };
+    for (log, generation, clock, parted) in [
+        ("before", 1, 9, Some(7)),
+        ("before", 1, 7, None),
+        ("before", 2, 9, None),
+        ("taken in", 1, 9, None),
+        ("restored", 1, 9, None),
+    ] {
+        let copy = LogPosition {
+            wal_generation: generation,
+            clock,
+            log_id: log.into(),
+            ..Default::default()
+        };
+        let [primary, copy] = [&primary, &copy].map(|it| StoredLogPosition::from(it.clone()));
+        assert_eq!(
+            primary.parted_from(&copy),
+            parted,
+            "{log} {generation} {clock}"
+        );
+    }
 }

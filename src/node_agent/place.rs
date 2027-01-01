@@ -11,7 +11,7 @@
 
 pub(super) mod further;
 #[cfg(test)]
-mod further_tests;
+pub(super) mod further_tests;
 
 use serde::{Deserialize, Serialize};
 

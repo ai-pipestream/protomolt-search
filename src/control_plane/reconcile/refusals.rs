@@ -337,6 +337,18 @@ pub(super) fn describe_lag(
             target.clock.saturating_sub(from.clock)
         );
     }
+    let parted = |position| Some((position, target.parted_from(position)?));
+    if let Some((position, end)) = replica.log_position.as_ref().and_then(parted) {
+        return format!(
+            "node {node:?} stands at record {} of log {:?}, {} past record {end}, where the \
+             primary's log went on from it, and lacks what the primary wrote in the {} records \
+             after that, up to its last report",
+            position.clock,
+            position.log_id,
+            position.clock - end,
+            target.clock.saturating_sub(end)
+        );
+    }
     match &replica.log_position {
         None => format!("node {node:?} stated no position"),
         Some(position) if !position.same_clocks(target) => format!(

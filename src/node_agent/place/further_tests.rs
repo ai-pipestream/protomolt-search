@@ -44,7 +44,7 @@ async fn held_by(node: &NodeAgent) -> HealthResponse {
 }
 
 /// A round of `node` that is cut off once it has brought `calls` writes.
-async fn round_of(calls: usize, it: &Move, node: &NodeAgent) {
+pub(in crate::node_agent) async fn round_of(calls: usize, it: &Move, node: &NodeAgent) {
     let (own, service) = {
         let shards = node.shards();
         (shards["s0"].addr.clone(), shards["s0"].node.clone())
