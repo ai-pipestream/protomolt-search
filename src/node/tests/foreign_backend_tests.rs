@@ -18,6 +18,7 @@ fn config(path: &Path, backend: &str) -> NodeConfig {
     NodeConfig {
         index_path: Some(path.to_path_buf()),
         vector_backend: backend.to_string(),
+        vector_embedding: crate::harness::test_embedding(DIM),
         ..Default::default()
     }
 }

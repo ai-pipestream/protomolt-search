@@ -155,6 +155,7 @@ impl<'a> TreeBuild<'a> {
             exact_vector_path: crate::node::segments_root(&index_path),
             vector_path: index_path,
             bm25_path: None,
+            routing_keys: Default::default(),
             slot_offset: self.plan.slot_offsets[index],
             hash_lo: child.hash_lo,
             hash_hi: child.hash_hi,

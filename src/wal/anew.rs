@@ -17,6 +17,9 @@ use super::sources;
 use super::trouble::Trouble;
 use super::writer::WalWriter;
 
+#[cfg(test)]
+use super::faults::{self, Step};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Which {
     Sources,
@@ -29,7 +32,8 @@ struct Part {
     which: Which,
     path: PathBuf,
     length: u64,
-    records: u64,
+    /// `None` where only the length is known. That many whole records are all of them.
+    records: Option<u64>,
 }
 
 /// What has to be written anew. The log takes no record until it is
@@ -55,15 +59,11 @@ impl Anew {
     pub(crate) fn write(self) -> io::Result<WrittenAnew> {
         let mut files = Vec::with_capacity(self.parts.len());
         for part in &self.parts {
-            let next = part.path.with_extension("wal.anew");
-            let written = part.write(&next);
-            let file = written.inspect_err(|error| {
-                let _ = std::fs::remove_file(&next);
+            let file = part.replace().inspect_err(|error| {
                 if error.kind() == io::ErrorKind::InvalidData {
                     self.trouble.is_lost(&self.dir, error);
                 }
             })?;
-            std::fs::rename(&next, &part.path)?;
             files.push((part.which, file));
         }
         File::open(&self.dir)?.sync_all()?;
@@ -75,7 +75,73 @@ impl Anew {
     }
 }
 
+/// Cut the file of a bucket or of the markers back to its first `records`, which end at
+/// `length`.
+pub(super) fn cut_log(path: &Path, length: u64, records: u64) -> io::Result<()> {
+    let which = Which::Bucket(0);
+    let records = Some(records);
+    cut(Part {
+        which,
+        path: path.to_path_buf(),
+        length,
+        records,
+    })
+}
+
+/// Cut the file of sources back to `length`, where one of its blobs ends.
+pub(super) fn cut_sources(path: &Path, length: u64) -> io::Result<()> {
+    cut(Part {
+        which: Which::Sources,
+        path: path.to_path_buf(),
+        length,
+        records: None,
+    })
+}
+
+/// Cut a file back to `part` and sync it. Its sync can fail because of an earlier write, also
+/// one of a process that is gone. The file is written anew then.
+fn cut(part: Part) -> io::Result<()> {
+    let Err(error) = part.shorten() else {
+        return Ok(());
+    };
+    let path = part.path.display();
+    eprintln!("wal: {path} can't be cut back to its last flush ({error}) and is written anew");
+    let replaced = part.replace().and_then(|_| {
+        let dir = part
+            .path
+            .parent()
+            .expect("a file of the log is in its folder");
+        File::open(dir)?.sync_all()
+    });
+    replaced.map_err(|again| {
+        let what = format!(
+            "{path} can't be cut back to its last flush ({error}), nor written anew: {again}"
+        );
+        io::Error::new(again.kind(), what)
+    })
+}
+
 impl Part {
+    fn shorten(&self) -> io::Result<()> {
+        let file = OpenOptions::new().write(true).open(&self.path)?;
+        #[cfg(test)]
+        faults::before(Step::Cut, &file)?;
+        file.set_len(self.length)?;
+        #[cfg(test)]
+        faults::before(Step::Sync, &file)?;
+        file.sync_all()
+    }
+
+    /// Write and sync a new file and move it to the place of the old one.
+    fn replace(&self) -> io::Result<File> {
+        let next = self.path.with_extension("wal.anew");
+        let file = self.write(&next).inspect_err(|_| {
+            let _ = std::fs::remove_file(&next);
+        })?;
+        std::fs::rename(&next, &self.path)?;
+        Ok(file)
+    }
+
     fn write(&self, next: &Path) -> io::Result<File> {
         let mut to = OpenOptions::new()
             .create(true)
@@ -94,15 +160,19 @@ impl Part {
             return Err(gone(format!("{copied} of {} bytes are there", self.length)));
         }
         let (records, length) = match self.which {
+            Which::Sources if self.length == 0 => (0, 0),
             Which::Sources => sources::count(next)?,
             _ => scan_records(next).map(|scan| (scan.last_seq, scan.valid_len))?,
         };
-        if (records, length) != (self.records, self.length) {
+        let expected = self.records.unwrap_or(records);
+        if (records, length) != (expected, self.length) {
             return Err(gone(format!(
-                "{records} of {} records are whole",
-                self.records
+                "{records} records with {length} of {} bytes are whole",
+                self.length
             )));
         }
+        #[cfg(test)]
+        faults::before(Step::Sync, &to)?;
         to.sync_all()?;
         Ok(to)
     }
@@ -140,7 +210,7 @@ impl WalWriter {
                     which,
                     path,
                     length,
-                    records,
+                    records: Some(records),
                 })
                 .collect(),
             trouble: Arc::clone(&self.trouble),

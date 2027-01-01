@@ -21,6 +21,7 @@ use crate::wal::EarlierLog;
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Filled {
     pub documents: u64,
+    /// 0 in a shard without vectors, whose sealed rows count as vectors otherwise.
     pub vectors: u64,
     pub deletes: u64,
 }
@@ -29,7 +30,10 @@ impl Filled {
     pub(crate) fn of(health: &HealthResponse) -> Self {
         Self {
             documents: health.document_slots,
-            vectors: health.num_vectors,
+            vectors: match health.holds_vectors {
+                true => health.num_vectors,
+                false => 0,
+            },
             deletes: health.deleted_docs,
         }
     }

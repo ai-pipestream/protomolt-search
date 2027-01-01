@@ -120,6 +120,9 @@ pub(super) fn plan_depths(
         selection_k,
         fetch_k,
         collapse_may_deepen,
+        page_may_deepen: cursor.is_some()
+            && !matches!(shape, Shape::Browse)
+            && depth_follows_cursor(pool, dense.policy_depth),
     };
     Ok((cursor, depths))
 }
@@ -171,15 +174,27 @@ fn fetch_depth(
                 }
                 Ok(depth)
             }
-            None => c.rank.checked_add(effective_k).ok_or_else(|| {
-                refuse(format!(
-                    "cursor rank ({}) plus k ({effective_k}) overflows u32",
-                    c.rank
-                ))
-            }),
+            // An earlier run of this request found the boundary deeper
+            // than the cursor says: the page starts there.
+            None => {
+                let rank = base.deeper.boundary.map_or(c.rank, |at| at.max(c.rank));
+                rank.checked_add(effective_k).ok_or_else(|| {
+                    refuse(format!(
+                        "cursor rank ({rank}) plus k ({effective_k}) overflows u32"
+                    ))
+                })
+            }
         },
         (_, None, None) => Ok(policy_depth.unwrap_or(effective_k)),
     }
+}
+
+/// Whether [`fetch_depth`] takes the cursor's rank plus the page, the one
+/// depth that may follow the boundary when rows come to stand before it. A
+/// fixed pool and a policy depth are one measured depth on every page: a
+/// deeper search there would be another ranking.
+fn depth_follows_cursor(pool: Option<u32>, policy_depth: Option<u32>) -> bool {
+    pool.is_none() && policy_depth.is_none()
 }
 
 fn check_stage2_pool_bounds(
@@ -205,4 +220,20 @@ fn check_stage2_pool_bounds(
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a page whose depth is its cursor's rank plus `k` is searched
+    /// again deeper. In a pool of `selection_k` rows, or at a policy's
+    /// depth, the order belongs to that depth.
+    #[test]
+    fn a_fixed_pool_or_a_policy_depth_is_never_searched_deeper() {
+        assert!(depth_follows_cursor(None, None));
+        assert!(!depth_follows_cursor(Some(100), None));
+        assert!(!depth_follows_cursor(None, Some(100)));
+        assert!(!depth_follows_cursor(Some(100), Some(100)));
+    }
 }

@@ -123,7 +123,10 @@ impl Held {
         }
         if let Some(filled) = &mut held.counts.filled {
             filled.documents = filled.documents.max(manifest.document_rows);
-            filled.vectors = filled.vectors.max(manifest.vector_rows);
+            // The image counts a row without a vector as well.
+            if health.holds_vectors {
+                filled.vectors = filled.vectors.max(manifest.vector_rows);
+            }
         }
         held
     }

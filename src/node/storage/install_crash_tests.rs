@@ -93,7 +93,7 @@ fn in_directory(config: &NodeConfig, directory: &Path) -> NodeConfig {
     }
 }
 
-fn install(source: &NodeServiceImpl, node: &NodeServiceImpl) -> Result<(), Status> {
+pub(super) fn install(source: &NodeServiceImpl, node: &NodeServiceImpl) -> Result<(), Status> {
     let staged = generation_tmp_dir(node.config().index_path.as_ref().unwrap());
     let exported = source.export_snapshot_blocking(&staged).unwrap();
     let mut manifest = RepositoryManifest::from_pb(&exported.manifest.unwrap()).unwrap();

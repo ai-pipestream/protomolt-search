@@ -81,7 +81,7 @@ async fn compact(agent: &NodeAgent) {
         .unwrap();
 }
 
-fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+pub(super) fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
     for it in std::fs::read_dir(from).unwrap() {
         let it = it.unwrap();

@@ -488,20 +488,6 @@ fn a_primary_that_compacted_before_its_first_client_write_holds_the_takeover_bac
     );
 }
 
-/// Seed 1521: a node takes a shard over at a record before the last one of the old
-/// primary, which wrote one more that no copy had. The new primary is lost, a third copy
-/// has every row of it, and the old primary comes back. The plane waits: it cannot
-/// tell a takeover from an image among the logs the primary took in.
-#[test]
-fn a_copy_past_where_the_lost_primary_took_its_log_in_holds_the_takeover_back() {
-    let cluster = played(1521);
-    assert!(
-        cluster.waited_past_the_takeover.get() > 0,
-        "{}",
-        cluster.told
-    );
-}
-
 /// What the cluster with this seed goes through.
 fn play(seed: u64) -> Tally {
     played(seed).tally

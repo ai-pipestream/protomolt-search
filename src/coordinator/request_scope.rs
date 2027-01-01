@@ -573,6 +573,8 @@ impl RequestScope {
 
 mod ahead;
 mod awaited;
+mod before_cursor;
+pub(crate) use before_cursor::RunKept;
 mod coming_back;
 mod copy_issues;
 #[cfg(test)]

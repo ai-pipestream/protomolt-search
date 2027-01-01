@@ -260,10 +260,10 @@ impl DurableControlPlane {
         let is_beside = |held: &StoredReplica| {
             let is_of_shard = held.shard_id == action.shard_id
                 && !dropped.is_some_and(|dropped| held.begins_unlike(dropped));
-            // One made before its primary took over lacks the rows taken since.
+            // One that does not follow its primary lacks the rows taken since.
             is_of_shard
                 && held.is_sure()
-                && !held.is_of_an_earlier_primary
+                && Self::surely_follows_its_primary(state, held)
                 && is_there(&held.node_id)
                 && stays(state, held)
         };

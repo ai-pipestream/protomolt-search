@@ -119,3 +119,13 @@ async fn a_copy_stays_while_another_with_its_rows_is_not_ready() {
     agent.stop();
     std::fs::remove_dir_all(&agent.inner.config.data_dir).unwrap();
 }
+
+/// A build without optimization keeps a future on the stack once for every step that it
+/// is handed through, and a thread has 2 MiB. A large step belongs on the heap.
+#[tokio::test]
+async fn a_round_of_the_worker_is_small() {
+    let plane = ScriptedPlane::new(0, &[15_000]);
+    let agent = agent_over(channel_to(ClusterControlServer::new(plane)), "small-round");
+    let round = size_of_val(&agent.run_once());
+    assert!(round <= 20 << 10, "a round takes {round} bytes");
+}

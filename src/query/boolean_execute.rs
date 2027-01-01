@@ -6,7 +6,7 @@ use tonic::Status;
 use super::boolean_compile::{BooleanLeafMeta, CompiledBoolean, LexicalClause};
 use super::boolean_request::{validate, BooleanRequest};
 use super::boosts::{apply_boosts, window_boosts};
-use super::cursor::page;
+use super::cursor::{page, Boundary};
 use super::response::{apply_scorer, done, fill_projected, finish_prof, ms, scored_hit};
 use crate::coordinator::{BooleanFanout, BooleanFanoutPlan, CoordinatorServiceImpl};
 use crate::pb::{
@@ -61,7 +61,9 @@ pub(super) async fn execute_recursive_boolean(
         let scorer_name: Option<String> = scorer.as_ref().map(|s| s.executed_suffix());
         crate::explain::finish(&mut hits, &window_boosts(&boosts), scorer_name.as_deref())?;
     }
-    let (mut hits, next_cursor) = page(hits, k, cursor.as_ref())?;
+    // The match set is exact: a short page is its end.
+    let cut = page(hits, k, cursor.as_ref(), Boundary::MustBeThere, false)?;
+    let (mut hits, next_cursor) = (cut.hits, cut.next);
     let compiled_projections = crate::coordinator::compile_projections(&req.projections)?;
     fill_projected(coordinator, &compiled_projections, &mut hits, &mut profile).await?;
     let mut response = done(

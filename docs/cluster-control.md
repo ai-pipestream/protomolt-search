@@ -538,6 +538,29 @@ takes, the former primary's among them. The published routes name none of these
 until a completed `COPY_REPLICA` has made it again
 (`is_of_an_earlier_primary` in the control state).
 
+The same holds for a copy whose primary has another log than the one the copy reads.
+A backup put back, an image laid in and a compaction each begin one, and the
+primary's node refuses the copy every record from then on. The generation doesn't
+always show it: a restored log can have the number of the one before, and a primary
+that took over reports the number of its image. So the plane compares the two log
+positions as well. While neither log names the place where the other stands, as an
+identity before a restart, no search goes to the copy and it counts as none of the
+shard's copies. The same holds when the primary's log ends before the place where the
+copy stands, as after a backup before anything is written to it.
+
+The plane says so only from the primary's second report since the copy came to stand
+where it is, because the first can be older than the copy's. A copy made right after a
+compaction stands in a log that the plane has not heard of yet, and the move it was
+made for goes on. Until then no image goes over such a copy either.
+
+The plan has a `COPY_REPLICA` for the copy's node, with the reason, when the positions
+show that the primary has every record of the copy. When they don't, the copy can have
+records that a backup lacks. No image goes over it then, another node gets the copy
+that the shard lacks, and `refused_actions` names the copy with the command that gives
+it up. A copy that other nodes make superfluous is named too. The copy stays `ready`,
+which says that it has its data and can be chosen to take over or be forced to, and it
+takes over only by the rules for that.
+
 `DROP_REPLICA` closes the copy's listener, removes its directory, and
 completes with no output; the plane lists drops for retired copies after
 a promotion, and for the copies that other nodes hold of a shard that a
@@ -771,17 +794,22 @@ plans its image, and the node takes it by the same comparison. A copy that still
 the primary needs none, as when the node it turned down had taken over for a while and
 the former primary leads again: it is a ready copy once it has read on in that
 primary's log, which refuses a copy that stands past a cut. A copy that is only not
-ready, such as one still catching up, does not say so and is waited for. A kept copy
-never takes over by itself. If the primary is lost for good, `refused_actions` names the
-copy, with how far it is known to lack the primary's records or that this can't be told,
-and `ForcePromoteReplica` makes it the primary: the operator says with it that its rows
-are to be the shard's. Without `accept_record_loss` the call is refused and says the
-same about what the copy lacks. `forced_promotions` records how many records were given
-up, and leaves the number out when nobody knows it. The copy is ready from the call on,
-also one that never caught up with its primary, and no ready copy that has more takes
-over from it again. A copy whose node was killed while an image went over it has no whole
-shard on record. Unless it was ready before, it is not offered, and the call is refused.
-A primary that is there and not ready gets no route, so `refused_actions` names it.
+ready, such as one still catching up, does not say so and is waited for. The node has to
+turn an image down only when the plane could not see it coming, as when the primary's
+report names no place in a log. Otherwise the plane spares the copy by the same
+comparison: it stays ready, no search goes to it, and an operator can force it to lead.
+
+A kept copy never takes over by itself. If the primary is lost for good,
+`refused_actions` names the copy, with how far it is known to lack the primary's records
+or that this can't be told, and `ForcePromoteReplica` makes it the primary: the operator
+says with it that its rows are to be the shard's. Without `accept_record_loss` the call
+is refused and says the same about what the copy lacks. `forced_promotions` records how
+many records were given up, and leaves the number out when nobody knows it. The copy is
+ready from the call on, also one that never caught up with its primary, and no ready copy
+that has more takes over from it again. A copy whose node was killed while an image went
+over it has no whole shard on record. Unless it was ready before, it is not offered, and
+the call is refused. A primary that is there and not ready gets no route, so
+`refused_actions` names it.
 
 A backup that an operator puts onto a copy makes it a kept copy as well, whether as an
 image or as files. What the node had noted of how far the copy had read is not true of

@@ -331,6 +331,7 @@ fn held(wal_generation: u64, documents: u64, vectors: u64, deletes: u64) -> Heal
         wal_log_id: "own".into(),
         wal_high_watermark: 40,
         num_vectors: vectors,
+        holds_vectors: vectors > 0,
         document_slots: documents,
         deleted_docs: deletes,
         ..Default::default()

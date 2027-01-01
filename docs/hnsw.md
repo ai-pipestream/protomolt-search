@@ -745,6 +745,12 @@ walk of the shard is whole and in the answer, so the issue names no lost
 shard: coverage stays complete, a search that refuses a partial answer is
 served, and a cursor goes on (`docs/query-status.md`).
 
+The pages of a list are searches of their own, each deeper than the one
+before it, so a later page's walk can find a row that ranks before its
+cursor and that the earlier page missed. The page counts such rows and
+warns with `QUERY_ISSUE_REASON_ROWS_BEFORE_CURSOR`, and the list goes on
+(`docs/query-api.md`, "Rows found before the cursor").
+
 A waiting walk keeps the images it goes on over when a flush or a compaction
 replaces them. A node keeps those of two sets of a shard's segments at most,
 however many walks wait: once walks have paused on two newer sets, an older

@@ -386,3 +386,22 @@ fn a_segment_records_its_colocation_proof_and_a_retry_cannot_change_it() {
         "one unproven segment clears the set"
     );
 }
+
+/// Keys for more rows than the segment has are another segment's.
+#[test]
+fn a_segment_with_routing_keys_past_its_rows_is_refused() {
+    let whole = publication_fixture("keys-past", &["one", "two"]);
+    for (row, fits) in [(1, true), (2, false)] {
+        let mut store = Bm25Store::load(&whole.bm25).unwrap();
+        store.set_routing_key(row, b"key").unwrap();
+        store.save(&whole.bm25).unwrap();
+        let catalog = SegmentCatalog::open(whole.root.join(format!("catalog-{row}"))).unwrap();
+        match catalog.append(source(&whole, "s0", 0)) {
+            Ok(set) => assert!(fits && set.bm25(0).routing_key(row) == Some(b"key")),
+            Err(refused) => assert!(
+                !fits && refused.contains("2 rows but routing keys for 3"),
+                "{refused}"
+            ),
+        }
+    }
+}

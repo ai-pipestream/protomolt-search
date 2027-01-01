@@ -207,4 +207,24 @@ mod tests {
             "{refused}"
         );
     }
+
+    /// A shard that skipped its wider graph walk answered with fewer of the
+    /// best rows than the fleet gives when it is left alone: no measurement
+    /// either, though every shard answered and the answer is complete.
+    #[test]
+    fn a_measured_query_with_a_skipped_wider_walk_ends_the_sweep() {
+        let skipped = QueryResponse {
+            status: QueryStatus::Warn as i32,
+            issues: vec![QueryIssue {
+                reason: QueryIssueReason::WideningSkipped as i32,
+                shard: Some(1),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let refused = require_whole_answer(&skipped).unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::Aborted);
+        let named = "QUERY_ISSUE_REASON_WIDENING_SKIPPED";
+        assert!(refused.message().contains(named), "{refused}");
+    }
 }

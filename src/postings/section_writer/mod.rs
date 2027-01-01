@@ -182,6 +182,7 @@ struct V6Layout {
     pos_lengths_offs: Vec<(usize, u64, u64)>,
     splade_offs: Vec<(usize, u64, u64)>,
     vector_span_offs: Vec<u64>,
+    routing_keys: Option<(u64, u64)>,
 }
 
 fn compute_header_size(params: &V6PayloadParams<'_>, has_columns: bool) -> u64 {
@@ -268,6 +269,7 @@ fn compute_layout(params: &V6PayloadParams<'_>) -> io::Result<V6Layout> {
         pos_lengths_offs: tail.pos_lengths_offs,
         splade_offs: tail.splade_offs,
         vector_span_offs: tail.vector_span_offs,
+        routing_keys: tail.routing_keys,
     })
 }
 
@@ -281,6 +283,7 @@ struct TailColumnOffs {
     pos_lengths_offs: Vec<(usize, u64, u64)>,
     splade_offs: Vec<(usize, u64, u64)>,
     vector_span_offs: Vec<u64>,
+    routing_keys: Option<(u64, u64)>,
 }
 
 fn compute_tail_column_offs(
@@ -339,6 +342,11 @@ fn compute_tail_column_offs(
         vector_span_offs.push(*cursor);
         *cursor += 8 * n_slots;
     }
+    let routing_keys = (!cols.routing_keys.is_empty()).then(|| {
+        let section = (*cursor, cols.routing_keys.encoded_len(n_slots));
+        *cursor += section.1;
+        section
+    });
     Ok(TailColumnOffs {
         positions_offs,
         sentences_offs,
@@ -349,6 +357,7 @@ fn compute_tail_column_offs(
         pos_lengths_offs,
         splade_offs,
         vector_span_offs,
+        routing_keys,
     })
 }
 
