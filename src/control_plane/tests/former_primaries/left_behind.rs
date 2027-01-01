@@ -297,26 +297,24 @@ fn a_move_goes_on_while_the_primary_has_not_reported_since() {
 /// keeps its rows, or stands past where the log of `a` went on from the log of `b`.
 #[test]
 fn a_move_onto_a_copy_that_keeps_its_rows_does_not_wait_for_the_primary() {
-    let keeps = || ShardReplicaState {
+    let keeps = ShardReplicaState {
         role: Replica as i32,
         ready: false,
         keeps_its_rows: true,
         ..a_in("log-new", |it| it.wal_generation += 1)
     };
-    let stands_past = || ShardReplicaState {
+    let stands_past = ShardReplicaState {
         role: Replica as i32,
         ..a_in("log-a", |it| it.clock = 120)
     };
-    let ways: [(&str, fn() -> ShardReplicaState); 2] =
-        [("keeps its rows", keeps), ("stands past", stands_past)];
-    for (way, of_b) in ways {
+    for (way, of_b) in [("keeps its rows", keeps), ("stands past", stands_past)] {
         let plane = DurableControlPlane::in_memory(policy());
         let [a, b] = a_and_b(&plane);
         let went_on = took_in_log_a(a_in("log-b", |_| {}));
         speaks(&plane, &a, went_on);
         let plan = plane.reconcile(false, 3).unwrap().0;
         assert_eq!(copies_planned(&plan).len(), 1, "{way}: {plan:?}");
-        report_replica(&plane, &b, of_b(), 3);
+        report_replica(&plane, &b, of_b, 3);
         let plan = plane.reconcile(false, 4).unwrap().0;
         assert!(copies_planned(&plan).is_empty(), "{way}: {plan:?}");
     }
