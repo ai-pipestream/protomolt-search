@@ -41,8 +41,10 @@ fn reads(round: &RoundProgress, ops: Vec<Op>) {
     }
 }
 
-fn documents(rows: usize) -> Op {
+/// Documents for `rows` rows, from `first_id` on.
+fn documents(first_id: u64, rows: usize) -> Op {
     Op::AddDocuments(LoggedAddDocuments {
+        first_id,
         documents: vec![AddDocumentsRequest::default(); rows],
         ..Default::default()
     })
@@ -79,9 +81,9 @@ fn the_place_is_before_the_first_record_that_lacks_something() {
     reads(
         &round,
         vec![
-            documents(2),
+            documents(5, 2),
             vectors(2),
-            documents(1),
+            documents(7, 1),
             vectors(1),
             delete(),
             replacement,
@@ -108,6 +110,38 @@ fn the_place_is_before_the_first_record_that_lacks_something() {
     assert_eq!(round.reached(filled(8, 8, 3)), Some(end));
 }
 
+/// Rows with a vector alone come before a document. Its slot is behind theirs, and a copy
+/// that has it has not the document after it.
+#[test]
+fn a_document_behind_vectors_alone_counts_by_its_row() {
+    let round = round();
+    let source = HealthResponse {
+        wal_log_id: "a".into(),
+        slot_offset: 100,
+        ..Default::default()
+    };
+    round.follows(&source, filled(5, 5, 1));
+    reads(
+        &round,
+        vec![
+            vectors(2),
+            documents(107, 1),
+            vectors(1),
+            documents(108, 1),
+            vectors(1),
+        ],
+    );
+    for (held, at) in [
+        (filled(5, 7, 1), Some(11)),
+        (filled(8, 7, 1), Some(12)),
+        (filled(8, 8, 1), Some(13)),
+        (filled(9, 8, 1), Some(14)),
+        (filled(9, 9, 1), Some(15)),
+    ] {
+        assert_eq!(clock(&round, held), at, "{held:?}");
+    }
+}
+
 /// A flush, the note of a write call and a delete of a row that is not there add nothing
 /// to what the copy holds. None of them brings the place past a record that is missing.
 #[test]
@@ -119,12 +153,12 @@ fn a_record_that_adds_nothing_moves_the_place_past_nothing_missing() {
         &round,
         vec![
             flush(),
-            documents(1),
+            documents(5, 1),
             call(),
             vectors(1),
             flush(),
             delete(),
-            documents(1),
+            documents(6, 1),
             flush(),
         ],
     );
@@ -143,7 +177,7 @@ fn a_record_that_adds_nothing_moves_the_place_past_nothing_missing() {
 fn a_binding_counts_once_the_copy_has_confirmed_it() {
     let unconfirmed = round();
     let binding = || Op::Bind(LoggedBinding::default());
-    reads(&unconfirmed, vec![binding(), documents(1)]);
+    reads(&unconfirmed, vec![binding(), documents(5, 1)]);
     assert_eq!(clock(&unconfirmed, filled(6, 5, 1)), None);
 
     let round = round();
@@ -153,7 +187,7 @@ fn a_binding_counts_once_the_copy_has_confirmed_it() {
     assert_eq!(clock(&round, filled(6, 6, 1)), None);
     round.reads(&WalRecord {
         clock: 12,
-        op: Some(documents(1)),
+        op: Some(documents(5, 1)),
         ..Default::default()
     });
     assert_eq!(clock(&round, filled(5, 5, 1)), None);
@@ -165,7 +199,7 @@ fn a_binding_counts_once_the_copy_has_confirmed_it() {
 #[test]
 fn a_confirmed_place_goes_with_the_rows() {
     let round = round();
-    reads(&round, vec![documents(1), vectors(1), documents(1)]);
+    reads(&round, vec![documents(5, 1), vectors(1), documents(6, 1)]);
     round.has_the_earlier();
     assert_eq!(clock(&round, filled(6, 6, 1)), Some(12));
     assert_eq!(clock(&round, filled(7, 6, 1)), Some(13));
@@ -202,7 +236,7 @@ fn a_place_past_the_end_of_the_log_has_its_new_name() {
         round.follows(&source, before);
         reads(
             &round,
-            vec![documents(1), vectors(1), documents(1), vectors(1)],
+            vec![documents(5, 1), vectors(1), documents(6, 1), vectors(1)],
         );
         let clock = clock(&round, filled(7, 7, 2));
         let named = clock.map(|clock| (clock, round.log_at(clock).log_id));

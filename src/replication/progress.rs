@@ -45,15 +45,19 @@ impl Filled {
             && self.deletes >= other.deletes
     }
 
-    /// What a shard with this holds after `record`.
-    fn after(mut self, record: &WalRecord) -> Self {
+    /// What a shard with this holds after `record`, when its rows begin at `slot_offset`.
+    /// Its documents end with the last one: rows before it can have a vector alone.
+    fn after(mut self, record: &WalRecord, slot_offset: u64) -> Self {
         match &record.op {
             Some(Op::AddVectors(add)) => {
                 let batch = add.batch.as_ref();
                 let rows = batch.map(|it| (it.vectors.len() as u64).checked_div(it.dim.into()));
                 self.vectors += rows.flatten().unwrap_or(0);
             }
-            Some(Op::AddDocuments(add)) => self.documents += add.documents.len() as u64,
+            Some(Op::AddDocuments(add)) => {
+                let end = add.first_id + add.documents.len() as u64;
+                self.documents = end.saturating_sub(slot_offset).max(self.documents);
+            }
             Some(Op::DeleteDocument(_) | Op::Replacement(_)) => self.deletes += 1,
             _ => {}
         }
@@ -93,6 +97,8 @@ struct State {
     read: VecDeque<Read>,
     /// The log that the round reads.
     log: ReadLog,
+    /// The id of the first row of the shard.
+    slot_offset: u64,
     /// What the copy held when the round began, which an earlier one may have brought.
     held_before: Filled,
     /// The round has read a record of which nobody can say where it is.
@@ -157,6 +163,7 @@ impl RoundProgress {
                 log_id: from.log_id.clone(),
                 earlier: from.log_earlier.clone(),
             },
+            slot_offset: 0,
             held_before: held,
             is_lost: false,
         };
@@ -176,6 +183,7 @@ impl RoundProgress {
     pub(super) fn follows(&self, source: &HealthResponse, held: Filled) {
         let mut state = self.state();
         state.held_before = held;
+        state.slot_offset = source.slot_offset;
         state.log = ReadLog {
             log_id: source.wal_log_id.clone(),
             earlier: (source.wal_earlier_logs.iter().cloned())
@@ -191,10 +199,11 @@ impl RoundProgress {
         if !state.goes_past(&self.from.log_id, last, record.clock) {
             return;
         }
+        let filled = last.filled.after(record, state.slot_offset);
         state.read.push_back(Read {
             place: CountedPlace {
                 clock: record.clock,
-                filled: last.filled.after(record),
+                filled,
             },
             is_uncounted: matches!(record.op, Some(Op::Bind(_))),
         });

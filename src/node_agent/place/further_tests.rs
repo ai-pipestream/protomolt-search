@@ -10,7 +10,7 @@ use crate::node_agent::host::node_health;
 use crate::node_agent::lead_tests::started_again;
 use crate::node_agent::moves_tests::{lose, Move};
 use crate::node_agent::rows_past_cursor_tests::three_copies;
-use crate::node_agent::split::retry_tests::{add_rows, ROWS};
+use crate::node_agent::split::retry_tests::{add_documents_of, add_rows, add_vectors_of, ROWS};
 use crate::node_agent::{NodeAgent, PlacedShard};
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{
@@ -421,4 +421,55 @@ fn the_further_place_counts_while_the_copy_holds_as_much() {
         ..held(1, 9, 9, 3)
     };
     assert_eq!(clock(&placed, put_back), 17);
+}
+
+/// Rows that are a vector alone stand before the next document, which takes a row behind
+/// them. A copy counts the documents of a round by their rows then, or it states records
+/// that it lacks and takes over from one that has them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn documents_behind_vectors_alone_are_not_stated_before_they_came() {
+    let (it, b) = three_copies("behind-vectors-alone").await;
+    let keys = |name: &str, n| (0..n).map(|i| format!("{name}{i}")).collect::<Vec<_>>();
+    add_vectors_of(&it.old_addr, &keys("alone", 5))
+        .await
+        .unwrap();
+    a_row(&it, "behind").await;
+    a_delete(&it).await;
+    it.c.run_once().await.unwrap();
+    let before = end_of_a(&it).await;
+    let documents = keys("document", 3);
+    for key in &documents {
+        add_documents_of(&it.old_addr, std::slice::from_ref(key))
+            .await
+            .unwrap();
+    }
+    let end = end_of_a(&it).await;
+    // A row is open until its vector comes, and a round stops before it.
+    add_vectors_of(&it.old_addr, &documents).await.unwrap();
+
+    // One copy gets the documents. The other one's round, a longer one, ends before them.
+    round_of(1, &it, &it.c).await;
+    round_of(4, &it, &b).await;
+    let of_b = stated(&it, &b).await.clock;
+    let of_c = stated(&it, &it.c).await.clock;
+    lose(&it.record_of_the_plane, &it.a, &[&b, &it.c]).await;
+    let primary = it.primary().await;
+    for _ in 0..4 {
+        for node in [&b, &it.c] {
+            let _ = node.run_once().await;
+            node.report_all().await.unwrap();
+        }
+        it.reconcile().await;
+    }
+    for node in [&b, &it.c] {
+        assert_eq!(held_by(node).await.document_slots, ROWS + 9);
+    }
+    assert_eq!(of_c, end);
+    assert!(
+        of_b <= before,
+        "b states record {of_b}, and has them up to {before}"
+    );
+    assert_eq!(primary, "c");
+    b.stop();
+    it.ended();
 }
