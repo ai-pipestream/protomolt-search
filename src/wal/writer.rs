@@ -165,6 +165,8 @@ pub struct WalWriter {
     pub(super) calls: WriteCalls,
     /// What goes in front of the next row.
     pub(super) next_call: Option<LoggedWriteCall>,
+    /// What the control plane has heard of the quiet of this log.
+    pub(super) quiet_hold: super::hold::QuietHold,
 }
 
 impl WalWriter {
@@ -212,6 +214,7 @@ impl WalWriter {
             trouble: Arc::default(),
             calls: WriteCalls::default(),
             next_call: None,
+            quiet_hold: Default::default(),
         })
     }
 
@@ -283,6 +286,7 @@ impl WalWriter {
                         trouble: Arc::default(),
                         calls: WriteCalls::default(),
                         next_call: None,
+                        quiet_hold: Default::default(),
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match read_manifest(&dir) {
@@ -354,6 +358,7 @@ impl WalWriter {
             trouble: Arc::default(),
             calls: WriteCalls::default(),
             next_call: None,
+            quiet_hold: Default::default(),
         })
     }
 

@@ -229,6 +229,7 @@ mod kept;
 mod marker_sync;
 mod origin;
 mod quiet;
+mod quiet_hold;
 mod recover;
 mod sources;
 mod torture;

@@ -10,7 +10,8 @@ impl NodeServiceImpl {
         if matches!(self.role(), Role::Leads(_)) {
             return false;
         }
-        let _shard = self.write_awaited();
+        let mut shard = self.write_awaited();
+        hold_a_log_that_took_over(&mut shard);
         self.begin_to_lead();
         true
     }
@@ -29,6 +30,7 @@ impl NodeServiceImpl {
         if may_be_cut_off {
             self.end_with_a_whole_row(&mut guard)?;
         }
+        hold_a_log_that_took_over(&mut guard);
         self.begin_to_lead();
         Ok(Some(held))
     }
@@ -39,5 +41,16 @@ impl NodeServiceImpl {
             fences.role = Role::Leads(next_turn());
             fences.primary_addr = None;
         });
+    }
+}
+
+/// A log that took another in may have been reported quiet, also before a restart:
+/// it takes no record of a client before the plane has heard that it is no longer
+/// quiet (`WalWriter::hold_for_the_plane`).
+fn hold_a_log_that_took_over(shard: &mut ShardState) {
+    if let Some(wal) = shard.wal.as_mut() {
+        if !wal.manifest().took_in.is_empty() {
+            wal.hold_for_the_plane();
+        }
     }
 }

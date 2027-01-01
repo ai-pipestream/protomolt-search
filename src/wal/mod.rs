@@ -48,6 +48,7 @@ mod crc;
 pub(crate) mod faults;
 mod fence;
 mod frames;
+mod hold;
 mod kept;
 mod layout;
 mod manifest;

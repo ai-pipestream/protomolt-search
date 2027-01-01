@@ -1,0 +1,61 @@
+//! The first write of a client to a log that took the shard over waits until the
+//! control plane has heard that the log takes records again
+//! (`WalWriter::hold_for_the_plane`). Later writes find no hold and wait for
+//! nothing. Writes that come at once share one call to the plane.
+
+use super::*;
+
+impl NodeServiceImpl {
+    /// Before a write that `brings`: when the shard's log is held for the plane,
+    /// say no more that it is quiet, tell the plane, and lift the hold once the
+    /// plane has answered. Refused, with nothing stored and a reason to try again,
+    /// when the plane does not answer, and with the fence's refusal when the shard
+    /// takes no such write now.
+    pub(in crate::node) async fn plane_hears_of_writes(
+        &self,
+        brings: Brings,
+    ) -> Result<(), Status> {
+        if !matches!(brings, Brings::Part(_) | Brings::Other) || !self.log_is_held() {
+            return Ok(());
+        }
+        // A write that the shard refuses anyway tells nobody: the refusal is the answer.
+        self.check_fence_for(brings).map_err(nothing_stored)?;
+        let plane = self.ingest_fence.borrow().plane.clone();
+        let Some(plane) = plane else {
+            // No plane holds a report of this log.
+            self.change_log(WalWriter::release_for_the_plane);
+            return Ok(());
+        };
+        let one_call = plane.grants.telling(&plane.shard_id);
+        let _one_call = one_call.lock().await;
+        if !self.log_is_held() {
+            return Ok(());
+        }
+        self.change_log(WalWriter::end_quiet);
+        match plane.grants.tell(&plane.shard_id).await {
+            Ok(()) => {
+                self.change_log(WalWriter::plane_has_heard);
+                Ok(())
+            }
+            Err(error) => Err(nothing_stored(Status::unavailable(format!(
+                "the control plane did not hear that shard {:?} takes writes again after its \
+                 takeover: {error}; nothing is stored. Try again",
+                plane.shard_id
+            )))),
+        }
+    }
+
+    fn log_is_held(&self) -> bool {
+        let shard = crate::node::read_shard(&self.state);
+        shard
+            .wal
+            .as_ref()
+            .is_some_and(WalWriter::holds_for_the_plane)
+    }
+
+    fn change_log(&self, change: impl FnOnce(&mut WalWriter)) {
+        if let Some(wal) = self.write_awaited().wal.as_mut() {
+            change(wal);
+        }
+    }
+}

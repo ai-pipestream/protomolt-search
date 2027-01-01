@@ -381,7 +381,7 @@ impl NodeAgent {
             .filter(|shard| !retired_by_split(&config, &shard.shard_id))
             .map(|shard| (shard.shard_id.clone(), shard))
             .collect();
-        NodeAgent {
+        let agent = NodeAgent {
             inner: Arc::new(Inner {
                 config,
                 shards: Mutex::new(shards),
@@ -408,7 +408,22 @@ impl NodeAgent {
                 #[cfg(any(test, feature = "test-disk"))]
                 disk: std::sync::OnceLock::new(),
             }),
-        }
+        };
+        agent.tell_through_reports();
+        agent
+    }
+
+    /// Let the first write of a client to a log that took the shard over tell the
+    /// plane with a report of the shard (`WalWriter::hold_for_the_plane`).
+    fn tell_through_reports(&self) {
+        let agent = Arc::downgrade(&self.inner);
+        self.inner.grants.tell_with(Arc::new(move |shard_id| {
+            let agent = agent.clone();
+            Box::pin(async move {
+                let inner = agent.upgrade().ok_or("the node agent has stopped")?;
+                NodeAgent { inner }.report_shard(&shard_id).await.map(drop)
+            })
+        }));
     }
 
     /// The notifier configured shards should wake after a flush

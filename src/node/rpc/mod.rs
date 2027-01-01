@@ -169,8 +169,10 @@ impl NodeService for NodeServiceImpl {
         request: Request<crate::pb::ApplyWalBindingRequest>,
     ) -> Result<Response<crate::pb::ApplyWalBindingResponse>, Status> {
         self.rows_restored().await?;
-        self.handle_apply_wal_binding(self.meant_here(request)?)
-            .await
+        let request = self.meant_here(request)?;
+        let brings = self.brought_by(&request, Brings::Other);
+        self.plane_hears_of_writes(brings).await?;
+        self.handle_apply_wal_binding(request).await
     }
 
     async fn compact_shard(
@@ -216,6 +218,7 @@ impl NodeService for NodeServiceImpl {
         request: Request<ConfigureVectorBackendRequest>,
     ) -> Result<Response<ConfigureVectorBackendResponse>, Status> {
         self.rows_restored().await?;
+        self.plane_hears_of_writes(Brings::Other).await?;
         self.handle_configure_vector_backend(self.meant_here(request)?)
             .await
     }
@@ -227,6 +230,7 @@ impl NodeService for NodeServiceImpl {
         let request = self.meant_here(request)?;
         self.rows_restored().await?;
         let brings = self.brought_by(&request, Brings::Part(RowPart::Vector));
+        self.plane_hears_of_writes(brings).await?;
         let node = self.for_call(request.metadata(), brings).await?;
         crate::metrics::timed(Route::AddVectors, request, |request| {
             node.unless_fenced(node.handle_add_vectors(crate::metrics::nested(request)))
@@ -280,6 +284,7 @@ impl NodeService for NodeServiceImpl {
         let request = self.meant_here(request)?;
         self.rows_restored().await?;
         let brings = self.brought_by(&request, Brings::Part(RowPart::Document));
+        self.plane_hears_of_writes(brings).await?;
         let node = self.for_call(request.metadata(), brings).await?;
         crate::metrics::timed(Route::AddDocuments, request, |request| {
             node.unless_fenced(node.handle_add_documents(crate::metrics::nested(request)))
@@ -292,8 +297,10 @@ impl NodeService for NodeServiceImpl {
         request: Request<DeleteDocumentsRequest>,
     ) -> Result<Response<DeleteDocumentsResponse>, Status> {
         self.rows_restored().await?;
-        self.handle_delete_documents(self.meant_here(request)?)
-            .await
+        let request = self.meant_here(request)?;
+        let brings = self.brought_by(&request, Brings::Other);
+        self.plane_hears_of_writes(brings).await?;
+        self.handle_delete_documents(request).await
     }
 
     async fn commit_replacements(
@@ -301,8 +308,10 @@ impl NodeService for NodeServiceImpl {
         request: Request<CommitReplacementsRequest>,
     ) -> Result<Response<CommitReplacementsResponse>, Status> {
         self.rows_restored().await?;
-        self.handle_commit_replacements(self.meant_here(request)?)
-            .await
+        let request = self.meant_here(request)?;
+        let brings = self.brought_by(&request, Brings::Other);
+        self.plane_hears_of_writes(brings).await?;
+        self.handle_commit_replacements(request).await
     }
 
     async fn ingest_mapped(
@@ -311,6 +320,8 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<IngestMappedResponse>, Status> {
         let request = self.meant_here(request)?;
         self.rows_restored().await.map_err(nothing_stored)?;
+        let brings = self.brought_by(&request, self.stream_brings);
+        self.plane_hears_of_writes(brings).await?;
         let node = self
             .for_call(request.metadata(), self.stream_brings)
             .await

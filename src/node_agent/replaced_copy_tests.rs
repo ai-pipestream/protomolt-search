@@ -330,7 +330,13 @@ async fn a_plane_without_the_note_or_the_shard_does_not_open_a_replaced_copy() {
     it.lose(&it.c).await;
     it.a.register().await.unwrap();
     let _ = it.a.report_all().await;
-    on_record_as_primary(&mut it.control(), "s0", "a").await;
+    // `c` took no row of a client after its takeover, so `a`, which has every row
+    // of the log `c` followed, takes the shard back without an operator.
+    it.control()
+        .reconcile_cluster(crate::pb::ReconcileClusterRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(it.primary().await, "a");
     it.a.run_once().await.unwrap();
     let _ = it.a.report_all().await;
     it.record_of_the_plane

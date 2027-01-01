@@ -7,7 +7,7 @@ fn reopened(generation: &Path) -> WalWriter {
     WalWriter::resume(generation, read_manifest(generation).unwrap()).unwrap()
 }
 
-fn flush_marker(sealed_rows: u64) -> wal_record::Op {
+pub(super) fn flush_marker(sealed_rows: u64) -> wal_record::Op {
     wal_record::Op::Flush(crate::pb::wal::FlushMarker { sealed_rows })
 }
 
@@ -19,7 +19,7 @@ fn the_log_before(end_clock: u64) -> Vec<EarlierLog> {
 }
 
 /// A copy with two rows that took the log of its primary in, as a takeover does.
-fn taken_over(dir: &Path) -> WalWriter {
+pub(super) fn taken_over(dir: &Path) -> WalWriter {
     let mut log = WalWriter::create(dir, manifest(4)).unwrap();
     for id in 0..2 {
         log.append(add_op(id)).unwrap();
@@ -51,7 +51,7 @@ fn a_log_that_took_nothing_in_is_not_quiet() {
 }
 
 /// A record to write, named.
-type NamedOp = (&'static str, fn() -> wal_record::Op);
+pub(super) type NamedOp = (&'static str, fn() -> wal_record::Op);
 
 /// Each kind of record that changes the shard ends it, in the write of that record.
 #[test]

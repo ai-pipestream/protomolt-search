@@ -85,6 +85,8 @@ fn serve(shadow: &mut Shadow, pending: PendingCommit, live: &mut ShardState) -> 
     if let (Some(wal), Some(replaced)) = (shadow.state.wal.as_mut(), live.wal.as_ref()) {
         // A stream can have its place here and no row yet.
         wal.take_next_call(replaced);
+        // The plane can keep a quiet report of the log before.
+        wal.take_quiet_hold(replaced);
     }
     shadow.state.stats_epoch = live.stats_epoch;
     shadow.state.advance_stats_epoch();

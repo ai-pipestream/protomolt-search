@@ -188,6 +188,7 @@ impl WalWriter {
     }
 
     fn write(&mut self, op: wal_record::Op, forced: Option<u32>) -> io::Result<()> {
+        self.check_hold(&op)?;
         if self.reopened {
             self.renew_log_id()?;
         }

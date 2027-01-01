@@ -68,9 +68,21 @@ impl Held {
     }
 }
 
+/// How a node tells its control plane about a shard, by its id: a report, which
+/// the plane keeps before it answers.
+pub type Teller = std::sync::Arc<
+    dyn Fn(String) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// The grants of one agent, for all its shards.
 pub struct WriteGrants {
     held: watch::Sender<Option<Held>>,
+    /// How the node tells the plane that a log takes records again.
+    teller: std::sync::OnceLock<Teller>,
+    /// One call at a time per shard to the plane about that.
+    telling: std::sync::Mutex<BTreeMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
     /// The time of a test's node, which goes on only by [`Self::let_pass`].
     #[cfg(test)]
     stands_at: std::sync::Mutex<Option<HostTime>>,
@@ -81,6 +93,8 @@ impl Default for WriteGrants {
     fn default() -> Self {
         WriteGrants {
             held: watch::Sender::new(None),
+            teller: std::sync::OnceLock::new(),
+            telling: Default::default(),
             #[cfg(test)]
             stands_at: Default::default(),
         }
@@ -126,6 +140,27 @@ impl WriteGrants {
             let still = now.and_then(|now| now.get(shard_id));
             still.is_none_or(|still| *outlasts && !still)
         })
+    }
+
+    /// Tell the plane with `teller` (`Self::tell`). The first one counts.
+    pub fn tell_with(&self, teller: Teller) {
+        let _ = self.teller.set(teller);
+    }
+
+    /// What writes of a shard that come at once hold while one of them tells the
+    /// plane.
+    pub(super) fn telling(&self, shard_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        let mut telling = self.telling.lock().expect("telling lock poisoned");
+        let one = telling.entry(shard_id.to_string()).or_default();
+        std::sync::Arc::clone(one)
+    }
+
+    /// Report the shard to the plane, and wait until the plane has kept it.
+    pub(super) async fn tell(&self, shard_id: &str) -> Result<(), String> {
+        let Some(teller) = self.teller.get() else {
+            return Err("this node has no way to tell its control plane".into());
+        };
+        teller(shard_id.to_string()).await
     }
 
     /// Take no more writes for the shard before another lease says so.

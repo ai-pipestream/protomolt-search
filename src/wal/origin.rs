@@ -226,6 +226,7 @@ impl WalWriter {
         if manifest != self.manifest {
             write_manifest(&self.dir, &manifest)?;
             self.manifest = manifest;
+            self.took_in_anew();
         }
         Ok(())
     }
@@ -243,7 +244,7 @@ impl WalWriter {
         let restarted =
             self.reopened || (self.manifest.earlier.iter()).any(|log| log.end_clock >= place);
         let quiet = self.last_change <= place && place <= self.high_watermark();
-        (quiet && !restarted).then_some(place)
+        (quiet && !restarted && !self.quiet_hold.ended()).then_some(place)
     }
 
     /// The other logs that this one has taken in ([`WalManifest::took_in`]).

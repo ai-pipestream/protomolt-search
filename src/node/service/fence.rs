@@ -14,6 +14,8 @@ use crate::write_outcome::nothing_stored;
 mod leads;
 #[path = "fence_of_closed.rs"]
 mod of_closed;
+#[path = "fence_quiet.rs"]
+mod quiet;
 
 /// Why a copy takes nothing from clients.
 const FOLLOWS: &str = "another node has the primary copy of the shard";
@@ -272,7 +274,11 @@ impl NodeServiceImpl {
     /// of the last one that was known. Whether the shard took rows from clients before.
     pub fn follow_a_primary(&self, primary_addr: Option<&str>) -> bool {
         let took_rows = !self.ingest_fence.borrow().follows();
-        let _between_rows = took_rows.then(|| self.write_awaited());
+        let mut between_rows = took_rows.then(|| self.write_awaited());
+        // A copy that follows takes the records of its primary's log.
+        if let Some(wal) = between_rows.as_mut().and_then(|shard| shard.wal.as_mut()) {
+            wal.release_for_the_plane();
+        }
         self.ingest_fence.send_if_modified(|fences| {
             let known = fences.primary_addr.clone();
             let addr = primary_addr.map(str::to_string).or(known.clone());
