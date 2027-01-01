@@ -4,6 +4,7 @@ use super::*;
 
 mod copy_fence_tests;
 mod filter_domain_tests;
+mod first_write_tests;
 mod floor_lane_tests;
 mod foreign_backend_tests;
 mod holds_no_vectors_tests;

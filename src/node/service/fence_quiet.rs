@@ -45,6 +45,18 @@ impl NodeServiceImpl {
         }
     }
 
+    /// What a client write does first, and no more: as a node lost after that.
+    #[cfg(test)]
+    pub(crate) async fn tell_before_a_write(&self) -> Result<(), Status> {
+        self.plane_hears_of_writes(Brings::Other).await
+    }
+
+    /// Whether a control plane names the writers of this shard: only then can it
+    /// keep a quiet report of the log.
+    pub(in crate::node) fn under_a_plane(&self) -> bool {
+        self.ingest_fence.borrow().plane.is_some()
+    }
+
     fn log_is_held(&self) -> bool {
         let shard = crate::node::read_shard(&self.state);
         shard

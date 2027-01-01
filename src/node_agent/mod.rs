@@ -30,6 +30,8 @@ mod cut_off_tests;
 mod empty_start_tests;
 mod files;
 #[cfg(test)]
+mod first_write_tests;
+#[cfg(test)]
 mod given_up_tests;
 pub(crate) mod gone;
 #[cfg(test)]

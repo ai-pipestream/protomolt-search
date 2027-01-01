@@ -346,9 +346,11 @@ impl NodeServiceImpl {
             shard_id: shard_id.to_string(),
             grants: Arc::clone(grants),
         });
-        let _between_rows = self.write_awaited();
+        let mut between_rows = self.write_awaited();
         self.ingest_fence
             .send_modify(|fences| fences.plane = Some(plane));
+        // A node that starts again takes writes by its record before it leads.
+        self.hold_a_log_that_took_over(&mut between_rows);
     }
 
     fn raise_fence(&self, reason: String, lets_in: LetsIn) {

@@ -207,3 +207,31 @@ fn the_proof_survives_a_new_plane_opening_the_stored_state() {
         refused(&plan)
     );
 }
+
+/// The quiet report that `c` sent before its first client write comes again
+/// after the report that says the log takes records: the plane goes by the
+/// numbers, not by when a report arrives, so it refuses the late one and the
+/// shard waits for the row that `d` lacks.
+#[test]
+fn a_quiet_report_that_comes_again_after_the_write_is_refused() {
+    let Lost { plane, c, d } = first_loss(in_memory(), 10, 10);
+    let sent = |number: u64, position: LogPosition| {
+        let request = ReportShardRequest {
+            collection: String::new(),
+            node_id: c.node_id.clone(),
+            lease_token: c.lease_token,
+            number,
+            replica: Some(state(PRIMARY, 10, position)),
+        };
+        plane.report(request, 10_200)
+    };
+    let number = next_number();
+    sent(number, quiet()).unwrap();
+    sent(number + 1, at("y", 1, &[("x", 10)], None)).unwrap();
+    let late = sent(number, quiet()).unwrap_err();
+    assert_eq!(late.code(), tonic::Code::Aborted, "{late}");
+    renew(&plane, &d, 14_000);
+    let plan = plane.reconcile(false, 20_301).unwrap().0;
+    let why = refused(&plan).expect("a refused promotion");
+    assert_eq!(primary_of(&plan).as_deref(), Some("c"), "{why}");
+}

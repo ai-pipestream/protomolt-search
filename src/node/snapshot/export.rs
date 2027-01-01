@@ -204,12 +204,15 @@ impl NodeServiceImpl {
         if logs.is_empty() {
             return Ok(());
         }
+        let under_a_plane = self.under_a_plane();
         let mut guard = crate::node::write_shard(&self.state);
         // The copy takes the shard over: no record of a client before the plane
         // has heard that the log takes records again (`WalWriter::hold_for_the_plane`).
         let noted = (guard.wal.as_mut()).map(|wal| {
             wal.takes_in(logs)?;
-            wal.hold_for_the_plane();
+            if under_a_plane {
+                wal.hold_for_the_plane();
+            }
             std::io::Result::Ok(())
         });
         noted
