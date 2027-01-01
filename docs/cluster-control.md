@@ -811,6 +811,16 @@ over it has no whole shard on record. Unless it was ready before, it is not offe
 the call is refused. A primary that is there and not ready gets no route, so
 `refused_actions` names it.
 
+A backup that an operator puts onto a copy makes it a kept copy as well, whether as an
+image or as files. What the node had noted of how far the copy had read is not true of
+those rows, and the node knows it: the note says where the copy's own log stood, and the
+log that comes with the backup does not reach there (a copy that writes no log is judged
+by its number of rows and deletes). So the copy states no place, reads no further and,
+when it takes over, its log claims nothing of the lost primary's. Without that, the
+primary could come back with rows that no other copy has and get an image over them. Give
+such a copy up to have it copied anew, or force it to keep what the backup brought. One
+that the plane had already promoted leads with the rows of the backup.
+
 A known limit: a takeover takes in the log that the new primary read, not the
 logs that the old primary took in, so a third copy that fell behind before two
 takeovers in a row stands in a log that the second new primary does not name, and is

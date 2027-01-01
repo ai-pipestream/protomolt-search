@@ -5,8 +5,8 @@ use super::closed_tests::over;
 use super::cut_off_round_tests::cursor_of;
 use super::lead_tests::started_again;
 use super::moves_tests::{lose, Move, Writes};
+use super::place::{Held, HeldAtCursor};
 use super::split::retry_tests::{add_rows, agent_with, ROWS};
-use super::state::HeldAtCursor;
 use super::{NodeAgent, PlacedShard};
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{DeleteDocumentsRequest, FlushRequest, HealthResponse, PlacementAction};
@@ -202,6 +202,7 @@ fn rows_are_counted_within_one_generation_of_a_follower() {
         wal_generation,
         num_vectors,
         document_slots,
+        holds_vectors: num_vectors > 0,
         ..Default::default()
     };
     let placed = |leads, held_at_cursor: Option<HealthResponse>| PlacedShard {
@@ -223,6 +224,27 @@ fn rows_are_counted_within_one_generation_of_a_follower() {
     );
 }
 
+/// A shard with words only counts its sealed rows as vectors, and others not. They are no
+/// vectors, and each document is a whole row whether it is sealed or not.
+#[test]
+fn a_document_of_a_shard_without_vectors_is_one_row_and_one_part() {
+    let held = |sealed, document_slots| HealthResponse {
+        wal_generation: 1,
+        num_vectors: sealed,
+        document_slots,
+        holds_vectors: false,
+        ..Default::default()
+    };
+    let placed = PlacedShard {
+        held_at_cursor: Some(HeldAtCursor::of(&held(5, 5))),
+        ..Default::default()
+    };
+    for now in [held(5, 8), held(8, 8)] {
+        let past = placed.past_cursor(&now);
+        assert_eq!((past.whole_rows, past.parts), (3, 3), "{now:?}");
+    }
+}
+
 /// Each document, vector and delete past the noted place is a part, also where it makes no
 /// row whole. A note from before parts were counted shows none.
 #[test]
@@ -232,6 +254,7 @@ fn parts_are_counted_past_the_place() {
         num_vectors,
         document_slots,
         deleted_docs,
+        holds_vectors: true,
         ..Default::default()
     };
     let mut placed = PlacedShard {
@@ -248,7 +271,7 @@ fn parts_are_counted_past_the_place() {
         let past = placed.past_cursor(&now);
         assert_eq!((past.whole_rows, past.parts), (whole_rows, parts));
     }
-    placed.held_at_cursor.as_mut().unwrap().parts = None;
+    placed.held_at_cursor.as_mut().unwrap().filled = None;
     let past = placed.past_cursor(&held(7, 8, 2));
     assert_eq!((past.whole_rows, past.parts), (2, 0));
 }
@@ -270,7 +293,7 @@ fn an_image_notes_what_the_copy_holds_at_its_place() {
     let source = crate::pb::ShardReplicaState::default();
     let action = PlacementAction::default();
     let cutoff = (2, 40, "a".to_string());
-    let follows = Some((&cutoff, &[][..], HeldAtCursor::of(&held(3))));
+    let follows = Some((&cutoff, &[][..], Held::of(&held(3))));
     super::image::note_the_image(&mut placed, &source, &action, true, follows);
     assert_eq!(placed.cursor_clock, 40);
     assert_eq!(placed.past_cursor(&held(3)).whole_rows, 0);
