@@ -26,6 +26,7 @@ use crate::pb::{ClusterNode, ClusterNodeState, ClusterPlan, PlacementAction};
 
 mod between_reports;
 mod closed;
+mod cut_off;
 mod disk;
 mod first_write;
 mod grants;
@@ -435,6 +436,7 @@ impl Cluster {
             96 => self.close_a_copy(at, dice),
             97 => self.open_all(at),
             98 if dice.one_in(2) => self.change_between_reports(at, dice),
+            98 if dice.one_in(2) => self.cut_off_round(at, dice),
             98 => self.compact(at, dice),
             _ => self.pass(1 + dice.below(3_000) as u64),
         }

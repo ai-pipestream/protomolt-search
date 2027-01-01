@@ -40,8 +40,12 @@ impl WalWriter {
     /// Take no record that changes the shard until [`Self::plane_has_heard`], as
     /// a log that leads and may have been reported quiet.
     pub fn hold_for_the_plane(&mut self) {
+        // A new hold only when none stands: setting it again while held asks
+        // nothing new of the plane (`Self::took_in_anew` starts one as well).
+        if !self.quiet_hold.held {
+            self.quiet_hold.times += 1;
+        }
         self.quiet_hold.held = true;
-        self.quiet_hold.times += 1;
     }
 
     /// Whether the log takes no record that changes the shard now.
@@ -88,6 +92,8 @@ impl WalWriter {
     /// The log took others in at a new place, where it can be quiet again.
     pub(super) fn took_in_anew(&mut self) {
         self.quiet_hold.ended = false;
+        // An answer to a call made before this place is not about it.
+        self.quiet_hold.times += 1;
     }
 
     /// Refuse `op` while the log is held, unless it is a flush marker.

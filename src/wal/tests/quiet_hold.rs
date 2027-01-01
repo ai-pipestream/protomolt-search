@@ -98,3 +98,37 @@ fn a_new_takeover_can_be_quiet_again() {
     assert_eq!(log.quiet_since(), Some(log.high_watermark()));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// An answer lifts the hold it was asked for, also when the hold was set again
+/// while it stood, and not one that started since: after a release, or after the
+/// log took others in at a new place.
+#[test]
+fn an_answer_lifts_the_hold_that_asked_it_alone() {
+    let dir = tempdir("quiet-held-number");
+    let mut log = held(&dir);
+    let asked = log.hold_number().unwrap();
+    log.hold_for_the_plane();
+    log.plane_has_heard_of(asked);
+    assert_eq!(log.hold_number(), None, "a repeated hold is the same one");
+    log.hold_for_the_plane();
+    let asked = log.hold_number().unwrap();
+    log.release_for_the_plane();
+    log.hold_for_the_plane();
+    log.plane_has_heard_of(asked);
+    assert!(
+        log.holds_for_the_plane(),
+        "a hold after a release is a new one"
+    );
+    let asked = log.hold_number().unwrap();
+    log.takes_in(vec![EarlierLog {
+        log_id: "another log".into(),
+        end_clock: 5,
+    }])
+    .unwrap();
+    log.plane_has_heard_of(asked);
+    assert!(
+        log.holds_for_the_plane(),
+        "a hold at a new place is a new one"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

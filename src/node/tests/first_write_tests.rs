@@ -262,3 +262,15 @@ async fn a_late_answer_lifts_no_newer_hold() {
     shard.write("taken").await.unwrap();
     assert_eq!((shard.told(), shard.documents()), (2, 1));
 }
+
+/// A shard that follows a primary again takes that primary's records: the hold of
+/// its takeover is gone, and a takeover later sets a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shard_that_follows_again_is_not_held() {
+    let shard = Shard::taken_over("follows-again", true);
+    assert!(shard.held());
+    shard.node.follow_a_primary(None);
+    assert!(!shard.held());
+    takes_over(&shard.node, "the next lost primary's");
+    assert!(shard.held());
+}
