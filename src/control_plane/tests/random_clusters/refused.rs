@@ -54,14 +54,10 @@ impl Cluster {
                     continue;
                 }
                 let has_every_write = self.had.of(primaries[0]).is_subset(&self.had.of(copy));
-                // The primary was lost before its first client write: the copy lacks
-                // only the records of its takeover, and the plane still refuses.
                 // A ready copy stands past the record at which the primary took its
                 // log in, and the plane still refuses.
                 assert!(
-                    !has_every_write
-                        || self.waits_for_lead_records(primaries[0])
-                        || self.waits_past_the_takeover(primaries[0], &plan),
+                    !has_every_write || self.waits_past_the_takeover(primaries[0], &plan),
                     "the copy of {} on {} has every write: {}\n{}",
                     copy.shard_id,
                     copy.node_id,
@@ -153,11 +149,8 @@ impl Cluster {
         });
         let told = &self.told;
         match mine.is_subset(&theirs) {
-            // A copy that took the lead and lost it before its first client write has
-            // only the records of that takeover of its own: the plane still asks a
-            // person to give it up.
             true => assert!(
-                named.is_none() && !kept || self.waits_for_lead_records(copy),
+                named.is_none() && !kept,
                 "the copy of {shard_id} on {node_id} has nothing of its own and waits for a \
                  person (kept by its node: {kept}): {named:?}\n{told}\ncopy {copy:?}\nprimary \
                  {primary:?}"

@@ -1,13 +1,13 @@
 use crate::pb::{NodeResidency, PlacementActionKind};
 use crate::wal::MadeFrom;
 
-use super::took_over::StoredTakeover;
 use super::clock::time_of_day_ms;
 use super::state::{
     StoredAction, StoredCapacity, StoredForcedPromotion, StoredGrant, StoredLogPosition,
     StoredNode, StoredNodeState, StoredRefusal, StoredReplaced, StoredReplica, StoredRole,
     StoredRoute, StoredState, StoredTopology,
 };
+use super::took_over::StoredTakeover;
 
 use super::*;
 

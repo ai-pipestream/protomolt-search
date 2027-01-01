@@ -16,7 +16,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::log_position::StoredLogPosition;
-use super::state::{StoredReplica, StoredRole};
+use super::state::StoredReplica;
 
 /// Where a primary took its shard over (`StoredReplica::took_over`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -31,12 +31,12 @@ pub(super) struct StoredTakeover {
     pub(super) followed: StoredLogPosition,
 }
 
-/// What a report of `node_id`'s copy at `position` keeps of the proof: the one
-/// held before while the log is the same, or one made now from the first report of
-/// a copy the plane made the primary.
+/// What a report of a copy at `position` keeps of the proof: the one held before
+/// while the log is the same, or one made now from the first report of a copy that
+/// leads in a log of its own. The proof does not need the plane to hold it the
+/// primary still: a copy that took over and lost the lead holds as much.
 pub(super) fn after_report(
     held: Option<&StoredReplica>,
-    role: StoredRole,
     position: Option<&StoredLogPosition>,
 ) -> Option<StoredTakeover> {
     let (held, position) = (held?, position?);
@@ -44,11 +44,11 @@ pub(super) fn after_report(
     if let Some(kept) = kept.filter(|kept| in_the_log_of(kept, position)) {
         return Some(kept.clone());
     }
-    if role != StoredRole::Primary || !held_no_row_of_its_own(held) {
+    if !held_no_row_of_its_own(held) {
         return None;
     }
     let followed = held.log_position.as_ref()?;
-    let is_new_log = !followed.same_log(position) && followed.took_in.is_empty();
+    let is_new_log = !followed.same_log(position);
     let clock = position.quiet_since.filter(|_| is_new_log)?;
     let end = (position.took_in.iter())
         .find(|log| log.log_id == followed.log_id)
@@ -73,7 +73,8 @@ fn held_no_row_of_its_own(held: &StoredReplica) -> bool {
 /// Whether `position` is in the log where the takeover was: that log, or one a
 /// compaction made from it.
 fn in_the_log_of(kept: &StoredTakeover, position: &StoredLogPosition) -> bool {
-    let same = |log_id: &str, generation| log_id == kept.log_id && generation == kept.wal_generation;
+    let same =
+        |log_id: &str, generation| log_id == kept.log_id && generation == kept.wal_generation;
     same(&position.log_id, position.wal_generation)
         || (position.made_from.as_ref()).is_some_and(|from| same(&from.log_id, from.wal_generation))
 }

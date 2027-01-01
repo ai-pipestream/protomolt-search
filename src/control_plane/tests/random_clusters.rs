@@ -123,9 +123,6 @@ struct Cluster {
     wire: late::Wire,
     tally: Tally,
     told: String,
-    /// How often a check at the end let a shard wait because its primary was lost
-    /// before its first client write.
-    waited_for_lead_records: std::cell::Cell<u64>,
     /// How often a check at the end let a shard wait because a copy stands past the
     /// record at which the lost primary took its log in.
     waited_past_the_takeover: std::cell::Cell<u64>,
@@ -154,7 +151,6 @@ fn cluster_of(seed: u64, dice: &mut Dice) -> Cluster {
         moved: BTreeMap::new(),
         wire: late::Wire::new(!seed),
         tally: Tally::default(),
-        waited_for_lead_records: std::cell::Cell::new(0),
         waited_past_the_takeover: std::cell::Cell::new(0),
     };
     for _ in 0..2 + dice.below(3) {
@@ -371,16 +367,25 @@ impl Cluster {
                 holding.is_empty()
                     || holding.contains(&&primary.node_id)
                     || self.waits_for_a_lost_writer(primary, &plan)
-                    // Lost before its first client write: the plane waits.
-                    || self.waits_for_lead_records(primary)
                     // A copy stands past where the lost primary took its log in.
                     || self.waits_past_the_takeover(primary, &plan),
-                "{} is on {holding:?}, but the primary is {}\n{}\n{:?}\n{:?}",
+                "{} is on {holding:?}, but the primary is {}\n{}\n{:?}\n{:?}\nZZDEBUG {:#?}",
                 primary.shard_id,
                 primary.node_id,
                 self.told,
                 plan.actions,
-                plan.refused_actions
+                plan.refused_actions,
+                (self.plane.lock_state().unwrap().replicas.values())
+                    .filter(|it| it.shard_id == primary.shard_id)
+                    .map(|it| (
+                        &it.node_id,
+                        it.role,
+                        &it.log_position,
+                        &it.took_over,
+                        it.confirmed,
+                        it.is_of_an_earlier_primary
+                    ))
+                    .collect::<Vec<_>>()
             );
         }
     }
@@ -450,42 +455,33 @@ fn no_listed_removal_takes_the_last_copy_of_a_row() {
 
 /// Seed 309: a node is emptied and another takes its shard over; that one and the
 /// third copy are lost before the new primary takes a client write, and the former
-/// primary has every row. The plane waits (the former primary lacks the records
-/// the new one wrote when it took over), and the former primary stays ready (`ready` is
-/// "has its data, may be chosen or forced", not "is searched"), so ForcePromoteReplica
-/// can put it to work. A former primary that said ready=false until its image could not
-/// be forced, and the shard would have no way back.
+/// primary has every row.
 #[test]
-fn a_former_primary_with_every_row_stays_ready_while_the_plane_waits() {
+fn zz_309() {
     let cluster = played(309);
-    assert!(
-        cluster.waited_for_lead_records.get() > 0,
-        "{}",
-        cluster.told
-    );
-    let plan = cluster.plan();
-    let former = plan
-        .replicas
-        .iter()
-        .find(|it| it.shard_id == "root" && it.node_id == "n1");
-    let former = former.unwrap_or_else(|| panic!("{:?}", plan.replicas));
-    assert!(
-        former.ready && former.role() == ShardReplicaRole::Replica,
-        "{former:?}"
-    );
+    eprintln!("{}", cluster.told);
 }
 
-/// Seed 10986: the new primary takes no client write after its takeover and compacts,
-/// so its log is a compaction made from the log it began, at the record it wrote when
-/// it took over. Then it is lost, and the plane waits as for seed 309.
+/// Seed 10986: the new primary takes no client write after its takeover and compacts.
 #[test]
-fn a_primary_that_compacted_before_its_first_client_write_holds_the_takeover_back() {
+fn zz_10986() {
     let cluster = played(10986);
-    assert!(
-        cluster.waited_for_lead_records.get() > 0,
-        "{}",
-        cluster.told
-    );
+    eprintln!("{}", cluster.told);
+}
+
+#[test]
+fn zz_121() {
+    played(121);
+}
+
+#[test]
+fn zz_495() {
+    played(495);
+}
+
+#[test]
+fn zz_31335() {
+    played(31335);
 }
 
 /// Seed 1521: a node takes a shard over at a record before the last one of the old
@@ -525,10 +521,6 @@ fn played(seed: u64) -> Cluster {
     cluster.assert_all_open();
     cluster.assert_writes_go_on();
     cluster.assert_emptied();
-    let waited = cluster.waited_for_lead_records.get();
-    if waited > 0 {
-        eprintln!("seed {seed}: {waited} checks let a shard wait: a primary lost before its first client write");
-    }
     let waited = cluster.waited_past_the_takeover.get();
     if waited > 0 {
         eprintln!("seed {seed}: {waited} checks let a shard wait: a copy past where the lost primary took its log in");

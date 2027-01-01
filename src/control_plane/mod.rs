@@ -34,9 +34,9 @@ mod state;
 mod state_json_tests;
 mod state_write;
 mod storage;
-mod took_over;
 #[cfg(test)]
 mod tests;
+mod took_over;
 
 pub use self::balance::{
     BalancePool, BALANCE_DEFAULT_MAX_MOVES, BALANCE_DEFAULT_MAX_RATE_AGE_MS,

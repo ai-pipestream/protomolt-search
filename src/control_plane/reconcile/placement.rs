@@ -6,8 +6,8 @@ use tonic::Status;
 
 use super::absent::has_all_of;
 use super::old_copies::stands_apart;
-use crate::control_plane::log_position::StoredLogPosition;
 use crate::control_plane::actions::is_current;
+use crate::control_plane::log_position::StoredLogPosition;
 use crate::control_plane::state::{
     replica_key, ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplica,
     StoredRole, StoredState,
@@ -539,8 +539,7 @@ fn caught_up_replica<'a>(
         replica.log_position.as_ref().is_some_and(|position| {
             let has = |target: &StoredLogPosition| {
                 // A compaction drops the rows deleted before it.
-                let has_rows =
-                    replica.rows >= primary.rows || position.can_have_fewer_rows(target);
+                let has_rows = replica.rows >= primary.rows || position.can_have_fewer_rows(target);
                 position.has_all_of(target) && has_rows
             };
             has(target) || since_takeover.is_some_and(has)

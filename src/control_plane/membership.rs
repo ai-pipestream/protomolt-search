@@ -207,7 +207,7 @@ impl DurableControlPlane {
         let held = state.replicas.get(&key);
         let is_of_an_earlier_primary = held.is_some_and(|it| it.is_of_an_earlier_primary);
         let log_position = Self::position_of(&state, &replica, &request.node_id);
-        let took_over = super::took_over::after_report(held, role, log_position.as_ref());
+        let took_over = super::took_over::after_report(held, log_position.as_ref());
         state.replicas.insert(
             key,
             StoredReplica {

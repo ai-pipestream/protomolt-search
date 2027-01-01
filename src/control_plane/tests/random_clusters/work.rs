@@ -241,35 +241,11 @@ impl Cluster {
     }
 }
 
-/// The records that a node writes in the log it starts when it takes a shard over,
-/// before any client writes: no other copy has them.
+/// Where the log of a node that takes a shard over stands then: it names there the
+/// log it followed, and holds no client record past it until one comes.
 pub(super) const LEAD_RECORDS: u64 = 1;
 
-/// Whether the log of `primary` is one it began when it took the shard over and holds
-/// no client write yet, or one that a compaction made from such a log with nothing
-/// taken since.
-pub(super) fn led_without_a_write(primary: &ShardReplicaState) -> bool {
-    let Some(position) = primary.log_position.as_ref() else {
-        return false;
-    };
-    let is_led = |log_id: &str, clock: u64| log_id.contains("-led-by-") && clock == LEAD_RECORDS;
-    let compacted = position.made_from.as_ref().filter(|_| position.clock == 0);
-    is_led(&position.log_id, position.clock)
-        || compacted.is_some_and(|from| from.end_clock.is_some_and(|end| is_led(&from.log_id, end)))
-}
-
 impl Cluster {
-    /// Whether `primary` was lost before its first client write ([`led_without_a_write`]),
-    /// or a copy is one that lost the lead before it: the plane then waits, though no
-    /// client write is at stake. Each time a check
-    /// lets a shard wait for this, it counts, and the seed says how often.
-    pub(super) fn waits_for_lead_records(&self, primary: &ShardReplicaState) -> bool {
-        let waits = led_without_a_write(primary);
-        let counted = &self.waited_for_lead_records;
-        counted.set(counted.get() + u64::from(waits));
-        waits
-    }
-
     /// Whether a ready copy of the shard of `primary`, on a node that is there, stands in
     /// a log that the primary took in, past the end it took in: the plane then waits,
     /// though what the copy holds past that end was never the primary's. Each time
@@ -324,6 +300,8 @@ impl Cluster {
                 // Named apart from the names of shards, so each seed plays as before.
                 let log_id = format!("log-{shard_id}-led-by-{node_id}-{}", position.took_in.len());
                 (position.log_id, position.clock) = (log_id, LEAD_RECORDS);
+                // A takeover writes no client record (`WalWriter::quiet_since`).
+                position.quiet_since = Some(LEAD_RECORDS);
             }
         }
         writes.lead();

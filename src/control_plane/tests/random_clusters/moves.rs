@@ -75,6 +75,7 @@ impl Cluster {
         held.rows = SPLIT_ROWS + 1;
         if let Some(position) = held.log_position.as_mut() {
             position.clock += SPLIT_ROWS + 1;
+            position.quiet_since = None;
         }
         writes.all.push(self.named);
         self.had.note(&grown.node_id, &grown.shard_id, &writes.all);
@@ -120,6 +121,7 @@ impl Cluster {
         held.tombstones += 1;
         if let Some(position) = held.log_position.as_mut() {
             position.clock += 1;
+            position.quiet_since = None;
         }
         let writes = node.writes.entry(shard_id.clone()).or_default();
         writes.all.push(written);
@@ -164,13 +166,15 @@ impl Cluster {
                 end_clock: Some(position.clock),
                 clock: Some(0),
                 earlier: Vec::new(),
-                quiet_since: None,
+                quiet_since: position.quiet_since,
             }));
             // It names the logs it took in and the one it compacted, as
             // `shadow::tail` does, so a copy from before an earlier compaction
             // stays comparable after the next one.
             position.took_in.push(compacted);
             (position.log_id, position.clock) = (format!("log-{shard_id}-{}", self.named), 0);
+            // The new log holds no record past where it took the old one over.
+            position.quiet_since = Some(0);
         }
         let told = format!("{} compacts {shard_id},", node.lease.node_id);
         self.tell(told);
@@ -329,6 +333,12 @@ impl Cluster {
             configured: false,
             ..held.clone()
         };
+        // A copy that follows names where it stands in its source's log, and claims
+        // no clock of a log of its own (`PlacedShard::cursor`).
+        let mut copied = copied;
+        if let Some(position) = copied.log_position.as_mut() {
+            position.quiet_since = None;
+        }
         // A copy made again from an image follows another log.
         self.named += 1;
         let fresh = self.named;
@@ -542,13 +552,9 @@ impl Cluster {
                 refused.shard_id == copy.shard_id
                     && refused.kind() == PlacementActionKind::PromoteReplica
             });
-            // A primary lost before its first client write: the copy lacks only the
-            // records of its takeover, and the plane still waits. Or a copy stands
-            // past where the lost primary took its log in, and the plane waits.
-            let waits = primary.is_some_and(|it| {
-                !lacks
-                    && (self.waits_for_lead_records(it) || self.waits_past_the_takeover(it, &plan))
-            });
+            // A copy stands past where the lost primary took its log in, and the
+            // plane waits.
+            let waits = primary.is_some_and(|it| !lacks && self.waits_past_the_takeover(it, &plan));
             assert!(
                 named && (lacks || waits),
                 "nobody can write to {}, although {} has it (lacks a write: {lacks}, \

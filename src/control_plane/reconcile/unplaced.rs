@@ -13,10 +13,18 @@ pub(super) fn unplaced_copies(
     target: &StoredLogPosition,
     candidates: &[&StoredReplica],
 ) -> Option<String> {
+    // A copy that took the shard over and wrote no record since holds the rows of the
+    // log it followed then, as far as it had read it, and no other.
+    let behind_since_its_takeover = |copy: &StoredReplica| {
+        let followed = crate::control_plane::took_over::needs(copy);
+        followed.is_some_and(|followed| target.has_all_of(&followed.with_lineage_of(target)))
+    };
     let unplaced = |copy: &&&StoredReplica| {
         copy.log_position.as_ref().is_some_and(|position| {
             let position = position.with_lineage_of(target);
-            !position.has_all_of(target) && !target.has_all_of(&position)
+            !position.has_all_of(target)
+                && !target.has_all_of(&position)
+                && !behind_since_its_takeover(copy)
         })
     };
     let copies: Vec<&&StoredReplica> = candidates.iter().filter(unplaced).collect();
