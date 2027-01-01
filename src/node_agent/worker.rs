@@ -39,7 +39,7 @@ fn stands_at(placed: &mut PlacedShard, cursor: &ReplicaCursor, held: Held) {
 }
 
 /// Why a copy whose rows were replaced from outside does not read on.
-fn put_back(shard_id: &str) -> String {
+pub(super) fn put_back(shard_id: &str) -> String {
     format!(
         "the rows of the copy of shard {shard_id:?} here were replaced since it noted how far it \
          had read, as by a backup restored onto it, so nobody knows what it lacks. Give it up to \

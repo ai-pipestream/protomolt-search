@@ -21,6 +21,7 @@ use crate::wal::EarlierLog;
 
 use super::{health_here, Held, HeldAtCursor};
 use crate::node_agent::state::PlacedShard;
+use crate::node_agent::worker::put_back;
 use crate::node_agent::{NodeAgent, ServedShard};
 
 /// A place past the cursor, in the same log: its source can have given that one another
@@ -133,6 +134,12 @@ impl NodeAgent {
         let done = sync_round(cursor, self.keepalive(), Some(turn), progress).await;
         let _role = self.role_of(shard_id).await;
         let health = health_here(shard_id, &shard.node).await;
+        // A backup can have come during the round, and a new note would hide it.
+        let noted = self.placed(shard_id);
+        let is_put_back = |health: &HealthResponse| noted.is_some_and(|it| it.was_put_back(health));
+        if done.is_ok() && health.as_ref().is_ok_and(is_put_back) {
+            return Err(put_back(shard_id));
+        }
         let is_following = shard.node.follow_turn() == Some(turn);
         match (done, is_following) {
             (Ok(cursor), true) => Ok((cursor, Held::of(&health?))),

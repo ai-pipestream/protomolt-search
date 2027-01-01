@@ -116,6 +116,62 @@ async fn a_backup_on_a_copy_that_follows_is_for_the_operator_to_decide() {
     it.ended();
 }
 
+/// A copy that never caught up gets a backup, and an operator has it lead. Only its report
+/// says that it keeps its rows, its record has no reason: it is ready all the same, and
+/// the searches go to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forced_copy_with_a_backup_is_ready_with_no_mark_on_record() {
+    let (it, backup, _server) = with_a_backup("backup-then-force").await;
+    let c_addr = it.c.shard_addr("s0").unwrap();
+    let never = it.c.update_placed("s0", |placed| placed.ready = false);
+    never.unwrap();
+    install_from(&c_addr, &backup).await;
+    it.c.report_all().await.unwrap();
+    let c = record_of(&it, &it.c).await;
+    assert!(!c.ready && c.keeps_its_rows, "{c:?}");
+    it.lose(&it.a).await;
+    force(&it.plane, "c").await;
+    let on_record = it.c.placed("s0").unwrap();
+    assert_eq!(on_record.keeps_its_rows, "");
+    it.c.report_all().await.unwrap();
+    assert!(record_of(&it, &it.c).await.ready, "before it leads");
+    it.c.lead_once().await.unwrap();
+    assert!(it.c.placed("s0").unwrap().ready, "on its record");
+    it.c.report_all().await.unwrap();
+    let plan = it.plan().await;
+    assert!(record_of(&it, &it.c).await.ready, "{plan:?}");
+    assert_eq!(plan.topology[0].addr, c_addr, "{plan:?}");
+    it.a.stop();
+    it.ended();
+}
+
+/// A backup that comes when a round has read its records, and before the copy notes them,
+/// is not taken for what the round brought.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backup_at_the_end_of_a_round_is_seen() {
+    let (it, backup, _server) = with_a_backup("backup-in-a-round").await;
+    let primary = record_of(&it, &it.a).await;
+    let c_addr = it.c.shard_addr("s0").unwrap();
+    // The round waits for the role of the copy to note where it stands.
+    let role = it.c.role_of("s0").await;
+    let c = it.c.clone();
+    let round = tokio::spawn(async move { c.catch_up("s0", &primary, 1, None).await.map(drop) });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!round.is_finished(), "the round noted its place already");
+    install_from(&c_addr, &backup).await;
+    drop(role);
+    let refused = round.await.unwrap().expect_err("the copy noted the place");
+    assert!(refused.contains("were replaced since"), "{refused}");
+    it.c.report_all().await.unwrap();
+    let c = record_of(&it, &it.c).await;
+    assert!(
+        !c.ready && c.keeps_its_rows && c.log_position.is_none(),
+        "{c:?}"
+    );
+    it.a.stop();
+    it.ended();
+}
+
 /// The agent lays an image in between its look at the record and the one at the rows: the
 /// two are of different logs, and the report goes by the later record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -128,6 +184,39 @@ async fn a_report_during_an_image_does_not_take_it_for_a_backup() {
     let says = it.c.replica_state(&before, &plan).await.unwrap().unwrap();
     assert!(says.ready && !says.keeps_its_rows, "{says:?}");
     assert!(says.log_position.is_some(), "{says:?}");
+    it.a.stop();
+    it.ended();
+}
+
+/// A backup comes right after the copy's own image, and before the copy notes that one: it
+/// is not taken for the image.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backup_right_after_an_image_is_seen() {
+    let (it, backup, _server) = with_a_backup("backup-over-an-image").await;
+    let action = it.record_of_the_plane.order_copy("s0", "c");
+    let source = record_of(&it, &it.a).await;
+    let node = it.c.served("s0").unwrap().node;
+    for is_replaced in [false, true] {
+        if is_replaced {
+            let (to, from) = (it.c.shard_addr("s0").unwrap(), backup.clone());
+            let puts_back = std::sync::Arc::new(move || {
+                let (to, from) = (to.clone(), from.clone());
+                let puts_back = async move { install_from(&to, &from).await };
+                Box::pin(puts_back)
+                    as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+            });
+            it.c.set_at_point(super::TestPoint::AfterSwap, puts_back);
+        }
+        let plan = it.plan().await;
+        let laid_in = it.c.take_image(&action, &source, &plan, &node).await;
+        laid_in.unwrap();
+        let has_it = has_the_later_row(&it.c.shard_addr("s0").unwrap()).await;
+        assert_eq!(has_it, !is_replaced);
+        it.c.report_all().await.unwrap();
+        let c = record_of(&it, &it.c).await;
+        let states_it = (c.ready, c.keeps_its_rows, c.log_position.is_some());
+        assert_eq!(states_it, (has_it, !has_it, has_it), "{c:?}");
+    }
     it.a.stop();
     it.ended();
 }
@@ -251,5 +340,37 @@ fn without_a_log_the_counts_tell_rows_that_were_put_back() {
             let now = held(now_logs, vectors, deleted);
             assert_eq!(placed.has_its_place(&now), has_it, "{now:?}");
         }
+    }
+}
+
+/// A backup that came over an image before the image was noted: the copy's own log doesn't
+/// name the one of the image as read, and without a log it has fewer rows.
+#[test]
+fn what_is_noted_with_an_image_is_what_the_image_has() {
+    let manifest = crate::snapshot_repository::RepositoryManifest {
+        wal_log_id: "source".into(),
+        wal_high_watermark: 9,
+        ..crate::snapshot_repository::tests::manifest()
+    };
+    let here = |wal_clocked, rows, has_read| HealthResponse {
+        wal_clocked,
+        wal_log_id: "own".into(),
+        num_vectors: rows,
+        document_slots: rows,
+        wal_took_in: vec![LogEnd {
+            log_id: "source".into(),
+            end_clock: has_read,
+        }],
+        ..Default::default()
+    };
+    for (now, has_it) in [
+        (here(true, 2, 9), true),
+        (here(true, 2, 8), false),
+        (here(false, 2, 0), true),
+        (here(false, 1, 0), false),
+    ] {
+        let mut placed = PlacedShard::default();
+        placed.holds(Held::of_image(&now, &manifest));
+        assert_eq!(placed.has_its_place(&now), has_it, "{now:?}");
     }
 }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::files::create_dir_durably;
 use super::place::further::{FurtherPlace, LiveRound};
 use super::place::{HeldAtCursor, OwnLog};
-use crate::pb::LogPosition;
+use crate::pb::{HealthResponse, LogPosition};
 use crate::wal::{EarlierLog, MadeFrom};
 
 /// The durable record of a dynamically placed shard
@@ -189,6 +189,15 @@ impl PlacedShard {
     pub(super) fn reported_generation(&self, is_primary: bool) -> u64 {
         let before = self.generation_before.filter(|_| !is_primary);
         before.unwrap_or(self.source_generation)
+    }
+
+    /// Whether the copy keeps rows of its own, which an operator can have lead: it turned
+    /// an image down, or its rows were replaced from outside. One whose node was killed
+    /// while an image went over it has no whole shard on record: unless it was ready
+    /// before, it is none.
+    pub(super) fn is_kept(&self, health: &HealthResponse) -> bool {
+        let is_whole = self.installed || self.ready;
+        is_whole && (!self.keeps_its_rows.is_empty() || self.was_put_back(health))
     }
 
     /// Whether the copy can take the log of `node_id` from the cursor on. Each

@@ -169,6 +169,44 @@ async fn a_copy_opened_while_an_image_is_laid_in_is_on_record_as_leading() {
     it.ended();
 }
 
+/// An operator has a copy lead that keeps its rows, while an image that it takes after all
+/// is on its way. The copy turns the image down, has its rows on record again and is ready.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_is_forced_before_its_image_goes_in_is_ready() {
+    let it = Arc::new(two_copies("forced-before-the-image").await);
+    let marked = it.c.update_placed("s0", |placed| {
+        placed.keeps_its_rows = "its log is apart from the source's".into();
+        placed.ready = false;
+    });
+    marked.unwrap();
+    it.c.report_all().await.unwrap();
+    let plan = it.plan().await;
+    let action = it.record_of_the_plane.order_copy("s0", "c");
+    let mut copies = plan.replicas.iter();
+    let source = copies.find(|it| it.node_id == "a").unwrap().clone();
+    let hook = Arc::downgrade(&it);
+    it.c.set_before_install(Some(Arc::new(move || {
+        let it = hook.upgrade().unwrap();
+        Box::pin(async move {
+            it.lose(&it.a).await;
+            super::lost_rows_tests::force(&it.plane, "c").await;
+            it.c.lead_once().await.unwrap();
+        })
+    })));
+    let node = it.c.served("s0").unwrap().node;
+    let laid_in = it.c.take_image(&action, &source, &plan, &node).await;
+    it.c.set_before_install(None);
+    laid_in.expect_err("the image went over the primary");
+    it.c.lead_once().await.unwrap();
+    let placed = it.c.placed("s0").unwrap();
+    assert!(
+        placed.leads && placed.installed && placed.ready,
+        "{placed:?}"
+    );
+    it.a.stop();
+    it.ended();
+}
+
 /// The two answers of point 3 the other way round: the lead loop opens `c` by
 /// the newer plan, and the worker's older answer comes after that. It does not
 /// let `c` follow `a` again.

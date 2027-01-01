@@ -241,3 +241,105 @@ async fn a_copy_that_kept_its_rows_leads_when_it_is_forced() {
     it.a.stop();
     it.ended();
 }
+
+/// `c` has an image and never caught up with `a` since, and turns the next image down.
+/// Only an operator can have it lead. Its rows are the shard's then, so it is ready and
+/// the searches go to it, also once `a` is back, and also when it took its mark back before
+/// it heard of that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_never_caught_up_is_ready_once_it_is_forced() {
+    for is_marked in [true, false] {
+        let it = two_copies(&format!("forced-{is_marked}")).await;
+        let marked = it.c.update_placed("s0", |placed| {
+            placed.keeps_its_rows = "its log is apart from the source's".into();
+            placed.ready = false;
+        });
+        marked.unwrap();
+        it.c.report_all().await.unwrap();
+        it.lose(&it.a).await;
+        let before = it.plan().await;
+        it.c.ready_by_force("s0", &before).unwrap();
+        assert!(!it.c.placed("s0").unwrap().ready, "nobody has forced it");
+        super::lost_rows_tests::force(&it.plane, "c").await;
+        if !is_marked {
+            let read_on =
+                it.c.update_placed("s0", |placed| placed.keeps_its_rows.clear());
+            read_on.unwrap();
+        }
+        it.c.report_all().await.unwrap();
+        assert!(copy_of(&it, "c").await.ready, "marked {is_marked}");
+        it.c.lead_once().await.unwrap();
+        assert!(it.c.placed("s0").unwrap().ready, "marked {is_marked}");
+        it.c.report_all().await.unwrap();
+
+        it.a.register().await.unwrap();
+        it.a.report_all().await.unwrap();
+        let plan = it.plan().await;
+        let route = plan.topology[0].addr.clone();
+        assert_eq!(route, it.c.shard_addr("s0").unwrap(), "{plan:?}");
+        it.a.stop();
+        it.ended();
+    }
+}
+
+/// A node that was killed while an image went over a copy has no whole shard on record. If
+/// the copy never was ready, it is not offered as one that keeps its rows, and a plan that
+/// has it as the primary, as of a restored plane, does not make it ready.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_between_two_images_is_not_forced() {
+    let it = two_copies("between-images").await;
+    // One that was ready before had a whole shard.
+    for was_ready in [true, false] {
+        let cut_off = it.c.update_placed("s0", |placed| {
+            placed.keeps_its_rows = "its log is apart from the source's".into();
+            placed.installed = false;
+            placed.ready = was_ready;
+        });
+        cut_off.unwrap();
+        it.c.report_all().await.unwrap();
+        let c = copy_of(&it, "c").await;
+        assert_eq!((c.ready, c.keeps_its_rows), (false, was_ready), "{c:?}");
+    }
+    it.lose(&it.a).await;
+    let mut control = it.c.control().await.unwrap();
+    let request = crate::pb::ForcePromoteReplicaRequest {
+        shard_id: "s0".into(),
+        node_id: "c".into(),
+        accept_record_loss: true,
+        ..Default::default()
+    };
+    let refused = control.force_promote_replica(request).await.unwrap_err();
+    assert!(
+        refused.message().contains("can lack any part"),
+        "{refused:?}"
+    );
+
+    let mut plan = it.plan().await;
+    for copy in &mut plan.replicas {
+        copy.role = 2 - i32::from(copy.node_id == "c");
+    }
+    let forced = |node_id: &str| crate::pb::ForcedPromotion {
+        shard_id: "s0".into(),
+        node_id: node_id.into(),
+        ..Default::default()
+    };
+    plan.forced_promotions = vec![forced("a"), forced("c")];
+    it.c.ready_by_force("s0", &plan).unwrap();
+    assert!(!it.c.placed("s0").unwrap().ready);
+
+    // Nor with a whole one, when an operator had another copy lead since, or the plan has
+    // another as the primary.
+    let whole = it.c.update_placed("s0", |placed| placed.installed = true);
+    whole.unwrap();
+    let (mut since, mut elsewhere) = (plan.clone(), plan.clone());
+    since.forced_promotions.reverse();
+    for copy in &mut elsewhere.replicas {
+        copy.role = 1 + i32::from(copy.node_id == "c");
+    }
+    for (plan, is_ready) in [(&since, false), (&elsewhere, false), (&plan, true)] {
+        it.c.ready_by_force("s0", plan).unwrap();
+        assert_eq!(it.c.placed("s0").unwrap().ready, is_ready, "{plan:?}");
+    }
+    it.a.stop();
+    it.ended();
+}

@@ -19,6 +19,7 @@ use crate::node::NodeServiceImpl;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{HealthRequest, HealthResponse, LogPosition};
 use crate::replication::progress::Filled;
+use crate::snapshot_repository::RepositoryManifest;
 
 use super::state::PlacedShard;
 
@@ -105,6 +106,26 @@ impl Held {
             counts: HeldAtCursor::of(health),
             own_log,
         }
+    }
+
+    /// What a copy holds that took the image of `manifest` and is as `health` says now. A
+    /// backup can have come over the image since. The copy's own log names the log of the
+    /// image as read up to there, and the backup's doesn't. Without a log, only fewer rows
+    /// than the image has show it.
+    pub(super) fn of_image(health: &HealthResponse, manifest: &RepositoryManifest) -> Self {
+        let mut held = Self::of(health);
+        if health.wal_clocked {
+            held.own_log = OwnLog {
+                generation: manifest.wal_generation,
+                log_id: manifest.wal_log_id.clone(),
+                clock: manifest.wal_high_watermark,
+            };
+        }
+        if let Some(filled) = &mut held.counts.filled {
+            filled.documents = filled.documents.max(manifest.document_rows);
+            filled.vectors = filled.vectors.max(manifest.vector_rows);
+        }
+        held
     }
 }
 
