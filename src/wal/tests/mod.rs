@@ -1,3 +1,4 @@
+use super::after_loss::Unknown;
 use super::frames::*;
 use super::layout::*;
 use super::manifest::*;
@@ -52,6 +53,7 @@ fn manifest(bucket_count: u32) -> WalManifest {
         log_id: "test-log".into(),
         earlier: Vec::new(),
         made_from: None,
+        after_loss: None,
         took_in: Vec::new(),
         first_log_id: String::new(),
         vector_embedding: Vec::new(),
@@ -222,8 +224,10 @@ fn invalid_vector_bindings_leave_no_record() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+mod after_loss;
 mod calls;
 mod clocked;
+mod damage;
 mod frames;
 mod identity;
 mod kept;

@@ -24611,8 +24611,9 @@ export enum LogState {
   CANNOT_WRITE = 1,
 
   /**
-   * Records did not reach the disk and can't be read back. The shard has to
-   * be started again, and goes on from its last flush then.
+   * Records did not reach the disk and can't be read back. The shard seals its
+   * rows and begins a new log by itself. While a document waits for its vector
+   * it can't, and only a restart helps, which goes on from the last flush.
    *
    * @generated from enum value: LOG_STATE_LOST = 2;
    */

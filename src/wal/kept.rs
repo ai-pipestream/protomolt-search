@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::calls::WriteCalls;
 use super::fence::FenceLedger;
 use super::merge::{Merge, Position};
+use super::recover::{refuse_damage, retired_by};
 use super::writer::WalWriter;
 use crate::pb::wal::{wal_record, LoggedAddVectors, WalRecord};
 
@@ -86,6 +87,8 @@ fn write_note(gen_dir: &Path, note: &Note) -> io::Result<()> {
     file.set_len(text.len() as u64)?;
     file.sync_all()?;
     std::fs::rename(&next, &path)?;
+    #[cfg(test)]
+    super::faults::before_folder_sync(gen_dir)?;
     crate::postings::fsync_parent(&path)
 }
 
@@ -123,6 +126,10 @@ pub(crate) struct KeptRows {
     vector_tip: u64,
     document_tip: u64,
     deleted: Vec<u64>,
+    /// Those and the ones that they replace.
+    retired: Vec<u64>,
+    /// Up to where they need the file of sources.
+    sources_end: u64,
     ledger: FenceLedger,
     calls: WriteCalls,
     /// The process ends: they stay what they are until the next one.
@@ -158,6 +165,8 @@ impl KeptRows {
             vector_tip: 0,
             document_tip: 0,
             deleted: Vec::new(),
+            retired: Vec::new(),
+            sources_end: 0,
             ledger: FenceLedger::reopened(after, sealed_rows),
             calls: calls.clone(),
             stay: false,
@@ -165,6 +174,11 @@ impl KeptRows {
         };
         while let Some(record) = merge.next_through(note.clock)? {
             kept.track(record);
+        }
+        if merge.last().0 < note.clock {
+            if let Some(damage) = merge.damage() {
+                return Err(refuse_damage(&damage));
+            }
         }
         if merge.last() != (note.clock, note.crc32) {
             eprintln!(
@@ -175,12 +189,23 @@ impl KeptRows {
             return Ok(None);
         }
         kept.ledger.synced_through(note.clock);
+        kept.sources_end = merge.sources_end();
         kept.count = Arc::new(kept.rows());
         Ok(Some((kept, merge.positions())))
     }
 
+    /// The rows that they delete or replace.
+    pub(super) fn retired(&self) -> impl Iterator<Item = u64> + '_ {
+        self.retired.iter().copied()
+    }
+
+    pub(super) fn sources_end(&self) -> u64 {
+        self.sources_end
+    }
+
     fn track(&mut self, record: WalRecord) {
         let Some(op) = record.op else { return };
+        self.retired.extend(retired_by(&op));
         match &op {
             wal_record::Op::AddDocuments(add) => {
                 self.document_tip = add.first_id + add.documents.len() as u64;
@@ -250,6 +275,8 @@ impl KeptRows {
 pub(super) struct Noted {
     /// The rows of the shard up to the last one that it covers.
     rows: u64,
+    /// The clock of the last record that it covers.
+    clock: u64,
     /// A later note may be there too: the folder's sync failed behind it.
     maybe_more: bool,
 }
@@ -303,6 +330,7 @@ impl WalWriter {
         }
         self.noted = Noted {
             rows,
+            clock: note.clock,
             maybe_more: false,
         };
         Ok(())
@@ -311,6 +339,15 @@ impl WalWriter {
     /// Up to which of its rows the shard has them in the note that stands, whatever it seals.
     pub(crate) fn noted_rows(&self) -> u64 {
         self.noted.rows
+    }
+
+    /// Up to which clock the next start has the records of this log if the catalog seals
+    /// `sealed_rows` rows then, and whether it can have later ones: those before a flush
+    /// marker that no sync has confirmed.
+    pub(crate) fn clock_of_the_next_start(&self, sealed_rows: u64) -> (u64, bool) {
+        let (marked, maybe_more) = self.markers_for(sealed_rows);
+        let marked = marked.unwrap_or(0).max(self.durable_clock());
+        (marked.max(self.noted.clock), maybe_more)
     }
 
     /// Whether the next start can say what of this log it has: not if records of it are gone,
@@ -337,6 +374,7 @@ impl WalWriter {
         if let Some(kept) = &kept {
             self.last_crc = kept.crc32;
             self.noted.rows = kept.sealed_rows + kept.rows();
+            self.noted.clock = kept.through;
         }
         self.kept = kept;
     }

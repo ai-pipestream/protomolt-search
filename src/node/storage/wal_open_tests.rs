@@ -23,6 +23,8 @@ mod kept_rows;
 mod last_flush;
 #[path = "late_calibration_tests.rs"]
 mod late_calibration;
+#[path = "log_loss_tests.rs"]
+mod log_loss;
 #[path = "log_trouble_tests.rs"]
 mod log_trouble;
 #[path = "missing_manifest_tests.rs"]
@@ -120,9 +122,19 @@ fn append_keyed_row(
     vector: Option<Vec<f32>>,
     stable_routing_key: Option<Vec<u8>>,
 ) -> Result<(), Status> {
+    let document = MaterializedDocument {
+        stable_routing_key,
+        ..document_of(text, vector)
+    };
+    let mut guard = write_shard(&node.state);
+    node.apply_document_locked(&mut guard, document, &mut 0, &mut 0)
+        .map(|_| ())
+}
+
+fn document_of(text: String, vector: Option<Vec<f32>>) -> MaterializedDocument {
     let spec = body_spec();
     let analyzed = crate::analyzer::analyze_document_native(&text, Some(&spec)).unwrap();
-    let document = MaterializedDocument {
+    MaterializedDocument {
         doc: AddDocumentsRequest {
             text,
             analysis: Some(spec),
@@ -130,11 +142,8 @@ fn append_keyed_row(
         },
         analyzed,
         vector,
-        stable_routing_key,
-    };
-    let mut guard = write_shard(&node.state);
-    node.apply_document_locked(&mut guard, document, &mut 0, &mut 0)
-        .map(|_| ())
+        stable_routing_key: None,
+    }
 }
 
 /// What stands at a path, read without following a link.

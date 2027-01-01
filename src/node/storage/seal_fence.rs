@@ -7,6 +7,12 @@ pub(super) fn sync_log(wal: &mut WalWriter) -> Result<(), Status> {
     wal.flush().map_err(|error| cannot_flush(wal, &error))
 }
 
+/// The log that a seal writes to: none while it hands over, since the next one has the rows
+/// already.
+fn of_a_seal(wal: &mut Option<WalWriter>) -> Option<&mut WalWriter> {
+    wal.as_mut().filter(|log| !log.hands_over())
+}
+
 /// Publish the shard's binding into its catalog. Log before data: the
 /// log that records the binding is synced before the catalog first
 /// carries it, so a crash never leaves a bound catalog over a log cut
@@ -22,7 +28,7 @@ pub(super) fn publish_binding(guard: &mut ShardState) -> Result<(), Status> {
         return Ok(());
     };
     if shard.snapshot().manifest().binding.is_none() {
-        wal.as_mut().map_or(Ok(()), sync_log)?;
+        of_a_seal(wal).map_or(Ok(()), sync_log)?;
     }
     shard
         .publish_binding(binding)
@@ -54,7 +60,7 @@ pub(super) fn stage_flush_marker(
     wal: &mut Option<WalWriter>,
     sealed_rows: u64,
 ) -> Result<Option<wal::Staged>, Status> {
-    let Some(wal) = wal.as_mut() else {
+    let Some(wal) = of_a_seal(wal) else {
         return Ok(None);
     };
     let staged = wal.stage([wal_record::Op::Flush(FlushMarker { sealed_rows })]);
@@ -75,7 +81,7 @@ fn cannot_flush(wal: &WalWriter, error: &std::io::Error) -> Status {
 /// publishes. The fsyncs run without the lock, so a seal beside live
 /// ingest stalls neither readers nor writers for them.
 pub(super) fn begin_log_sync(wal: &mut Option<WalWriter>) -> Result<Option<wal::LogSync>, Status> {
-    wal.as_mut()
+    of_a_seal(wal)
         .map(|wal| wal.begin_sync().map_err(|error| cannot_flush(wal, &error)))
         .transpose()
 }
@@ -112,7 +118,7 @@ pub(super) fn frozen_live_docs(
     base: usize,
     rows: usize,
 ) -> Result<LiveDocs, Status> {
-    let Some(wal) = wal else {
+    let Some(wal) = wal.filter(|log| !log.hands_over()) else {
         return Ok(live_docs.slice(base, rows));
     };
     let marker = wal.first_marker_for((base + rows) as u64).ok_or_else(|| {

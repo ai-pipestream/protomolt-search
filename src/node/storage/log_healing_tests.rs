@@ -21,7 +21,7 @@ fn a_moment_without_a_disk_costs_one_flush() {
     append_rows(&node, "row", 40);
     assert!(faults::fail_every_file(&log_dir(&node)) > 10);
     node.flush_index().unwrap_err();
-    look_after(&node.state);
+    look_after(&node.sealer);
     assert_eq!(trouble(&node), None);
     node.flush_index().unwrap();
     let node = reopened(&config, node);
@@ -65,7 +65,7 @@ fn a_file_that_fails_while_others_are_written_anew_is_written_anew_too() {
     drop(guard);
     assert!(trouble(&node).is_some(), "health goes on saying it");
     append_row(&node, "early".into(), None).unwrap_err();
-    look_after(&node.state);
+    look_after(&node.sealer);
     assert_eq!(trouble(&node), None);
     node.flush_index().unwrap();
     let node = reopened(&config, node);
@@ -85,7 +85,7 @@ fn a_flush_after_a_failed_one_saves_every_row() {
         faults::fail(shard_dir(&config), Step::Sync, after, 1);
         failed += usize::from(node.flush_index().is_err());
         faults::clear(shard_dir(&config));
-        look_after(&node.state);
+        look_after(&node.sealer);
         append_rows(&node, "more", 4);
         node.flush_index().unwrap();
         let node = reopened(&config, node);
@@ -143,7 +143,7 @@ fn vectors_are_not_durable_before_the_log_says_how_they_are_stored() {
             owed += 1;
             node.flush_index().unwrap_err();
             faults::clear(shard_dir(&config));
-            look_after(&node.state);
+            look_after(&node.sealer);
             assert_eq!(trouble(&node), None);
             let held = crate::wal::read_manifest(&log_dir(&node)).unwrap();
             assert_eq!(held.dim, DIM as u32);
@@ -195,7 +195,7 @@ async fn a_row_that_the_log_lacks_ends_the_log() {
         if all_of(&node).0.len() == 3 && trouble(&node).is_some() {
             lacking += 1;
             assert_eq!(refusal.code(), tonic::Code::Internal, "{refusal}");
-            look_after(&node.state);
+            look_after(&node.sealer);
             assert_eq!(trouble(&node).unwrap().state(), LogState::Lost);
             node.apply_batch(vectors(8, 1), None).unwrap_err();
             let last = node.flush_before_exit().await;
@@ -222,7 +222,7 @@ fn a_marker_that_is_taken_back_marks_nothing() {
     faults::fail(shard_dir(&config), Step::Write, 0, 1);
     node.flush_index().unwrap_err();
     assert!(!faults::clear(shard_dir(&config)));
-    look_after(&node.state);
+    look_after(&node.sealer);
     // Where the marker would have been.
     delete(&node, &[2]).unwrap();
     node.flush_index().unwrap();
