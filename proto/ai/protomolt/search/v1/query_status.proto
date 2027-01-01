@@ -109,11 +109,15 @@ enum QueryIssueReason {
   // while it waited, it failed after it had paused, or it could not be
   // told. One issue for each such shard; for a relay, `detail` counts the
   // shards below it. The shard's rows are those of its first walk, each a
-  // real row with its true score, and its scan is complete. The answer may
-  // hold fewer of the best rows than the same search finds when every shard
-  // goes on, so it is not `QUERY_STATUS_SUCCESS`. The shard is not lost, and
-  // a request that refuses a partial answer is served too. The shards are
-  // counted in `widenings_skipped`.
+  // real row with its true score, and its scan is complete when that walk
+  // had the request's depth. The answer may hold fewer of the best rows
+  // than the same search finds when every shard goes on, so it is not
+  // `QUERY_STATUS_SUCCESS`. The shard is not lost, and a request that
+  // refuses a partial answer is served too. The shards are counted in
+  // `widenings_skipped`. Under a first depth (`StreamWidenOffer.first_depth`)
+  // the first walk is a first beam, short of that depth, and never stands:
+  // such a shard is lost or the search runs again without the cap, and this
+  // reason is not given for it.
   QUERY_ISSUE_REASON_WIDENING_SKIPPED = 18;
   // A page asked for with a cursor searched deeper than the page before it
   // did, and found rows that rank before the cursor's boundary and that the

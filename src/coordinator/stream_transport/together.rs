@@ -69,11 +69,14 @@ pub(crate) struct Together {
     /// The first beams are shallow, and the bar is the cap their rows prove.
     caps: bool,
     told: bool,
+    /// Per shard, it was told the bar.
+    told_to: Vec<bool>,
     /// The bar the paused shards were told.
     bar: Option<f32>,
-    /// The shard timeout passed: a paused shard that stands from here
-    /// waited too long, and did not fail.
-    ran_out: bool,
+    /// Under a first depth, when the paused shards hear the bar without
+    /// waiting longer for the rest, and whether that time has come.
+    bar_at: Option<tokio::time::Instant>,
+    due: bool,
 }
 
 impl Together {
@@ -87,8 +90,10 @@ impl Together {
             best: vec![Vec::new(); shards],
             caps: offer.is_some_and(|offer| offer.first_depth.is_some()),
             told: false,
+            told_to: vec![false; shards],
             bar: None,
-            ran_out: false,
+            bar_at: None,
+            due: false,
         }
     }
 
@@ -123,7 +128,9 @@ impl Together {
         shard: usize,
         unsettled: StreamUnsettled,
     ) -> Result<&StreamSearchSummary, Status> {
-        if !self.offered || self.told || self.is_paused(shard) {
+        // Under a first depth a shard may pause after the bar went out
+        // without it: it is told the same bar at once.
+        if !self.offered || (self.told && !self.caps) || self.is_paused(shard) {
             return Err(Status::internal(format!(
                 "shard {shard} paused its scan unasked or twice"
             )));
@@ -138,7 +145,7 @@ impl Together {
     /// Refuse rows of a shard that is paused and has not been told to go on,
     /// unless the offer let it go on alone when it cannot keep its walks.
     pub(crate) fn check_rows(&self, shard: usize) -> Result<(), Status> {
-        if self.is_paused(shard) && !self.told && !self.rows_before_bar {
+        if self.is_paused(shard) && !self.told_to[shard] && !self.rows_before_bar {
             return Err(Status::internal(format!(
                 "shard {shard} sent rows while its scan was paused"
             )));
@@ -163,19 +170,9 @@ impl Together {
         if let Some(widening) = &mut scan.widening {
             // A relay may have counted some of its shards' skips already.
             let skipped = widening.skipped_wait_ended + widening.skipped_failed;
-            let left = widening.paused.saturating_sub(skipped);
-            match self.ran_out {
-                true => widening.skipped_wait_ended += left,
-                false => widening.skipped_failed += left,
-            }
+            widening.skipped_failed += widening.paused.saturating_sub(skipped);
         }
         Some(scan)
-    }
-
-    /// The shard timeout passed: the paused shards that stand from here
-    /// count as waits that ended.
-    pub(crate) fn time_ran_out(&mut self) {
-        self.ran_out = true;
     }
 
     /// Whether the paused shards are all that is left of `remaining`, and
@@ -208,10 +205,61 @@ impl Together {
         StreamWidenBar { score }
     }
 
-    /// `bar` is going out.
-    pub(crate) fn told(&mut self, bar: StreamWidenBar) {
+    /// `bar` is going out to the paused shards that have not heard it yet,
+    /// which come back.
+    pub(crate) fn tell(&mut self, bar: StreamWidenBar) -> Vec<usize> {
         self.told = true;
         self.bar = bar.score;
+        let untold = self.untold();
+        for &shard in &untold {
+            self.told_to[shard] = true;
+        }
+        untold
+    }
+
+    /// The paused shards that have not been told the bar.
+    fn untold(&self) -> Vec<usize> {
+        let paused = self.shards().into_iter();
+        paused.filter(|&shard| !self.told_to[shard]).collect()
+    }
+
+    /// The bar that went out, once one has.
+    pub(crate) fn sent(&self) -> Option<StreamWidenBar> {
+        self.told.then_some(StreamWidenBar { score: self.bar })
+    }
+
+    /// Whether the bar goes out now, of `remaining` shards still to finish:
+    /// to every paused shard once they are all that is left, or once it is
+    /// due without the rest; and after that to each shard that pauses.
+    pub(crate) fn tells(&self, remaining: usize) -> bool {
+        if self.told {
+            return !self.untold().is_empty();
+        }
+        let paused = self.paused().count();
+        remaining > 0 && paused > 0 && (paused == remaining || self.due)
+    }
+
+    /// Under a first depth, once half of the `remaining` shards have
+    /// paused, `waited` after the start, they wait as long again for the
+    /// rest and no longer: a slow or silent shard does not hold the others
+    /// at their first depth. The rows they sent prove a cap all the same,
+    /// only a lower one than every shard's first beams would have.
+    pub(crate) fn arm(&mut self, remaining: usize, waited: std::time::Duration) {
+        let paused = self.paused().count();
+        if self.caps && !self.told && self.bar_at.is_none() && paused * 2 >= remaining.max(1) {
+            self.bar_at = Some(tokio::time::Instant::now() + waited);
+        }
+    }
+
+    /// When the bar is due without the shards that have not paused.
+    pub(crate) fn bar_at(&self) -> Option<tokio::time::Instant> {
+        self.bar_at.filter(|_| !self.told && !self.due)
+    }
+
+    /// The time [`Self::bar_at`] named has come.
+    pub(crate) fn bar_due(&mut self) -> Result<(), Status> {
+        self.due = true;
+        Ok(())
     }
 
     /// Whether the first beams are shallow and the bar is their cap.
@@ -241,9 +289,8 @@ impl StreamFanout {
         bar: StreamWidenBar,
         deadline: tokio::time::Instant,
     ) -> Vec<usize> {
-        together.told(bar);
         let mut sends: Vec<_> = together
-            .shards()
+            .tell(bar)
             .into_iter()
             .map(|shard| {
                 let lane = self.floor_txs[shard].as_ref();
@@ -341,7 +388,7 @@ mod tests {
                 assert!(refused.message().contains("while its scan was paused"));
             }
             together.check_rows(1).unwrap();
-            together.told(StreamWidenBar { score: None });
+            together.tell(StreamWidenBar { score: None });
             together.check_rows(0).unwrap();
         }
     }
@@ -359,8 +406,52 @@ mod tests {
             let bar = together.bar(k, Some(0.5));
             assert_eq!(bar.score, Some(0.5f32.next_down()), "k = {k}");
             assert_eq!(together.told_bar(), None);
-            together.told(bar);
+            together.tell(bar);
             assert_eq!(together.told_bar(), bar.score);
         }
+    }
+
+    /// Under a first depth, once half of the shards have paused the bar is
+    /// due after as long again, without the rest; a shard that pauses after
+    /// it went out hears the same bar at once. Without a first depth the
+    /// shards wait for each other, and a pause after the bar is refused.
+    #[test]
+    fn a_late_shard_hears_the_bar_that_went_out() {
+        let waited = std::time::Duration::from_millis(5);
+        let pause = |together: &mut Together, shard| {
+            let unsettled = StreamUnsettled {
+                scan: Some(summary(&[])),
+            };
+            together.pause(shard, unsettled).map(|_| ())
+        };
+        let mut together = Together::new(4, Some(&widen_offer(10, 7, Some(4))));
+        pause(&mut together, 0).unwrap();
+        together.arm(4, waited);
+        assert_eq!(together.bar_at(), None, "one of four paused");
+        pause(&mut together, 1).unwrap();
+        together.arm(4, waited);
+        let at = together.bar_at().expect("half of them paused");
+        together.arm(4, waited * 10);
+        assert_eq!(together.bar_at(), Some(at), "set once");
+        assert!(!together.tells(4));
+        together.bar_due().unwrap();
+        assert!(together.tells(4));
+        let bar = StreamWidenBar { score: Some(0.5) };
+        assert_eq!(together.tell(bar), [0, 1]);
+        assert_eq!(together.bar_at(), None);
+        assert!(!together.tells(4), "both paused ones heard it");
+        pause(&mut together, 2).unwrap();
+        assert!(together.tells(4));
+        assert_eq!(together.sent(), Some(bar));
+        assert_eq!(together.tell(bar), [2]);
+
+        let mut together = Together::new(4, Some(&widen_offer(10, 7, None)));
+        pause(&mut together, 0).unwrap();
+        pause(&mut together, 1).unwrap();
+        together.arm(4, waited);
+        assert_eq!(together.bar_at(), None, "no first depth");
+        assert!(!together.tells(4));
+        together.tell(StreamWidenBar { score: None });
+        assert!(pause(&mut together, 2).is_err());
     }
 }

@@ -61,7 +61,7 @@ BM25 rounds fail.
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
 | `ROWS_COMING_BACK` | yes | A shard has started again and does not hold all its rows yet ([below](#rows-that-are-coming-back)). |
-| `WIDENING_SKIPPED` | yes | On the streamed route a shard's graph walk had not settled, the shard waited for the other shards before going on with a wider one, and could not go on: its wait ended, or it failed after it had paused (`docs/hnsw.md`, "Widening together"). Its first walk is whole and in the answer, so the shard counts as complete and no row of it is missing that the first walk found. The answer may hold fewer of the best rows than the same search does when every shard goes on. For a relay the issue stands for the shards below it; `SearchResponse.widenings_skipped` counts them. |
+| `WIDENING_SKIPPED` | yes | On the streamed route a shard's graph walk had not settled, the shard waited for the other shards before going on with a wider one, and could not go on: its wait ended, or it failed after it had paused (`docs/hnsw.md`, "Widening together"). Without a first depth the walk it paused went to the depth asked, so it is in the answer whole, the shard counts as complete, and what can be missing is only what a wider beam would have found. For a relay the issue stands for the shards below it; `SearchResponse.widenings_skipped` counts them. Under a first depth (`SEEDED_CAP` on the streamed route) the paused walk is a first beam, shallower than the depth asked, which can miss a share of the shard's rows in the answer (2% to 5% in the reviews' measurements at `k = 3,000`). So this issue never stands in such an answer: a shard that could not go on makes the search run again without the cap, a paused shard that runs out of time is a `SHARD_TIMEOUT`, and a node whose own wait ends goes on alone to the depth asked. |
 | `ROWS_BEFORE_CURSOR` | yes | A page asked for with a cursor searched deeper than the page before it, and its search (a graph walk or a staged scan, which are not exact) found rows that rank before the cursor and that the earlier search had missed. As a rule they are on no page of the list; `QueryResponse.rows_before_cursor` counts them, as the difference of two ranks, so a page without this reason is no proof that nothing was passed over. The page itself is whole, keeps its cursor and names no shard (`docs/query-api.md`, "Rows found before the cursor"). |
 | `CANCELLED` | no | The caller went away. |
 | `INVALID_REQUEST` | no | A shard or stage refused the request itself, for example a filter that does not compile. |
@@ -275,7 +275,7 @@ Five reasons give WARN even to a request that refuses a partial answer.
 With `STARTED_OVER` and `MISSING_CANDIDATE` every row is still in the answer.
 With `REPLICA_FAILOVER` every shard answered, but the replica can still lack
 rows that its primary had taken. With `WIDENING_SKIPPED` every shard
-answered with a whole graph walk, and the answer says that a wider one may
+answered with a whole graph walk (never a first beam, see the table), and the answer says that a wider one may
 have found better rows: a graph walk promises no more than that, so the
 request is served and told. With `ROWS_BEFORE_CURSOR` every shard answered
 too, and the page holds the rows after its cursor: what it says is that

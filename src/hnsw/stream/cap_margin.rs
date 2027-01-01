@@ -107,6 +107,12 @@ impl CapClamp {
         }
     }
 
+    /// How many scores it has taken.
+    #[cfg(test)]
+    pub(in crate::hnsw) fn seen(&self) -> usize {
+        self.best.len() + self.rest.len()
+    }
+
     /// A score the walk's `r`-th best is at or above; `None` before `r`
     /// rows were seen, and once the walk may use its whole beam.
     #[inline]

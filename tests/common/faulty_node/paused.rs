@@ -27,12 +27,22 @@ pub(super) enum AfterPause {
     Fail(Code),
     /// Send its last batch of rows again, untold, and then nothing more.
     RowsAgain,
+    /// Send nothing more, and hold the call open.
+    Silent,
     /// Hold the pause back until the change [`Faults::change_at_pause`]
     /// asked for has run, then pass every answer on.
     Change,
 }
 
 impl Faults {
+    /// Pass every `StreamSearch` answer on until the node pauses its scan,
+    /// then send nothing more with the call still open, until
+    /// [`Faults::heal`]: a node that hangs while it waits for the bar.
+    pub fn pause_then_go_silent(&self) {
+        let fault = Fault::AfterPause(AfterPause::Silent);
+        self.plan().by_rpc.insert("StreamSearch", fault);
+    }
+
     /// Run `change` to its end once a `StreamSearch` scan pauses and before
     /// the caller hears of the pause; every answer passes on whole.
     pub fn change_at_pause(&self, change: impl Future<Output = ()> + Send + 'static) {
@@ -61,6 +71,7 @@ impl AfterPause {
                 let _ = tx.send(Ok(failed_trailers(code, FAILED_AFTER_PAUSE))).await;
             }
             AfterPause::Change => unreachable!("a change passes the answer on"),
+            AfterPause::Silent => tx.closed().await,
             AfterPause::RowsAgain => {
                 if let Some(batch) = last_batch {
                     let _ = tx.send(Ok(http_body::Frame::data(batch))).await;

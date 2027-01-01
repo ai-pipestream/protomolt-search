@@ -11,6 +11,9 @@ use crate::pb::{QueryIssueReason, QueryResponse, QueryStatus};
 /// of the copies that were read, and the next page is refused when it reads
 /// others. One for which a shard skipped a wider graph walk: every shard
 /// answered, and the page says which rows may be missing as any walk's may.
+/// A page's walk went to the depth asked: a page is a Query API search,
+/// which prunes under no floor and so never pauses a first beam (the
+/// streamed `SEEDED_CAP` of a `SearchRequest`, which carries no cursor).
 /// And one that says the page's deeper search found rows before its cursor:
 /// the page holds the rows after the cursor all the same, and a list that
 /// ended there would hide the rows that follow.

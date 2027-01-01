@@ -22,6 +22,10 @@ use crate::vector::{FloorPruneSpec, QualityContract, VectorError, VectorStreamBa
 #[path = "stream_widen_count_tests.rs"]
 mod count_tests;
 
+#[cfg(test)]
+#[path = "stream_widen_offer_tests.rs"]
+mod offer_tests;
+
 /// Refuse an offer to widen together that this stream cannot serve.
 pub(crate) fn check_widen_offer(start: &StartStreamSearch) -> Result<(), Status> {
     let Some(offer) = &start.widen_together else {
@@ -336,7 +340,8 @@ pub(super) fn widening(paused: bool, at_once: bool) -> StreamWidening {
 /// rows before it has told a bar (`StreamWidenOffer.rows_before_bar`). When
 /// the wait ends otherwise without a bar (its time is up, the caller sends
 /// nothing more, or that caller takes no rows yet) the summary stands as it
-/// is; when nobody reads the stream any more the walks end with it.
+/// is, but for a scan under a first depth whose time is up: it goes on alone
+/// too. When nobody reads the stream any more the walks end with it.
 pub(super) async fn widen_together(
     tx: &BacklogTx<StreamSearchResponse>,
     bar: oneshot::Receiver<StreamWidenBar>,
@@ -349,6 +354,9 @@ pub(super) async fn widen_together(
     let signals = Arc::clone(&waiting.ctx.scan_signals);
     let offer = waiting.ctx.start.widen_together.as_ref();
     let alone = offer.is_some_and(|offer| offer.rows_before_bar);
+    // Under a first depth the rows so far are a first beam, not an answer:
+    // when the wait ends the walks go on alone rather than stop there.
+    let deepens = offer.is_some_and(|offer| offer.first_depth.is_some());
     let paused = StreamUnsettled {
         scan: Some(summary.clone()),
     };
@@ -361,7 +369,7 @@ pub(super) async fn widen_together(
         biased;
         _ = tx.closed() => return Err(closed()),
         bar = asked => bar.map(GoOn::Told),
-        _ = tokio::time::sleep_until(until) => None,
+        _ = tokio::time::sleep_until(until) => (alone && deepens).then_some(GoOn::Alone),
         () = outdated => alone.then_some(GoOn::Alone),
     };
     if signals.cancelled.load(AtomicOrdering::Acquire) {

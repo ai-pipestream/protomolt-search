@@ -745,6 +745,17 @@ walk of the shard is whole and in the answer, so the issue names no lost
 shard: coverage stays complete, a search that refuses a partial answer is
 served, and a cursor goes on (`docs/query-status.md`).
 
+None of this holds under a first depth (`SEEDED_CAP` on the streamed route,
+below), where a paused walk is a first beam about `gateK(k, p)` deep rather
+than a walk to the depth asked: it can miss a share of the shard's rows in the
+answer, 2% to 5% of them in the reviews' measurements at `k = 3,000`. Such a
+first beam never stands for a shard's answer. A shard that fails after its
+pause, or cannot be told the bar, makes the search run again without the cap;
+a paused shard not heard from again before the shard timeout has timed out,
+so a search that refuses a partial answer fails with `DEADLINE_EXCEEDED` as
+it does when a shard stops in its walk; and a node whose own wait for the bar
+ends goes on alone, unpruned, to the depth asked.
+
 The pages of a list are searches of their own, each deeper than the one
 before it, so a later page's walk can find a row that ranks before its
 cursor and that the earlier page missed. The page counts such rows and
@@ -925,8 +936,21 @@ always be recovered from a response (`BOUNDED_SHARED` below).
   from the wait: it walks the whole depth at once, pruning nothing. The rows
   the bar came from are in the answer; when a failed copy leaves fewer than
   `k` of them at or over it, the run is dropped and runs again as
-  `LOCAL_ONLY` (`seeded_cap_dropped`). A node or relay of a version that
-  predates first depths refuses the offer: the coordinator serves that search
+  `LOCAL_ONLY` (`seeded_cap_dropped`), and so is a run where a shard failed
+  after its pause, since its rows stop at its first beam. Once half of the
+  shards have paused, they wait as long again for the rest and no longer:
+  then the bar is the cap of the rows in hand, lower than all first beams
+  would give but proven the same way, and a shard that pauses later hears it
+  at once. So a slow or silent shard does not hold the others at their first
+  depth. A paused shard that is not heard from again before the shard
+  timeout has timed out, as a shard still scanning has; a node whose own
+  wait for the bar ends goes on alone to the depth asked. Below a relay, a
+  paused child the relay stops waiting for counts as failed, so the search
+  runs again without the cap. The first depth comes from the largest share
+  of the rows among the coordinator's own children, so behind relays that
+  each hold a large share it is close to the whole depth, and those shards
+  walk it at once. A node or relay of a version that predates first depths
+  refuses the offer: the coordinator serves that search
   with the seed pass, and the next 1,024 searches too, before it offers a
   first depth again. `CoordinatorServiceImpl::with_stream_seed_pass` asks for
   the seed pass always.

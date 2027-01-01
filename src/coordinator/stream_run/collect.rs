@@ -27,9 +27,13 @@ impl StreamRun<'_> {
             .hedge_delay()
             .map(|delay| tokio::time::Instant::now() + delay);
         while self.completion.remaining > 0 {
+            let bar_at = self.together.bar_at();
             let result = tokio::select! {
                 biased;
                 _ = tokio::time::sleep_until(deadline) => self.time_out(coordinator),
+                _ = tokio::time::sleep_until(bar_at.unwrap_or(deadline)), if bar_at.is_some() => {
+                    self.together.bar_due()
+                }
                 delivery = self.fanout.next_delivery() => {
                     delivery.and_then(|delivery| self.inbound(coordinator, delivery))
                 }
@@ -287,7 +291,6 @@ impl StreamRun<'_> {
     /// timed out, and is marked so wherever the query ends.
     fn time_out(&mut self, coordinator: &CoordinatorServiceImpl) -> Result<(), Status> {
         let error = Status::deadline_exceeded("vector stream exceeded the shard timeout");
-        self.together.time_ran_out();
         for _ in 0..self.fanout.queued() {
             if self.completion.remaining == 0 {
                 return Ok(());
@@ -302,9 +305,7 @@ impl StreamRun<'_> {
             }
         }
         self.share_held_floor(coordinator);
-        for shard in self.together.shards() {
-            self.stand(coordinator, shard)?;
-        }
+        self.stand_at_timeout(coordinator)?;
         for shard in self.mark_late(&error, None) {
             let error = self.late_error(shard, &error);
             self.go_on_without(coordinator, shard, error)?;

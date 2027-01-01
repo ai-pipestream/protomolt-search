@@ -3309,7 +3309,8 @@ message SearchResponse {
   // zero when none did.
   uint32 beam_doublings = 21;
   // Shards that would have searched further for this query but could not be
-  // told to: their first answer stands (docs/hnsw.md, "Widening together").
+  // told to: their first answer, a walk to the depth asked, stands
+  // (docs/hnsw.md, "Widening together"). A first beam never stands.
   // The answer names each with a `QUERY_ISSUE_REASON_WIDENING_SKIPPED` issue
   // and has status WARN.
   uint32 widenings_skipped = 22;

@@ -35,26 +35,51 @@ impl StreamRun<'_> {
         check_certificate(shard, scan)
     }
 
-    /// Once the paused shards are all that is left, tell them what a row
-    /// has to score to matter. One that cannot be told by `deadline` keeps
-    /// the answer it gave.
+    /// Once the paused shards are all that is left, or the bar is due
+    /// without the rest (`Together::arm`), tell them what a row has to
+    /// score to matter; a shard that pauses after that hears the same bar
+    /// at once. One that cannot be told by `deadline` keeps the answer it
+    /// gave.
     pub(super) async fn widen(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
         deadline: tokio::time::Instant,
     ) -> Result<(), Status> {
-        if !self.together.all_paused(self.completion.remaining) {
+        let remaining = self.completion.remaining;
+        self.together.arm(remaining, self.started.elapsed());
+        if !self.together.tells(remaining) {
             return Ok(());
         }
-        // Every row that is out counts towards the floor the wider walks
-        // start from. This only saves work: the bar below decides which
-        // rows can still come, and a walk that starts under a lower floor
-        // scores more rows on its way to the same answer.
-        self.share_held_floor(coordinator);
-        let bar = self
-            .together
-            .bar(self.query.k, self.collector.settled_kth());
+        let bar = match self.together.sent() {
+            Some(bar) => bar,
+            None => {
+                // Every row that is out counts towards the floor the wider
+                // walks start from. This only saves work: the bar below
+                // decides which rows can still come, and a walk that starts
+                // under a lower floor scores more rows on its way to the
+                // same answer.
+                self.share_held_floor(coordinator);
+                let kth = self.collector.settled_kth();
+                self.together.bar(self.query.k, kth)
+            }
+        };
         for shard in self.fanout.widen(&mut self.together, bar, deadline).await {
+            self.stand(coordinator, shard)?;
+        }
+        Ok(())
+    }
+
+    /// The shard timeout passed. A paused shard's first walk is whole, so
+    /// its answer stands; under a first depth it is a first beam, and the
+    /// shard has timed out as one still scanning has.
+    pub(super) fn stand_at_timeout(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+    ) -> Result<(), Status> {
+        if self.together.caps() {
+            return Ok(());
+        }
+        for shard in self.together.shards() {
             self.stand(coordinator, shard)?;
         }
         Ok(())

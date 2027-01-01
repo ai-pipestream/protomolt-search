@@ -281,7 +281,7 @@ impl HnswIndex {
     /// Under a first depth the bar is the floor every shard's rows prove:
     /// the walk goes on to its whole depth, pruning under it with a routing
     /// margin.
-    fn going_on(
+    pub(in crate::hnsw) fn going_on(
         &self,
         options: &VectorSearchOptions<'_>,
         paused: &PausedQuery,

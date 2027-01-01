@@ -122,13 +122,13 @@ impl StreamRun<'_> {
         kth.is_some_and(|kth| kth >= floor)
     }
 
-    /// Whether a shard that paused failed, or could not be told the bar,
-    /// before it went on: its rows stop where its first walk paused, short
-    /// of the depth it was asked for.
+    /// Whether a shard that paused could not go on: it failed, could not
+    /// be told the bar, or its wait ended. Its rows stop where its first
+    /// walk paused, short of the depth it was asked for.
     pub(super) fn lost_a_widening(&self) -> bool {
         let summaries = self.completion.summaries.iter().flatten();
         let mut widenings = summaries.filter_map(|summary| summary.widening.as_ref());
-        widenings.any(|widening| widening.skipped_failed > 0)
+        widenings.any(|widening| widening.skipped() > 0)
     }
 
     /// The first shard whose other copy answered it in full after rows of

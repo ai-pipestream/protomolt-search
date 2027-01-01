@@ -52,13 +52,14 @@ async fn a_paused_scan_goes_on_in_every_segment() {
 /// The first depth each segment's first beam looks: a fifth of [`K`].
 const FIRST: u32 = K / 5;
 
-/// A pruning start whose walks pause at [`FIRST`], as a coordinator asks a
-/// shard that measures the cap from the first beams.
-fn first_beams(q: u64) -> StartStreamSearch {
+/// A pruning start whose walks pause at [`FIRST`] and wait `max_wait_ms`
+/// for the bar, as a coordinator asks a shard that measures the cap from
+/// the first beams.
+fn first_beams(q: u64, max_wait_ms: u32) -> StartStreamSearch {
     let offer = StreamWidenOffer {
-        max_wait_ms: 60_000,
+        max_wait_ms,
         best_scores: 0,
-        rows_before_bar: false,
+        rows_before_bar: true,
         first_depth: Some(FIRST),
     };
     StartStreamSearch {
@@ -86,7 +87,8 @@ async fn first_beams_go_on_in_every_segment_and_over_a_compaction() {
         let mut paused = 0;
         for q in 0..8 {
             let (whole, _) = alone(&shard.addr, q).await;
-            let mut talk = Talk::open(&shard.addr, first_beams(q)).await;
+            // The walk waits for the bar however long the compaction takes.
+            let mut talk = Talk::open(&shard.addr, first_beams(q, u32::MAX)).await;
             match talk.next().await.unwrap() {
                 Said::Unsettled(_) => {
                     paused += 1;
@@ -123,4 +125,36 @@ async fn first_beams_go_on_in_every_segment_and_over_a_compaction() {
         }
         assert!(paused > 0, "compact={compact}: no first beam paused");
     }
+}
+
+/// A first beam whose wait for the bar ends goes on alone to the depth
+/// asked, unpruned: its rows so far are a first beam, not an answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_beam_whose_wait_ends_goes_on_alone() {
+    let shard = shard_of_segments("first_beam_wait_ends").await;
+    let mut paused = 0;
+    for q in 0..8 {
+        let (whole, _) = alone(&shard.addr, q).await;
+        let mut talk = Talk::open(&shard.addr, first_beams(q, 20)).await;
+        let summary = match talk.next().await.unwrap() {
+            Said::Unsettled(_) => {
+                paused += 1;
+                talk.summary().await
+            }
+            Said::Summary(summary) => summary,
+            other => panic!("{other:?}"),
+        };
+        let widening = summary.widening.unwrap_or_default();
+        assert_eq!(widening.skipped(), 0, "q{q}: {widening:?}");
+        // The best `K` rows of the walk to the whole depth are found.
+        let cap = cap_of(&whole).unwrap_or(f32::NEG_INFINITY);
+        let best = whole
+            .iter()
+            .filter(|(_, bits)| f32::from_bits(**bits) > cap);
+        let (missed, of) = best.fold((0, 0), |(missed, of), (id, _)| {
+            (missed + usize::from(!talk.rows.contains_key(id)), of + 1)
+        });
+        assert!(missed * 50 <= of, "q{q}: {missed} of {of}");
+    }
+    assert!(paused > 0, "no first beam paused");
 }
