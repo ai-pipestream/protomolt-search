@@ -43,7 +43,8 @@ impl NodeAgent {
             earlier: live.wal_earlier_logs.clone(),
             took_in: live.wal_took_in.clone(),
         };
-        self.lacks_rows_here(node, &of_source, source).await?;
+        self.lacks_rows_here(node, &of_source, source, leads(&live))
+            .await?;
         Ok(Some(live))
     }
 
@@ -74,15 +75,18 @@ impl NodeAgent {
             ));
         };
         let of_the_image = position_of_image(image, live);
-        self.lacks_rows_here(node, &of_the_image, source).await
+        self.lacks_rows_here(node, &of_the_image, source, leads(live))
+            .await
     }
 
-    /// Why a copy at `of_source` can lack records of the copy here, if it can.
+    /// Why a copy at `of_source` can lack records of the copy here, if it can. One that
+    /// does not lead yet can't tell, and the copy here stays as ready as it is.
     async fn lacks_rows_here(
         &self,
         node: &NodeServiceImpl,
         of_source: &LogPosition,
         source: &ShardReplicaState,
+        source_leads: bool,
     ) -> Result<(), String> {
         let shard_id = &source.shard_id;
         let config = &self.inner.config;
@@ -102,11 +106,25 @@ impl NodeAgent {
         let Some(why) = why else {
             return Ok(());
         };
+        if !source_leads {
+            return Err(format!(
+                "node {:?} is to lead shard {shard_id:?} and does not yet, so its log does not \
+                 name the one it followed, and nothing shows that it has every record of the copy \
+                 here; the next round asks again",
+                source.node_id
+            ));
+        }
         let refused = keeps_its_rows(&why);
         let noted = refused.clone();
         self.update_placed(shard_id, |placed| placed.keeps_its_rows.clone_from(&noted))?;
         Err(refused)
     }
+}
+
+/// Whether the shard that is as `health` says takes the writes of clients. The plane names
+/// a copy as the primary before its node has heard of it.
+fn leads(health: &HealthResponse) -> bool {
+    health.follow_turn == 0
 }
 
 /// Why no image of node `node_id`, whose log stands at `of_source`, may go over the
