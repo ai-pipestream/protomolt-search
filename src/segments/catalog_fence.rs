@@ -163,6 +163,9 @@ impl SegmentCatalog {
     ) -> Result<Arc<OpenedSegmentSet>, String> {
         let current = self.snapshot();
         let mut manifest = current.published_manifest();
+        if source.vector_path.is_some() {
+            super::embedding::vectors_added(&mut manifest);
+        }
         if let Some(embedding) = embedding {
             super::embedding::record_embedding(&current, &mut manifest, embedding)?;
         }

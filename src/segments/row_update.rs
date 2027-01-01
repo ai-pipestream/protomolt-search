@@ -272,6 +272,9 @@ impl RowTransaction<'_, '_> {
         manifest: &mut SegmentSetManifest,
     ) -> Result<(), String> {
         let adds_vectors = self.sources.iter().any(|s| s.vector_path.is_some());
+        if adds_vectors {
+            super::embedding::vectors_added(manifest);
+        }
         let Some(embedding) = self.embedding.filter(|_| adds_vectors) else {
             return Ok(());
         };

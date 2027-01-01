@@ -45,7 +45,9 @@ impl NodeServiceImpl {
             )),
             (None, stated) if set.holds_vectors() => Err(format!(
                 "{shard_name} holds vectors but records no embedding, so which model made them \
-                 cannot be shown (this node states {}); rebuild the shard",
+                 cannot be shown (this node states {}); rebuild the shard, or, with the node \
+                 stopped and only if the model that made them is known for certain, record it \
+                 with record-embedding",
                 stated.map_or_else(
                     || "no embedding".to_string(),
                     |s| crate::mapped_vector::describe(&s)

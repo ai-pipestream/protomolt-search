@@ -37,10 +37,12 @@ mod maintenance;
 mod manifest;
 mod open;
 mod opened;
+mod record_offline;
 pub(crate) mod rewrite_proof;
 mod row_update;
 mod sealed_rows;
 mod search;
+mod shard_in_use;
 mod stage;
 mod summary;
 #[cfg(test)]
@@ -66,12 +68,14 @@ pub use manifest::{
     IntColumnSummary, NumericColumnSummary, PartitionRange, SegmentArtifact, SegmentBinding,
     SegmentMetadata, SegmentSetManifest, SegmentSourceOwner, SegmentSummary, UintColumnSummary,
 };
+pub use record_offline::{record_embedding_offline, OfflineRecord, RecordedEmbedding, Recording};
 pub use rewrite_proof::{
     proof_batch_rows_for_budget, BATCH_ROW_BYTES, CERTIFICATE_FORMAT, DEFAULT_PROOF_BATCH_ROWS,
     MAX_BATCH_ROWS as MAX_PROOF_BATCH_ROWS,
 };
 pub use row_update::SegmentRowRetirement;
 pub(crate) use row_update::SourceGeneration;
+pub use shard_in_use::Unseen;
 use stage::{cleanup_staged, stage_over_leftovers, stage_segment, verify_retry_source};
 pub use stage::{remove_segment_dirs, stage_segments, write_manifest_file};
 pub(crate) use summary::summarize_columns;
