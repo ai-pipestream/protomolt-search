@@ -143,23 +143,39 @@ pub(super) async fn for_both(label: &'static str, case: fn(Shard)) {
     .unwrap();
 }
 
-/// However slow the disk is, no search waits for it: nobody has the shard's lock
-/// while the cutover does.
+/// However slow the disk is, no search waits for it while a compaction puts its files
+/// in place: nobody has the shard's lock at a wait, its two short holds of the lock
+/// included. The flush that closes the compaction has it, for the live-docs sidecar
+/// and for the removal of the marker, and for nothing else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn searches_go_on_at_every_wait_of_a_cutover_for_the_disk() {
     for_both("open-at-each-wait", |shard| {
-        let waits = shard.waits();
+        let of_the_cutover = shard.waits();
         let (tell, told) = channel();
-        let node = shard.node.clone();
-        shard
-            .compact_looking(move |_, path| {
-                let open = node.state.try_read().is_ok();
-                tell.send((path.to_path_buf(), open)).unwrap();
-            })
-            .unwrap();
-        let of_the_cutover: Vec<_> = told.try_iter().take(waits.len()).collect();
-        let expected: Vec<_> = waits.into_iter().map(|path| (path, true)).collect();
-        assert_eq!(of_the_cutover, expected);
+        let (node, marker) = (shard.node.clone(), marker_path(&shard.index_path));
+        let look = move |path: &Path| {
+            let open = node.state.try_read().is_ok();
+            let wait = (path.to_path_buf(), open, marker.exists());
+            tell.send(wait).unwrap();
+        };
+        watched(look, || compact(&shard.node)).unwrap();
+        let waits: Vec<_> = told.try_iter().collect();
+        let behind_the_marker = waits.iter().skip_while(|(.., landed)| !landed);
+        let first: Vec<_> = behind_the_marker.map(|(path, ..)| path.clone()).collect();
+        assert_eq!(first[..of_the_cutover.len()], of_the_cutover);
+
+        let held = waits.into_iter().filter(|(_, open, _)| !open);
+        let held: Vec<_> = held.map(|(path, _, landed)| (path, landed)).collect();
+        let folder = shard.directory().to_path_buf();
+        let settling = crate::compaction::settlement::settlement_path(&shard.index_path);
+        let of_the_closing_flush = [
+            (folder.clone(), true),
+            (settling, true),
+            (folder.clone(), true),
+            (folder.clone(), false),
+            (folder, false),
+        ];
+        assert_eq!(held, of_the_closing_flush);
         shard.remove();
     })
     .await;
