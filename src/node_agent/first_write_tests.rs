@@ -6,11 +6,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::closed_tests::over;
-use super::lead_tests::started_again;
+use super::lead_tests::{started_again, two_copies};
 use super::moves_tests::{lose, Move, Writes};
 use super::split::retry_tests::{add_rows, agent_with, directory};
 use super::NodeAgent;
-use crate::pb::ReconcileClusterRequest;
+use crate::pb::node_service_client::NodeServiceClient;
+use crate::pb::{CompactShardRequest, DeleteDocumentsRequest, ReconcileClusterRequest};
 
 /// `a` leads, `c` and `d` have copies; `a` is emptied and the shard moves to one
 /// of `c` and `d`, which reports its log quiet. The new primary and the other.
@@ -108,4 +109,68 @@ async fn a_new_primary_that_starts_again_tells_the_plane_before_its_first_write(
     let now = after_the_loss(&it, &d, &lead, &other).await;
     lead.stop();
     assert_eq!(now, lead.node_id(), "{now:?} leads without a confirmed row");
+}
+
+async fn compact(addr: &str) {
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let request = CompactShardRequest::default();
+    client.compact_shard(request).await.unwrap();
+}
+
+/// Clients delete three rows of `a` and write two more.
+async fn deletes_and_writes(addr: &str) {
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let removal = DeleteDocumentsRequest {
+        doc_ids: vec![0, 1, 2],
+        ..Default::default()
+    };
+    client.delete_documents(removal).await.unwrap();
+    let rows = ["confirmed one".to_string(), "confirmed two".to_string()];
+    add_rows(addr, &rows).await.unwrap();
+}
+
+/// `a` leads and `c` follows, and takes nothing more from `a` while `a` goes on:
+/// when `restarts`, `a` starts again and reports, then clients change it and it
+/// compacts once; otherwise it compacts twice with the changes in between. It
+/// reports and is lost. `c` lacks rows that clients were told of, so the shard
+/// stays with `a`: a compaction of a log that was not quiet is no takeover.
+async fn compacts_after_changes(tag: &str, restarts: bool) {
+    let it = two_copies(tag).await;
+    let mut again = None;
+    if restarts {
+        let a = started_again(&it, &it.a).await;
+        a.register().await.unwrap();
+        a.lead_once().await.unwrap();
+        a.report_all().await.unwrap();
+        again = Some(a);
+    }
+    let a = again.as_ref().unwrap_or(&it.a);
+    let addr = a.shard_addr("s0").unwrap();
+    if !restarts {
+        add_rows(&addr, &["before the first compaction".into()])
+            .await
+            .unwrap();
+        compact(&addr).await;
+    }
+    deletes_and_writes(&addr).await;
+    compact(&addr).await;
+    a.report_all().await.unwrap();
+    lose(&it.record_of_the_plane, a, &[&it.c]).await;
+    let reconcile = ReconcileClusterRequest::default();
+    it.control().reconcile_cluster(reconcile).await.unwrap();
+    let now = it.primary().await;
+    a.stop();
+    it.a.stop();
+    it.ended();
+    assert_eq!(now, "a", "{tag}: c leads without the rows a confirmed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_primary_that_starts_again_changes_and_compacts_is_not_replaced() {
+    compacts_after_changes("loud-restart", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_primary_that_compacts_twice_around_changes_is_not_replaced() {
+    compacts_after_changes("loud-twice", false).await;
 }

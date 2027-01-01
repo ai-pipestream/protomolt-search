@@ -139,5 +139,38 @@ fn a_compaction_carries_it() {
     next.takes_over_from(before.origin_at(4), before.took_in())
         .unwrap();
     assert_eq!(next.made_from().unwrap().quiet_since, None);
+    // Nor is the log it makes quiet, though it takes the one before in there.
+    assert_eq!(next.quiet_since(), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A log that restarted says nothing of being quiet, and neither does the log a
+/// compaction makes of it, nor the log a second compaction makes of that one.
+#[test]
+fn a_compaction_after_a_restart_is_not_quiet() {
+    let dir = tempdir("quiet-compaction-restart");
+    let mut before = taken_over(&dir.join("before"));
+    before.append(flush_marker(2)).unwrap();
+    before.flush().unwrap();
+    let generation = before.dir().to_path_buf();
+    drop(before);
+    let before = reopened(&generation);
+    assert_eq!(before.quiet_since(), None);
+    let compact = |from: &WalWriter, name: &str| {
+        let mut log = WalWriter::create(&dir.join(name), manifest(4)).unwrap();
+        let mut took_in = from.took_in();
+        took_in.push(EarlierLog {
+            log_id: from.log_id().to_string(),
+            end_clock: from.high_watermark(),
+        });
+        log.takes_over_from(from.origin_at(from.high_watermark()), took_in)
+            .unwrap();
+        log
+    };
+    let once = compact(&before, "once");
+    assert_eq!(once.made_from().unwrap().quiet_since, None);
+    assert_eq!(once.quiet_since(), None);
+    let twice = compact(&once, "twice");
+    assert_eq!(twice.quiet_since(), None);
     std::fs::remove_dir_all(&dir).unwrap();
 }

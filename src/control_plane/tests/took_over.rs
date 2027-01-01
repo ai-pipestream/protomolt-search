@@ -264,3 +264,47 @@ fn a_primary_that_compacts_its_own_log_keeps_no_proof() {
         .unwrap();
     assert!(copy.took_over.is_none(), "{:?}", copy.took_over);
 }
+
+/// A compaction of a log under a name the plane did not hear of: the log after a
+/// restart, or a compaction before this one. One whose log before was not quiet is
+/// no takeover, whatever the new log says of itself and whatever it names; nor is
+/// one whose log before was the primary's own under an earlier name.
+#[test]
+fn a_compaction_of_a_log_that_was_not_quiet_keeps_no_proof() {
+    let cases = [
+        ("x after a restart", vec![("x", 10)], None),
+        ("x2", vec![], None),
+        ("x after a restart", vec![("x", 10)], Some(15)),
+    ];
+    for (unheard, earlier, was_quiet) in cases {
+        let plane = in_memory();
+        let a = register(&plane, "a", "http://a", "a", 100);
+        report_replica(&plane, &a, state(PRIMARY, 10, at("x", 10, &[], None)), 100);
+        let compacted = LogPosition {
+            made_from: Some(LogOrigin {
+                wal_generation: 1,
+                log_id: unheard.into(),
+                end_clock: Some(15),
+                clock: Some(15),
+                earlier: (earlier.iter())
+                    .map(|(log_id, end_clock)| crate::pb::LogEnd {
+                        log_id: log_id.to_string(),
+                        end_clock: *end_clock,
+                    })
+                    .collect(),
+                quiet_since: was_quiet,
+            }),
+            ..at("x3", 15, &[("x", 15), (unheard, 15)], Some(15))
+        };
+        report_replica(&plane, &a, state(PRIMARY, 12, compacted), 200);
+        let state = plane.lock_state().unwrap();
+        let copy = (state.replicas.values())
+            .find(|it| it.node_id == "a")
+            .unwrap();
+        assert!(
+            copy.took_over.is_none(),
+            "{unheard} {was_quiet:?}: {:?}",
+            copy.took_over
+        );
+    }
+}

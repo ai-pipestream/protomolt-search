@@ -85,33 +85,46 @@ impl Cluster {
             return;
         }
         let (node_id, shard_id) = led_to.remove(dice.below(led_to.len()));
+        self.write_to(&node_id, &shard_id);
+    }
+
+    /// A client writes to the copy of `shard_id` at `node_id`, which takes writes.
+    pub(super) fn write_to(&mut self, node_id: &str, shard_id: &str) {
         self.named += 1;
         let written = self.named;
-        let Some(at) = self.first_write_heard(&node_id, &shard_id) else {
+        let Some(at) = self.first_write_heard(node_id, shard_id) else {
             return;
         };
         let node = &mut self.nodes[at];
         // One that the plane counts without a split, a record further in the log.
-        let held = node.disk.get_mut(&shard_id).unwrap();
+        let held = node.disk.get_mut(shard_id).unwrap();
         held.tombstones += 1;
         if let Some(position) = held.log_position.as_mut() {
             position.clock += 1;
+            // A record that changes the shard ends where the log was quiet.
+            position.quiet_since = None;
         }
-        let writes = node.writes.entry(shard_id.clone()).or_default();
+        let writes = node.writes.entry(shard_id.to_string()).or_default();
         writes.all.push(written);
-        self.had.note(&node_id, &shard_id, &writes.all);
+        self.had.note(node_id, shard_id, &writes.all);
         self.tell(format!("{shard_id} of {node_id} takes a write,"));
     }
 
     /// Someone compacts a shard on the node that takes writes.
     pub(super) fn compact(&mut self, at: usize, dice: &mut Dice) {
-        let plan = self.plan();
-        let node = &mut self.nodes[at];
+        let node = &self.nodes[at];
         let mut open: Vec<_> = node.disk.values().filter(|it| takes_a_write(it)).collect();
         if open.is_empty() {
             return;
         }
         let shard_id = open.remove(dice.below(open.len())).shard_id.clone();
+        self.compact_shard(at, &shard_id);
+    }
+
+    /// The node at `at` compacts its copy of `shard_id`.
+    pub(super) fn compact_shard(&mut self, at: usize, shard_id: &str) {
+        let plan = self.plan();
+        let node = &mut self.nodes[at];
         self.named += 1;
         // A compaction starts another log on the node, so a copy made from this
         // one cannot go on from the log before. Only a primary reports the new
@@ -122,9 +135,9 @@ impl Cluster {
         // needs a catalog, so a shard that never sealed a row gives no image);
         // the preflight turns down one whose log lacks the rows of its image. A copy made from a replica that could not
         // compact then takes a whole image here, with the same rows.
-        let leads = is_primary(&plan, &node.lease.node_id, &shard_id);
-        node.writes.entry(shard_id.clone()).or_default().log = self.named;
-        let held = node.disk.get_mut(&shard_id).unwrap();
+        let leads = is_primary(&plan, &node.lease.node_id, shard_id);
+        node.writes.entry(shard_id.to_string()).or_default().log = self.named;
+        let held = node.disk.get_mut(shard_id).unwrap();
         if let Some(position) = held.log_position.as_mut().filter(|_| leads) {
             let compacted = crate::pb::LogEnd {
                 log_id: position.log_id.clone(),
@@ -134,21 +147,28 @@ impl Cluster {
             // from, as `WalWriter::origin_at` does.
             let unchanged = position.made_from.clone();
             let unchanged = unchanged.filter(|from| from.clock == Some(position.clock));
+            // The identities the log had before a restart go with it, in where the
+            // new one is from and among what it took in (`passed_through`).
+            let earlier = std::mem::take(&mut position.earlier);
             position.made_from = unchanged.or(Some(LogOrigin {
                 wal_generation: position.wal_generation,
                 log_id: std::mem::take(&mut position.log_id),
                 end_clock: Some(position.clock),
                 clock: Some(0),
-                earlier: Vec::new(),
+                earlier: earlier.clone(),
                 quiet_since: position.quiet_since,
             }));
             // It names the logs it took in and the one it compacted, as
             // `shadow::tail` does, so a copy from before an earlier compaction
             // stays comparable after the next one.
+            position.took_in.extend(earlier);
             position.took_in.push(compacted);
             (position.log_id, position.clock) = (format!("log-{shard_id}-{}", self.named), 0);
-            // The new log holds no record past where it took the old one over.
-            position.quiet_since = Some(0);
+            // The new log holds no record past where it took the old one over, and
+            // is quiet there only if the old one was (`WalWriter::quiet_since`).
+            let source_quiet =
+                (position.made_from.as_ref()).is_some_and(|from| from.quiet_since.is_some());
+            position.quiet_since = source_quiet.then_some(0);
         }
         let told = format!("{} compacts {shard_id},", node.lease.node_id);
         self.tell(told);

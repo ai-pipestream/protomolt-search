@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use crate::pb::{ClusterNode, ClusterNodeState, ClusterPlan, PlacementAction};
 
+mod between_reports;
 mod closed;
 mod disk;
 mod first_write;
@@ -433,6 +434,7 @@ impl Cluster {
             95 => self.come_back_with_another_disk(at),
             96 => self.close_a_copy(at, dice),
             97 => self.open_all(at),
+            98 if dice.one_in(2) => self.change_between_reports(at, dice),
             98 => self.compact(at, dice),
             _ => self.pass(1 + dice.below(3_000) as u64),
         }
@@ -483,13 +485,11 @@ fn copies_where_a_quiet_takeover_stands_hold_no_shard_back() {
     );
 }
 
-/// Seed 10986: the new primary takes no client write after its takeover and compacts,
-/// but the plane had not confirmed its copy in the log it followed when it first
-/// reported as primary, so the plane keeps no proof. Once it is lost the plane waits,
-/// and names the shard.
+/// Seed 1082: a new primary whose takeover the plane kept no proof of is lost, and
+/// the plane waits for it, and names the shard.
 #[test]
 fn a_takeover_with_no_proof_kept_holds_the_shard_back() {
-    let cluster = played(10986);
+    let cluster = played(1082);
     assert!(
         cluster.waited_for_an_unproven_takeover.get() > 0,
         "{}",

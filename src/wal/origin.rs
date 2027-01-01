@@ -244,7 +244,13 @@ impl WalWriter {
         let restarted =
             self.reopened || (self.manifest.earlier.iter()).any(|log| log.end_clock >= place);
         let quiet = self.last_change <= place && place <= self.high_watermark();
-        (quiet && !restarted && !self.quiet_hold.ended()).then_some(place)
+        // A compaction copies the log it was made from: quiet there only if that
+        // log was quiet when it was made. A log that had changed since its last
+        // takeover, or restarted since, gives none to its compaction.
+        let from = self.manifest.made_from.as_ref();
+        let loud_source =
+            from.is_some_and(|from| from.clock == place && from.quiet_since.is_none());
+        (quiet && !restarted && !loud_source && !self.quiet_hold.ended()).then_some(place)
     }
 
     /// The other logs that this one has taken in ([`WalManifest::took_in`]).

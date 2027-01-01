@@ -48,13 +48,19 @@ pub(super) fn after_report(
         return None;
     }
     let followed = held.log_position.as_ref()?;
-    // A compaction names the log it was made from: the copy kept its own log, and
-    // took nothing over.
+    // A compaction names the log it was made from, and a log that went on after a
+    // restart its identities before: the copy kept its own log, under any of
+    // those names, and took nothing over.
     let from = position.made_from.as_ref();
+    let named = |log_id: &str| log_id == followed.log_id;
     let compacted = from.is_some_and(|from| {
-        from.log_id == followed.log_id && from.wal_generation == followed.wal_generation
-    });
-    let is_new_log = !followed.same_log(position) && !compacted;
+        named(&from.log_id) && from.wal_generation == followed.wal_generation
+            || from.earlier.iter().any(|it| named(&it.log_id))
+    }) || position.earlier.iter().any(|it| named(&it.log_id));
+    // A log that a compaction made is quiet only where the log before was: one
+    // whose source was not quiet is no takeover, whatever it names.
+    let loud_source = from.is_some_and(|from| from.quiet_since.is_none());
+    let is_new_log = !followed.same_log(position) && !compacted && !loud_source;
     let clock = position.quiet_since.filter(|_| is_new_log)?;
     let end = (position.took_in.iter())
         .find(|log| log.log_id == followed.log_id)
