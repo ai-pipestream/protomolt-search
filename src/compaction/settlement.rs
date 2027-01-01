@@ -14,6 +14,8 @@ use crate::postings::fsync_parent;
 pub(super) const NO_ERROR_SO_FAR: u8 = b' ';
 /// The byte that takes its place once the disk has.
 pub(super) const DISK_ERROR: u8 = b'!';
+/// What a power cut can leave in the place of each byte that was not on disk yet.
+pub(super) const NEVER_WRITTEN: u8 = 0;
 
 /// How far the removal of a marker has come.
 #[derive(Debug, Default)]
@@ -59,6 +61,19 @@ pub(super) fn unresolved(path: &Path, why: &str) -> String {
          verified storage",
         path.display()
     )
+}
+
+/// The refusal of a start that `error` kept from settling the file at `path`. A disk
+/// without room has lost nothing, and the next start with room goes on.
+pub(super) fn stopped_by(path: &Path, error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => format!(
+            "compaction settlement {} can't be settled: {error}; make room and start the \
+             shard again",
+            path.display()
+        ),
+        _ => unresolved(path, &error.to_string()),
+    }
 }
 
 pub(super) fn retry_interrupted<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {

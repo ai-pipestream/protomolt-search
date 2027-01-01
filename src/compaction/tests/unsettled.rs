@@ -8,7 +8,7 @@ use super::staged_crash::copy_directory;
 use super::walless_fixture::served_texts;
 use super::*;
 use crate::compaction::settle;
-use crate::compaction::settlement::settlement_path;
+use crate::compaction::settlement::{settlement_path, stopped_by};
 use crate::disk_watch::watched;
 
 /// The marker and the settlement file, each with its bytes if it is there.
@@ -30,7 +30,7 @@ fn set_names(index_path: &Path, names: &Names) {
 
 /// Copies of a shard's directory at every wait of `work` for the disk: as a killed
 /// process leaves it, and as a machine does that lost what was not confirmed of the
-/// two names.
+/// two names, with nothing or with zeros in a file whose contents were not confirmed.
 fn stopped_at_each_wait<T>(index_path: &Path, work: impl FnOnce() -> T) -> (Vec<PathBuf>, T) {
     let taken = Arc::new(Mutex::new(Vec::new()));
     let (copies, index) = (Arc::clone(&taken), index_path.to_path_buf());
@@ -39,15 +39,21 @@ fn stopped_at_each_wait<T>(index_path: &Path, work: impl FnOnce() -> T) -> (Vec<
         move |path| {
             let directory = index.parent().unwrap();
             let now = names(&index);
-            for lost in [None, Some(&confirmed)] {
+            let length = std::fs::metadata(&settling).map_or(0, |file| file.len() as usize);
+            let unwritten = match path == settling {
+                true => vec![Vec::new(), vec![0; length]],
+                false => vec![Vec::new()],
+            };
+            let lost = unwritten.iter().map(|text| Some((&confirmed, text)));
+            for lost in std::iter::once(None).chain(lost) {
                 let mut copies = copies.lock().unwrap();
                 let copy = directory.with_extension(format!("stopped-{}", copies.len()));
                 copy_directory(directory, &copy).unwrap();
                 let index = copy.join(index.file_name().unwrap());
-                if let Some(lost) = lost {
+                if let Some((lost, text)) = lost {
                     set_names(&index, lost);
                     if path == settling {
-                        std::fs::write(settlement_path(&index), b"").unwrap();
+                        std::fs::write(settlement_path(&index), text).unwrap();
                     }
                 }
                 copies.push(copy);
@@ -175,6 +181,7 @@ fn a_noted_disk_error_and_an_unknown_file_refuse() {
         (b"{}", true, "doesn't say whether"),
         (b"{}", false, "doesn't say whether"),
         (b"", false, "doesn't say whether"),
+        (b"\0\0", false, "doesn't say whether"),
         (b" ", false, "is unreadable"),
         (b" {\"format\": 99}", false, "has format 99"),
     ] {
@@ -192,6 +199,23 @@ fn a_noted_disk_error_and_an_unknown_file_refuse() {
             1 + usize::from(with_marker)
         );
         std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+/// A disk without room has lost nothing, so the refusal asks for room and not for other
+/// storage.
+#[test]
+fn a_start_on_a_full_disk_asks_for_room() {
+    use std::io::{Error, ErrorKind};
+    for (kind, asks_for_room) in [
+        (ErrorKind::StorageFull, true),
+        (ErrorKind::QuotaExceeded, true),
+        (ErrorKind::ReadOnlyFilesystem, false),
+        (ErrorKind::Other, false),
+    ] {
+        let refusal = stopped_by(Path::new("shard.settling"), &Error::from(kind));
+        assert_eq!(refusal.contains("make room"), asks_for_room, "{refusal}");
+        assert_ne!(refusal.contains("offline"), asks_for_room, "{refusal}");
     }
 }
 

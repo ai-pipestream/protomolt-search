@@ -470,18 +470,19 @@ old is removed before the marker's removal is confirmed, so no row is missing:
 
 | The file says | The marker | The start |
 |---|---|---|
-| no disk error, or is empty | is there | nothing was removed: clears the file away and rolls back |
+| no disk error, or is empty or begins with a zero byte, as a power cut leaves it | is there | nothing was removed: clears the file away and rolls back |
 | no disk error | is gone | the commit or the rollback had ended: removes the segments that the live list doesn't name and the file, and opens |
 | a disk error | either | refuses |
 | anything else, as a file of an older build | either | refuses |
 
-The process that gets a disk error notes it in the file, over its first byte, and a
-start goes by that note, since a disk can confirm a folder later that it failed to
+The commit or the rollback that gets a disk error notes it in the file, over its
+first byte, and a start goes by that note, since a disk can confirm a folder later that it failed to
 write. A process can be killed before it has noted the error. So a start writes a
 new file into the folder before it has the folder synced: ext4, XFS and btrfs refuse
 that once their journal has failed, where ext4 and btrfs confirm the folder alone
 though the old name is still on disk. A file system without a journal has no such
-memory; keep shards on one that has.
+memory; keep shards on one that has. A start that gets a disk error itself refuses
+and notes nothing. If the disk is only full, make room and start the shard again.
 
 After a refusal keep all writers and automatic restarts stopped, preserve a copy of
 the entire shard (including its WAL, work directory, marker, settlement file and

@@ -12,7 +12,8 @@ use super::marker_path;
 use super::recovery::{retire_segment, CommitMarker};
 use super::rollback::{entry_present, parse_marker};
 use super::settlement::{
-    retry_interrupted, settlement_path, unresolved, DISK_ERROR, NO_ERROR_SO_FAR,
+    retry_interrupted, settlement_path, stopped_by, unresolved, DISK_ERROR, NEVER_WRITTEN,
+    NO_ERROR_SO_FAR,
 };
 
 /// Finish what a stop cut short while a marker's removal was settled. With the
@@ -39,7 +40,7 @@ pub(crate) fn settle(index: &Path) -> Result<(), String> {
         retry_interrupted(|| fs::remove_file(&path))?;
         retry_interrupted(|| fsync_parent(&path))
     });
-    confirmed.map_err(|error| refused(error.to_string()))?;
+    confirmed.map_err(|error| stopped_by(&path, &error))?;
     eprintln!(
         "compaction: {} was left by a stop; the cutover it describes {}",
         path.display(),
@@ -61,7 +62,7 @@ fn ended_cutover(
     match text.first() {
         Some(&NO_ERROR_SO_FAR) => {}
         // Cut short before its first byte was on disk, so before the removal.
-        None if marker_is_there => {}
+        None | Some(&NEVER_WRITTEN) if marker_is_there => {}
         Some(&DISK_ERROR) => return Err("the disk reported an error".into()),
         _ => return Err("it doesn't say whether the disk reported an error".into()),
     }
