@@ -85,6 +85,25 @@ fn complete_takeover() -> StoredTakeover {
     }
 }
 
+fn complete_log_position() -> StoredLogPosition {
+    StoredLogPosition {
+        log_id: "log-a".into(),
+        wal_generation: (1u64 << 53) + 7,
+        clock: (1u64 << 53) + 9,
+        made_from: Some(MadeFrom {
+            wal_generation: (1u64 << 53) + 6,
+            log_id: "log-before".into(),
+            end_clock: (1u64 << 53) + 8,
+            clock: (1u64 << 53) + 7,
+            earlier: Vec::new(),
+            quiet_since: None,
+        }),
+        earlier: Vec::new(),
+        took_in: Vec::new(),
+        quiet_since: None,
+    }
+}
+
 fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica, StoredReplica) {
     let replica_a = StoredReplica {
         shard_id: "shard-a".into(),
@@ -103,22 +122,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         analysis_fingerprint: "analysis-a".into(),
         immutable_segments: 4,
         tombstones: (1u64 << 53) + 5,
-        log_position: Some(StoredLogPosition {
-            log_id: "log-a".into(),
-            wal_generation: (1u64 << 53) + 7,
-            clock: (1u64 << 53) + 9,
-            made_from: Some(MadeFrom {
-                wal_generation: (1u64 << 53) + 6,
-                log_id: "log-before".into(),
-                end_clock: (1u64 << 53) + 8,
-                clock: (1u64 << 53) + 7,
-                earlier: Vec::new(),
-                quiet_since: None,
-            }),
-            earlier: Vec::new(),
-            took_in: Vec::new(),
-            quiet_since: None,
-        }),
+        log_position: Some(complete_log_position()),
         rows_past_position: (1u64 << 53) + 13,
         parts_past_position: (1u64 << 53) + 15,
         first_log_id: Some("log-first".into()),

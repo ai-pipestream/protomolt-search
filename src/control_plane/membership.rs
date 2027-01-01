@@ -165,6 +165,18 @@ impl DurableControlPlane {
         Ok(())
     }
 
+    /// What the plane keeps of a takeover by the copy `held` after its report of
+    /// `replica` (`took_over::after_report`). Of the report as the node sent it: the
+    /// plane keeps of the logs it took in only those another copy stands in, which
+    /// can leave out the one it followed.
+    fn took_over_after(
+        held: Option<&StoredReplica>,
+        replica: &ShardReplicaState,
+    ) -> Option<super::took_over::StoredTakeover> {
+        let reported = replica.log_position.clone().map(StoredLogPosition::from);
+        super::took_over::after_report(held, reported.as_ref())
+    }
+
     /// The copy that a report states, and its role, or why the report is refused.
     fn reported_replica(
         replica: Option<ShardReplicaState>,
@@ -211,10 +223,7 @@ impl DurableControlPlane {
         let held = state.replicas.get(&key);
         let is_of_an_earlier_primary = held.is_some_and(|it| it.is_of_an_earlier_primary);
         let log_position = Self::position_of(&state, &replica, &request.node_id);
-        // Of the report as the node sent it: the plane keeps of the logs it took in only
-        // those another copy stands in, which can leave out the one it followed.
-        let reported = replica.log_position.clone().map(StoredLogPosition::from);
-        let took_over = super::took_over::after_report(held, reported.as_ref());
+        let took_over = Self::took_over_after(held, &replica);
         let primary_reports = held.map_or(0, |it| it.primary_reports_at(log_position.as_ref()));
         Self::count_report(&mut state, &replica.shard_id, &request.node_id, role);
         let ready = Self::counts_as_ready(&replica, role);
