@@ -182,6 +182,7 @@ fn wanted_copies<'a>(
             removed: false,
             first_log_id: None,
             rows_past_position: 0,
+            parts_past_position: 0,
             ..primary.clone()
         })
     };

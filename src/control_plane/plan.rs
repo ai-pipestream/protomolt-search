@@ -149,6 +149,7 @@ impl DurableControlPlane {
                 tombstones: replica.tombstones,
                 log_position: replica.log_position.clone().map(Into::into),
                 rows_past_position: replica.rows_past_position,
+                parts_past_position: replica.parts_past_position,
                 first_log_id: replica.first_log_id.clone(),
                 closed: replica.closed.clone(),
                 closed_for: replica.closed_for,
