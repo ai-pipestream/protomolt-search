@@ -33,6 +33,7 @@ mod grants;
 mod late;
 mod moves;
 mod nightly;
+mod proof_paths;
 mod refused;
 mod routes;
 mod tally;
@@ -487,11 +488,11 @@ fn copies_where_a_quiet_takeover_stands_hold_no_shard_back() {
     );
 }
 
-/// Seed 1082: a new primary whose takeover the plane kept no proof of is lost, and
+/// Seed 221: a new primary whose takeover the plane kept no proof of is lost, and
 /// the plane waits for it, and names the shard.
 #[test]
 fn a_takeover_with_no_proof_kept_holds_the_shard_back() {
-    let cluster = played(1082);
+    let cluster = played(221);
     assert!(
         cluster.waited_for_an_unproven_takeover.get() > 0,
         "{}",

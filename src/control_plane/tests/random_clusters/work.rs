@@ -252,7 +252,8 @@ impl Cluster {
     /// not confirmed in the log it followed when it first reported as primary, or it
     /// took over from a copy that had taken over in turn. Or the
     /// copy said it was quiet no more with no record since: a first write that the
-    /// plane may not have heard of, or that the node did not live to store. Each
+    /// plane may not have heard of, or that the node did not live to store, also
+    /// when that log was compacted or copied as an image since. Each
     /// time a check lets a shard wait for this, it counts, and the seed says how often.
     pub(super) fn waits_for_an_unproven_takeover(&self, shard_id: &str) -> bool {
         let state = self.plane.lock_state().unwrap();
@@ -271,8 +272,22 @@ impl Cluster {
                 None => true,
             })
         };
+        // The same, after the log that took over was compacted, or copied as an image
+        // of that compaction, with no record since: the compaction is quiet only
+        // where the log before was.
+        let unproven_compaction = |copy: &&crate::control_plane::state::StoredReplica| {
+            let position = copy.log_position.as_ref().filter(|it| it.clock == 0);
+            position.is_some_and(|position| {
+                let from = position.made_from.as_ref().filter(|from| {
+                    from.log_id.contains("-led-by-") && from.end_clock == LEAD_RECORDS
+                });
+                from.is_some_and(|from| {
+                    from.quiet_since.is_none() || position.quiet_since.is_none()
+                })
+            })
+        };
         let mut copies = (state.replicas.values()).filter(|copy| copy.shard_id == shard_id);
-        let waits = copies.any(|copy| unproven(&copy));
+        let waits = copies.any(|copy| unproven(&copy) || unproven_compaction(&copy));
         let counted = &self.waited_for_an_unproven_takeover;
         counted.set(counted.get() + u64::from(waits));
         waits
