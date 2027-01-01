@@ -249,18 +249,27 @@ impl Cluster {
     /// Whether a copy of `shard_id` that the plane has a record of, on any node and
     /// removed or not, took the shard over and wrote no record since, while the plane
     /// keeps no proof of what it held then (`StoredReplica::took_over`): its copy was
-    /// not confirmed in the log it followed when it first reported as primary. Each
+    /// not confirmed in the log it followed when it first reported as primary, or it
+    /// took over from a copy that had taken over in turn. Or the
+    /// copy said it was quiet no more with no record since: a first write that the
+    /// plane may not have heard of, or that the node did not live to store. Each
     /// time a check lets a shard wait for this, it counts, and the seed says how often.
     pub(super) fn waits_for_an_unproven_takeover(&self, shard_id: &str) -> bool {
         let state = self.plane.lock_state().unwrap();
         let unproven = |copy: &&crate::control_plane::state::StoredReplica| {
             let position = copy.log_position.as_ref();
-            let led = position.is_some_and(|position| {
-                position.log_id.contains("-led-by-")
-                    && position.clock == LEAD_RECORDS
-                    && position.quiet_since == Some(LEAD_RECORDS)
+            let led = position.filter(|position| {
+                position.log_id.contains("-led-by-") && position.clock == LEAD_RECORDS
             });
-            led && copy.took_over.is_none()
+            // A proof of a takeover from another copy that took over names the log
+            // of that one alone: a copy in the log before it cannot use it.
+            let of_a_takeover = |kept: &crate::control_plane::took_over::StoredTakeover| {
+                kept.followed.log_id.contains("-led-by-")
+            };
+            led.is_some_and(|position| match position.quiet_since {
+                Some(_) => copy.took_over.as_ref().is_none_or(of_a_takeover),
+                None => true,
+            })
         };
         let mut copies = (state.replicas.values()).filter(|copy| copy.shard_id == shard_id);
         let waits = copies.any(|copy| unproven(&copy));
@@ -325,6 +334,7 @@ impl Cluster {
                 (position.log_id, position.clock) = (log_id, LEAD_RECORDS);
                 // A takeover writes no client record (`WalWriter::quiet_since`).
                 position.quiet_since = Some(LEAD_RECORDS);
+                writes.held = true;
             }
         }
         writes.lead();

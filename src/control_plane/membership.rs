@@ -165,14 +165,21 @@ impl DurableControlPlane {
         Ok(())
     }
 
-    pub(super) fn report(&self, request: ReportShardRequest, now: u64) -> Result<(), Status> {
-        let replica = request
-            .replica
+    /// The copy that a report states, and its role, or why the report is refused.
+    fn reported_replica(
+        replica: Option<ShardReplicaState>,
+    ) -> Result<(ShardReplicaState, StoredRole), Status> {
+        let replica = replica
             .ok_or_else(|| Status::invalid_argument("shard report is missing replica state"))?;
         if replica.shard_id.trim().is_empty() {
             return Err(Status::invalid_argument("shard report needs shard_id"));
         }
         let role = Self::checked_report(&replica)?;
+        Ok((replica, role))
+    }
+
+    pub(super) fn report(&self, request: ReportShardRequest, now: u64) -> Result<(), Status> {
+        let (replica, role) = Self::reported_replica(request.replica)?;
         let mut state = self.lock_state()?;
         let revision = state
             .revision

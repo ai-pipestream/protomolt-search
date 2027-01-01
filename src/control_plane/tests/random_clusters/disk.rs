@@ -72,6 +72,7 @@ impl Cluster {
                 self.told
             );
         }
+        self.assert_promoted_with_all(&now);
         self.led_by = now;
     }
 

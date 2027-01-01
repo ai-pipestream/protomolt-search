@@ -1327,10 +1327,27 @@ former primary, say, after a drain moved the shard and both other copies went.
 A copy in the new primary's log at or before that clock, or in a compaction made
 from there with no record since, has no more than that, so it does not hold the
 shard back either, on a node that is there or one that expired. A record after
-the clock ends the proof, and the shard waits as for any takeover. A row that the
-new primary took after its last report counts as in any takeover of a lost
-primary: the plane goes by the last report. When the plane kept no proof, the
-shard waits and the refusal names the copies, as before.
+the clock ends the proof, and the shard waits as for any takeover. When the plane
+kept no proof, the shard waits and the refusal names the copies, as before. A
+primary that compacts its own log also names that log among those it took in, and
+is quiet there too; it took nothing over, so the plane keeps no proof of it.
+
+The proof would lose a row that the new primary confirmed after its quiet report
+and before its next one, were the node lost in between. So a log that took the
+shard over takes no record that changes the shard until the plane has heard that
+it is quiet no more (`WalWriter::hold_for_the_plane`). The first client write
+first makes the log say it is not quiet, whatever comes next, then sends a report
+of the shard, which the plane keeps on disk before it answers, and only then goes
+in; writes that come at once wait for that one report, and later writes wait for
+nothing. When the plane does not answer, the write is refused with nothing stored
+and may be tried again. The plane goes by report numbers, so a quiet report that
+arrives late is refused. The log is held again when it leads after a restart, or
+comes under a plane with a log that took another in, since the plane can still
+keep a quiet report of it; a compaction goes on with the hold, and a copy that
+follows again lets it go. A shard under no plane is never held. A node lost after
+the plane heard and before the write went in leaves the shard waiting, as after a
+write. On one host the first write after a takeover took 13 to 24 ms against 4
+to 17 ms for the writes after it: one report, once.
 
 After a promotion the other copies still stand in the old
 primary's log: none of them can follow the new primary (catch-up

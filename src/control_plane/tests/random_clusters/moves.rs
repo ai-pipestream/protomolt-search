@@ -9,7 +9,7 @@ use crate::pb::LogOrigin;
 #[derive(Clone, Default)]
 pub(super) struct Writes {
     /// Each under the id that it has as a row.
-    all: Vec<usize>,
+    pub(super) all: Vec<usize>,
     /// The number of its log. An image and a compaction begin the next one.
     log: usize,
     /// How far it has read which log of which node.
@@ -22,6 +22,9 @@ pub(super) struct Writes {
     /// Its node turned an image down for rows that the source lacks
     /// (`PlacedShard::keeps_its_rows`), until one goes in.
     pub(super) kept: bool,
+    /// Its log took the shard over and may have been reported quiet, and the
+    /// plane has not heard of a write since (`WalWriter::hold_for_the_plane`).
+    pub(super) held: bool,
 }
 
 impl Writes {
@@ -52,35 +55,6 @@ impl Writes {
 }
 
 impl Cluster {
-    /// A primary has more rows now than one shard may have, written through
-    /// its log, so a copy taken before is behind it.
-    pub(super) fn grow(&mut self, dice: &mut Dice) {
-        let primary = ShardReplicaRole::Primary as i32;
-        let mut primaries = self.plan().replicas;
-        primaries.retain(|one| one.role == primary);
-        if self.tally.splits >= SPLITS || primaries.is_empty() {
-            return;
-        }
-        let grown = &primaries[dice.below(primaries.len())];
-        self.named += 1;
-        let mut nodes = self.nodes.iter_mut();
-        let Some(node) = nodes.find(|one| one.lease.node_id == grown.node_id) else {
-            return;
-        };
-        let writes = node.writes.entry(grown.shard_id.clone()).or_default();
-        let held = node.disk.get_mut(&grown.shard_id);
-        let Some(held) = held.filter(|held| takes_a_write(held) && !writes.follows) else {
-            return;
-        };
-        held.rows = SPLIT_ROWS + 1;
-        if let Some(position) = held.log_position.as_mut() {
-            position.clock += SPLIT_ROWS + 1;
-            position.quiet_since = None;
-        }
-        writes.all.push(self.named);
-        self.had.note(&grown.node_id, &grown.shard_id, &writes.all);
-    }
-
     /// A client writes to where a route leads, or has led once, if the node takes
     /// it.
     pub(super) fn write(&mut self, dice: &mut Dice) {
@@ -113,15 +87,15 @@ impl Cluster {
         let (node_id, shard_id) = led_to.remove(dice.below(led_to.len()));
         self.named += 1;
         let written = self.named;
-        let mut nodes = self.nodes.iter_mut();
-        let node = nodes.find(|one| one.lease.node_id == node_id).unwrap();
-        // One that the plane counts without a split, one record further in
-        // the log.
+        let Some(at) = self.first_write_heard(&node_id, &shard_id) else {
+            return;
+        };
+        let node = &mut self.nodes[at];
+        // One that the plane counts without a split, a record further in the log.
         let held = node.disk.get_mut(&shard_id).unwrap();
         held.tombstones += 1;
         if let Some(position) = held.log_position.as_mut() {
             position.clock += 1;
-            position.quiet_since = None;
         }
         let writes = node.writes.entry(shard_id.clone()).or_default();
         writes.all.push(written);
@@ -229,6 +203,8 @@ impl Cluster {
             let writes = self.nodes[at].writes.entry(shard_id.clone()).or_default();
             if !is_primary(plan, node_id, &shard_id) {
                 writes.follows = on_record(plan, node_id, &shard_id).is_some();
+                // A copy that follows waits for nothing (`follow_a_primary`).
+                writes.held &= !writes.follows;
                 continue;
             }
             if closed_for == 0 {
@@ -372,6 +348,7 @@ impl Cluster {
         }
         self.had.note(&node.lease.node_id, shard_id, &writes.all);
         writes.from = Some((from.clone(), source.log, source.all.len()));
+        writes.held = false;
         (writes.leads, writes.follows, writes.kept) = (false, true, false);
         (writes.all.len() == source.all.len()).then_some(copied)
     }
@@ -584,7 +561,7 @@ pub(super) fn is_primary(plan: &ClusterPlan, node_id: &str, shard_id: &str) -> b
     record.is_some_and(|one| one.role() == ShardReplicaRole::Primary)
 }
 
-fn takes_a_write(held: &ShardReplicaState) -> bool {
+pub(super) fn takes_a_write(held: &ShardReplicaState) -> bool {
     held.ready && held.closed_for == 0 && held.tombstones < held.rows
 }
 

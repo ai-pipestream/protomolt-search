@@ -48,7 +48,13 @@ pub(super) fn after_report(
         return None;
     }
     let followed = held.log_position.as_ref()?;
-    let is_new_log = !followed.same_log(position);
+    // A compaction names the log it was made from: the copy kept its own log, and
+    // took nothing over.
+    let from = position.made_from.as_ref();
+    let compacted = from.is_some_and(|from| {
+        from.log_id == followed.log_id && from.wal_generation == followed.wal_generation
+    });
+    let is_new_log = !followed.same_log(position) && !compacted;
     let clock = position.quiet_since.filter(|_| is_new_log)?;
     let end = (position.took_in.iter())
         .find(|log| log.log_id == followed.log_id)

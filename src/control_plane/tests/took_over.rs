@@ -235,3 +235,32 @@ fn a_quiet_report_that_comes_again_after_the_write_is_refused() {
     let why = refused(&plan).expect("a refused promotion");
     assert_eq!(primary_of(&plan).as_deref(), Some("c"), "{why}");
 }
+
+/// A primary that compacts its own log names that log among those it took in,
+/// and its new log is quiet there, as after a takeover. It took nothing over:
+/// the plane keeps no proof, and the copies go by its last report alone.
+#[test]
+fn a_primary_that_compacts_its_own_log_keeps_no_proof() {
+    let plane = in_memory();
+    let a = register(&plane, "a", "http://a", "a", 100);
+    report_replica(&plane, &a, state(PRIMARY, 10, at("x", 10, &[], None)), 100);
+    let compacted = LogPosition {
+        made_from: Some(LogOrigin {
+            wal_generation: 1,
+            log_id: "x".into(),
+            end_clock: Some(10),
+            clock: Some(0),
+            earlier: Vec::new(),
+            quiet_since: None,
+        }),
+        ..at("x2", 0, &[("x", 10)], Some(0))
+    };
+    report_replica(&plane, &a, state(PRIMARY, 10, compacted), 200);
+    let state = plane.lock_state().unwrap();
+    let copy = state
+        .replicas
+        .values()
+        .find(|it| it.node_id == "a")
+        .unwrap();
+    assert!(copy.took_over.is_none(), "{:?}", copy.took_over);
+}

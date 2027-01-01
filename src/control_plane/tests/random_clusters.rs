@@ -26,6 +26,7 @@ use crate::pb::{ClusterNode, ClusterNodeState, ClusterPlan, PlacementAction};
 
 mod closed;
 mod disk;
+mod first_write;
 mod grants;
 mod late;
 mod moves;
@@ -496,13 +497,13 @@ fn a_takeover_with_no_proof_kept_holds_the_shard_back() {
     );
 }
 
-/// Seed 1521: a node takes a shard over at a record before the last one of the old
-/// primary, which wrote one more that no copy had. The new primary is lost, a third copy
-/// has every row of it, and the old primary comes back. The plane waits: it cannot
-/// tell a takeover from an image among the logs the primary took in.
+/// Seed 121: a ready copy stands in a log that the lost primary took in, past the
+/// end it took in, so it holds records that were never the primary's. The plane
+/// waits: it cannot tell a takeover from an image among the logs the primary took
+/// in.
 #[test]
 fn a_copy_past_where_the_lost_primary_took_its_log_in_holds_the_takeover_back() {
-    let cluster = played(1521);
+    let cluster = played(121);
     assert!(
         cluster.waited_past_the_takeover.get() > 0,
         "{}",
