@@ -22,6 +22,7 @@ mod collection_root_tests;
 mod connections;
 mod control;
 mod copy;
+mod copy_model;
 #[cfg(test)]
 mod cut_off_round_tests;
 #[cfg(test)]
@@ -92,6 +93,8 @@ mod failover_return_tests;
 #[cfg(test)]
 mod lead_tests;
 mod lease;
+#[cfg(test)]
+mod left_behind_tests;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;

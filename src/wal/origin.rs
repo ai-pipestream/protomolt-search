@@ -112,6 +112,7 @@ impl WalManifest {
         self.earlier.clear();
         self.took_in.clear();
         self.made_from = None;
+        self.after_loss = None;
     }
 
     /// A log cut back to before the place where the one before it ended has

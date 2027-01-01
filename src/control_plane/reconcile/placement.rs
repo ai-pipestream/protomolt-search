@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use tonic::Status;
 
 use super::absent::has_all_of;
-use super::old_copies::stands_apart;
+use super::old_copies::follows;
 use crate::control_plane::actions::is_current;
 use crate::control_plane::log_position::StoredLogPosition;
 use crate::control_plane::state::{
@@ -117,6 +117,7 @@ impl DurableControlPlane {
             .map(|node| node.state)
             .unwrap_or(StoredNodeState::Expired);
         self.queue_copy(state, &primary, primary_state)?;
+        Self::name_left_behind(state, &primary);
         self.queue_rewrite(state, &primary, primary_state)
     }
 
@@ -277,10 +278,10 @@ impl DurableControlPlane {
     /// Queue a replica copy when the shard is under its replication
     /// factor or its primary's node is draining or expired. While the primary may have to
     /// give way ([`Self::may_give_way`]) it gets none: a copy would settle that. A copy
-    /// made before another one took over ([`StoredReplica::is_of_an_earlier_primary`])
-    /// counts for nothing here: its node takes no rows of the new primary until it has
-    /// an image, so the rows taken since are on the primary's node alone. It can still
-    /// take the shard over by [`Self::successor`]'s rules.
+    /// that does not follow the primary ([`follows`]) counts for nothing here: its node
+    /// takes no rows of the primary until it has an image, so the rows taken since are on
+    /// the primary's node alone. It can still take the shard over by
+    /// [`Self::successor`]'s rules.
     fn queue_copy(
         &self,
         state: &mut StoredState,
@@ -294,8 +295,7 @@ impl DurableControlPlane {
             .filter(|replica| {
                 replica.shard_id == primary.shard_id
                     && replica.ready
-                    && !replica.is_of_an_earlier_primary
-                    && !stands_apart(replica, primary)
+                    && follows(replica, primary)
                     && !replica.begins_unlike(primary)
                     && replica.generation == primary.generation
                     && replica.scoring_fingerprint == primary.scoring_fingerprint
@@ -308,7 +308,8 @@ impl DurableControlPlane {
         // primary's node is emptied: the node of that copy turns the image down, and
         // only an operator who gives the copy up lets one go over it.
         let own = Self::with_records_of_its_own(state, primary);
-        Self::call_off_copies_to(state, primary, &own);
+        let keep_theirs = Self::known_to_keep_theirs(state, primary, &own);
+        Self::call_off_copies_to(state, primary, &keep_theirs);
         let under_way = Self::copies_under_way(state, primary, &copy_nodes);
         let need_copy = copy_nodes.len() + under_way < self.policy.replication_factor
             || primary_state != StoredNodeState::Active;
@@ -338,11 +339,15 @@ impl DurableControlPlane {
         let is_spared = |id: &str| is_free(id) && !own.contains(id);
         let target = target.or_else(|| Self::choose_target(state, is_spared, source_domain));
         let Some(target) = target else {
-            let refusal = Self::no_target(state, primary, &kept, &own);
-            state.refused.extend(refusal);
+            // A copy that only awaits the primary's next reports can still get the image.
+            if own == keep_theirs {
+                let refusal = Self::no_target(state, primary, &kept, &own);
+                state.refused.extend(refusal);
+            }
             return Ok(());
         };
         Self::name_turned_down(state, primary, &own, Some(&target));
+        let reason = Self::why_it_gets_a_copy(state, primary, primary_state, &target);
         Self::push_action(
             state,
             primary,
@@ -352,11 +357,7 @@ impl DurableControlPlane {
                 peer_source_generation: 0,
                 target_node_id: target,
                 target_generation: primary.generation,
-                reason: match primary_state {
-                    StoredNodeState::Draining => "graceful drain",
-                    StoredNodeState::Expired => "replace expired primary",
-                    StoredNodeState::Active => "replication deficit",
-                },
+                reason,
                 child_slot_ranges: Vec::new(),
             },
         )

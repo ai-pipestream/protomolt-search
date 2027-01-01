@@ -4,7 +4,7 @@ use super::wal_clock::delete_row;
 use super::wal_fence::next_segment_dir;
 use super::*;
 use crate::compaction::segment_staging_hook::{self, Point};
-use crate::node::LostRows;
+use crate::node::LostWrites;
 use crate::wal::faults::{self, Step};
 
 /// Start the shard again and wait for the rows of its log.
@@ -88,19 +88,19 @@ async fn a_second_stop_names_only_the_rows_that_no_log_holds() {
     let (config, node) = wal_shard_at("stop-twice", 100);
     flush_rows(&node, "sealed", 1);
     append_row(&node, "waits".into(), None).unwrap();
-    assert_eq!(node.rows_a_stop_loses(), lost(1, 101));
+    assert_eq!(node.writes_a_stop_loses(), lost(1, 101));
     let last = node.flush_before_exit().await;
     assert_eq!((last.unsealed, last.kept), (1, Ok(())));
-    assert_eq!(last.lost, LostRows::default());
+    assert_eq!(last.lost, LostWrites::default());
     drop(node);
 
     let node = NodeServiceImpl::open(config.clone(), None).unwrap();
-    assert_eq!(node.rows_a_stop_loses().rows, 0, "on their way back");
+    assert_eq!(node.writes_a_stop_loses().rows, 0, "on their way back");
     node.rows_restored().await.unwrap();
-    assert_eq!(node.rows_a_stop_loses().rows, 0, "back");
+    assert_eq!(node.writes_a_stop_loses().rows, 0, "back");
     append_row(&node, "new".into(), None).unwrap();
     append_row(&node, "last".into(), None).unwrap();
-    assert_eq!(node.rows_a_stop_loses(), lost(2, 102));
+    assert_eq!(node.writes_a_stop_loses(), lost(2, 102));
     faults::fail(shard_dir(&config), Step::Sync, 0, usize::MAX);
     let last = node.flush_before_exit().await;
     faults::clear(shard_dir(&config));
@@ -109,16 +109,18 @@ async fn a_second_stop_names_only_the_rows_that_no_log_holds() {
 
     let node = started_again(&config, node).await;
     assert_eq!(physical_rows(&read_shard(&node.state)), 2);
-    assert_eq!(node.rows_a_stop_loses().rows, 0);
+    assert_eq!(node.writes_a_stop_loses().rows, 0);
     drop(node);
     remove_shard(&config);
 }
 
-fn lost(rows: u64, first_id: u64) -> LostRows {
-    LostRows {
+fn lost(rows: u64, first_id: u64) -> LostWrites {
+    LostWrites {
         rows,
         first_id,
+        deletes: Vec::new(),
         is_sure: true,
+        deletes_are_sure: true,
     }
 }
 
@@ -136,15 +138,89 @@ async fn a_stop_with_a_damaged_log_says_that_it_is_not_sure() {
     log_lacks(&read_shard(&node.state));
     let last = node.flush_before_exit().await;
     last.kept.unwrap_err();
-    let up_to = LostRows {
+    let up_to = LostWrites {
         is_sure: false,
+        deletes_are_sure: false,
         ..lost(2, 1)
     };
     assert_eq!(last.lost, up_to);
-    assert_eq!(up_to.to_string(), "up to 2 rows, from id 1 on");
-    assert!(up_to.advice().contains("look there before"));
-    assert_eq!(lost(2, 1).to_string(), "2 rows, from id 1 on");
-    assert!(lost(2, 1).advice().starts_with("Send them again"));
+    let said = up_to.report(Path::new("a"), "because").join("\n");
+    assert!(
+        said.starts_with("ROWS LOST: up to 2 rows of a, from id 1 on: because. The shard can't")
+    );
+    let said = lost(2, 1).report(Path::new("a"), "because");
+    let sure = "ROWS LOST: 2 rows of a, from id 1 on: because. Send them again after the start";
+    assert_eq!(said, [sure]);
     drop(node);
     remove_shard(&config);
+}
+
+/// The note of a stop has its name, but the folder's sync failed. A power cut can take the
+/// name back, so nobody knows whether the next start has the row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_whose_note_may_be_gone_says_that_it_is_not_sure() {
+    let (config, node) = wal_shard("stop-note-unsure");
+    flush_rows(&node, "sealed", 1);
+    append_row(&node, "waits".into(), None).unwrap();
+    faults::fail(shard_dir(&config), Step::SyncFolder, 0, usize::MAX);
+    let last = node.flush_before_exit().await;
+    faults::clear(shard_dir(&config));
+    let up_to = LostWrites {
+        is_sure: false,
+        deletes_are_sure: false,
+        ..lost(1, 1)
+    };
+    assert_eq!((last.kept.is_err(), &last.lost), (true, &up_to));
+    // It keeps every write out, the next stop too.
+    drop(last);
+    assert_eq!(node.writes_a_stop_loses(), up_to);
+    // The next note is sure again.
+    let last = node.flush_before_exit().await;
+    last.kept.unwrap();
+    assert_eq!(last.lost, LostWrites::default());
+    assert!(node.writes_a_stop_loses().is_nothing());
+    let node = started_again(&config, node).await;
+    assert_eq!(physical_rows(&read_shard(&node.state)), 2);
+    drop(node);
+    remove_shard(&config);
+}
+
+/// A delete that no flush has seen is lost with the process, and the document is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_names_the_deletes_that_are_undone() {
+    for logs in [true, false] {
+        let (mut config, node) = wal_shard_at("stop-undoes-deletes", 100);
+        let node = match logs {
+            true => node,
+            false => {
+                drop(node);
+                remove_shard(&config);
+                std::fs::create_dir_all(shard_dir(&config)).unwrap();
+                config.wal = false;
+                NodeServiceImpl::new(Some(fresh_index()), config.clone())
+            }
+        };
+        flush_rows(&node, "row", 6);
+        delete_row(&node, 101);
+        node.flush_index().unwrap();
+        assert!(node.writes_a_stop_loses().is_nothing());
+        delete_row(&node, 104);
+        delete_row(&node, 102);
+        let undone = LostWrites {
+            deletes: vec![102, 104],
+            ..lost(0, 106)
+        };
+        assert_eq!(node.writes_a_stop_loses(), undone, "logs: {logs}");
+        let said = undone.report(Path::new("a"), "because").join("\n");
+        assert!(
+            said.starts_with("DELETES LOST: 2 documents of a that"),
+            "{said}"
+        );
+        assert!(said.ends_with("again then: 102, 104"), "{said}");
+        let node = started_again(&config, node).await;
+        assert_eq!(served_texts(&node).len(), 5, "logs: {logs}");
+        assert!(node.writes_a_stop_loses().is_nothing());
+        drop(node);
+        remove_shard(&config);
+    }
 }

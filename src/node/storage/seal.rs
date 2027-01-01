@@ -61,6 +61,8 @@ pub(in crate::node) struct SealPlan {
     pub(in crate::node) segment_id: String,
     pub(in crate::node) generation: u64,
     pub(in crate::node) parents_colocated: bool,
+    /// The model of the vectors, recorded with the segment that adds them.
+    pub(in crate::node) embedding: Option<crate::pb::VectorEmbedding>,
 }
 
 impl SealPlan {
@@ -166,6 +168,8 @@ pub(crate) struct TailSealer {
     /// Serializes tail seals on this shard while a frozen part is in flight.
     pub(crate) seal_lock: Arc<std::sync::Mutex<()>>,
     pub(in crate::node) retry: super::seal_retry::Retry,
+    /// The log that is to follow a lost one, once every row is sealed.
+    pub(in crate::node) next_log: std::sync::Mutex<Option<wal::NextLog>>,
 }
 
 impl NodeServiceImpl {
@@ -182,6 +186,7 @@ impl NodeServiceImpl {
             config: self.config.clone(),
             seal_lock: Arc::default(),
             retry: Default::default(),
+            next_log: Default::default(),
         };
         let sealed = sealer.seal_tail_with(TailSeal::Deferred);
         drop(sealer);
@@ -200,7 +205,7 @@ impl NodeServiceImpl {
 /// documents and vectors disagree. A segment's artifacts cover the same
 /// rows, so such a tail waits for the vectors rather than sealing a
 /// document-only segment the vectors could never join.
-fn sealable_rows(guard: &ShardState) -> Option<usize> {
+pub(super) fn sealable_rows(guard: &ShardState) -> Option<usize> {
     if guard.rows_in_the_log().is_some() {
         return None;
     }
@@ -428,6 +433,7 @@ impl TailSealer {
             return Ok(None);
         }
         seal_fence::publish_binding(&mut guard)?;
+        let embedding = seal_fence::seal_embedding(&guard)?;
         let ShardState {
             bm25,
             index,
@@ -492,6 +498,7 @@ impl TailSealer {
             parents_colocated: shard
                 .frozen_parents_colocated()
                 .expect("the seal froze the tail above"),
+            embedding,
         };
         Ok(Some((plan, log)))
     }

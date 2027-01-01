@@ -13,6 +13,7 @@ mod hand_over;
 mod lacks;
 mod layout_diagnostics;
 mod open;
+mod open_embedding;
 mod write_call;
 
 pub use self::closed::WhileOpen;
@@ -191,6 +192,7 @@ impl NodeServiceImpl {
             config: config.clone(),
             seal_lock: Arc::default(),
             retry: Default::default(),
+            next_log: Default::default(),
         });
         config.write_memory.cover(&sealer);
         Ok(Self {

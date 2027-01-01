@@ -6,18 +6,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::after_loss::{begin_after, HeldRows, Unknown};
 use super::bucket::BucketWriter;
 use super::calls::WriteCalls;
 use super::fence::FenceLedger;
 use super::frames::scan_records;
+use super::hand_over::{forget_left, take_left, LeftNext};
 use super::kept::{remove_note, reserve_note, KeptRows, Noted};
 use super::layout::{
-    bucket_path, gen_dir, latest_gen, markers_path, parse_bucket_name, FORMAT_VERSION,
+    bucket_path, gen_dir, markers_path, newest_gen, parse_bucket_name, NewestGen, FORMAT_VERSION,
 };
 use super::manifest::{
     check_manifest_tables, check_version, new_log_id, read_manifest, validate_derived,
     write_manifest, WalManifest,
 };
+use super::newest::remember;
 use super::recover::cut_to_durable_point;
 use super::sources;
 use super::stage::Touched;
@@ -52,11 +55,22 @@ pub(super) fn check_geometry(manifest: &WalManifest) -> io::Result<()> {
     Ok(())
 }
 
+/// [`open_over`] for a caller that has not looked at the shard's rows.
+pub fn open_or_create(
+    wal_dir: &Path,
+    sealed_rows: u64,
+    fresh: WalManifest,
+) -> io::Result<WalWriter> {
+    open_over(wal_dir, sealed_rows, fresh, || Box::new(Unknown))
+}
+
 /// Open a shard's WAL the way a starting node does: resume the newest
 /// generation, cut back to the last durable point of a catalog that
 /// seals `sealed_rows` rows (buffered appends that outlived a crash go,
 /// from every file; what an orderly stop kept stays, see `super::kept`)
-/// or, when no log exists, create generation 0 from `fresh`.
+/// or, when no log exists, create generation 0 from `fresh`. After a lost
+/// log it begins the next one, which names what the lost one has of the
+/// rows that `held` shows (see `super::after_loss`).
 ///
 /// Concurrent first-open is idempotent: twin nodes sharing the shard
 /// files can cold-start together. A peer's create is visible (the
@@ -65,41 +79,84 @@ pub(super) fn check_geometry(manifest: &WalManifest) -> io::Result<()> {
 /// until `PEER_CREATE_TIMEOUT` rather than failing the open, and the
 /// create side is claimed atomically — every opener returns a valid
 /// writer onto the SAME well-formed generation.
-pub fn open_or_create(
+pub fn open_over<'a>(
     wal_dir: &Path,
     sealed_rows: u64,
     fresh: WalManifest,
+    held: impl Fn() -> Box<dyn HeldRows + 'a>,
 ) -> io::Result<WalWriter> {
     let deadline = Instant::now() + PEER_CREATE_TIMEOUT;
     loop {
-        let attempt = match latest_gen(wal_dir)? {
-            Some((_, gen)) => match read_manifest(&gen) {
-                Ok(m) => resume_at_durable_point(&gen, m, &fresh, sealed_rows),
-                Err(e) => Err(e),
-            },
-            None => WalWriter::create_or_resume(wal_dir, sealed_rows, fresh.clone()),
+        let attempt = match newest_gen(wal_dir)? {
+            Some(newest) => go_on_in(wal_dir, newest, sealed_rows, &fresh, &held),
+            None => WalWriter::create_or_resume(wal_dir, sealed_rows, fresh.clone()).map(Some),
         };
         match attempt {
+            Ok(Some(log)) => {
+                remember(wal_dir, log.generation());
+                return Ok(log);
+            }
+            Ok(None) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
                 std::thread::sleep(PEER_CREATE_POLL);
             }
-            result => return result,
+            Err(e) => return Err(e),
         }
     }
+}
+
+/// Go on in the log that is `newest`, or in the one after it. `None` if there is a newer one
+/// now.
+fn go_on_in<'a>(
+    wal_dir: &Path,
+    mut newest: NewestGen,
+    sealed_rows: u64,
+    fresh: &WalManifest,
+    held: impl Fn() -> Box<dyn HeldRows + 'a>,
+) -> io::Result<Option<WalWriter>> {
+    let left = take_left(wal_dir, &newest, sealed_rows)?;
+    if left == LeftNext::Taken {
+        return Ok(None);
+    }
+    if !newest.is_lost {
+        // Also for an open that is refused: somebody may move the folder away then.
+        remember(wal_dir, newest.generation);
+        let manifest = read_manifest(&newest.dir)?;
+        let resumed = resume_at_durable_point(&newest.dir, manifest, fresh, sealed_rows, &held);
+        match resumed {
+            // A stop between two seals of a log that hands over: it has no marker for them.
+            Err(e) if left == LeftNext::Early && e.kind() == io::ErrorKind::InvalidData => {
+                newest.is_lost = true;
+            }
+            resumed => {
+                let log = resumed?;
+                if left != LeftNext::None {
+                    forget_left(wal_dir)?;
+                }
+                return Ok(Some(log));
+            }
+        }
+    }
+    let begun = begin_after(wal_dir, &newest, sealed_rows, fresh, held().as_mut())?;
+    if left != LeftNext::None {
+        forget_left(wal_dir)?;
+    }
+    Ok(begun)
 }
 
 /// Resume `gen` for an opener whose own manifest would be `fresh`. The
 /// tables are compared before the cut: a refused opener may be looking at
 /// the log of a running peer, whose last rows are not durable yet.
-fn resume_at_durable_point(
+fn resume_at_durable_point<'a>(
     gen: &Path,
     manifest: WalManifest,
     fresh: &WalManifest,
     sealed_rows: u64,
+    held: impl Fn() -> Box<dyn HeldRows + 'a>,
 ) -> io::Result<WalWriter> {
     check_manifest_tables(&manifest, fresh)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let (recovery, mut kept) = cut_to_durable_point(gen, &manifest, sealed_rows)?;
+    let (recovery, mut kept) = cut_to_durable_point(gen, &manifest, sealed_rows, held)?;
     if recovery.dropped > 0 {
         eprintln!(
             "wal: cut {} record(s) past clock {} in {} (appends after the last durable point \
@@ -107,6 +164,14 @@ fn resume_at_durable_point(
             recovery.dropped,
             recovery.fence_clock,
             gen.display()
+        );
+    }
+    if let Some(damage) = recovery.damage {
+        eprintln!(
+            "ROWS LOST: {damage}. That is behind the last flush of the log, so the shard goes on \
+             without what follows, the {} record(s) above among it. Writes after that flush, \
+             which clients may have been told are stored, are gone: send them again",
+            recovery.dropped
         );
     }
     let ledger = match kept.as_mut() {
@@ -160,6 +225,9 @@ pub struct WalWriter {
     pub(super) owes_cut: bool,
     /// How the vectors of the log are stored, while the manifest can't say it.
     pub(super) owed_state: Option<(u32, VectorBackendConfig)>,
+    /// Whether the log is lost and the one that follows it is written
+    /// ([`Self::begin_next`]).
+    pub(super) hands_over: bool,
     pub(super) trouble: Arc<Trouble>,
     /// The write calls whose rows are here, those of the kept records included.
     pub(super) calls: WriteCalls,
@@ -188,6 +256,7 @@ impl WalWriter {
         manifest.earlier.clear();
         manifest.took_in.clear();
         manifest.made_from = None;
+        manifest.after_loss = None;
         let dir = gen_dir(wal_dir, manifest.generation);
         std::fs::create_dir_all(&dir)?;
         write_manifest(&dir, &manifest)?;
@@ -211,6 +280,7 @@ impl WalWriter {
             touched: None,
             owes_cut: false,
             owed_state: None,
+            hands_over: false,
             trouble: Arc::default(),
             calls: WriteCalls::default(),
             next_call: None,
@@ -283,6 +353,7 @@ impl WalWriter {
                         touched: None,
                         owes_cut: false,
                         owed_state: None,
+                        hands_over: false,
                         trouble: Arc::default(),
                         calls: WriteCalls::default(),
                         next_call: None,
@@ -290,7 +361,11 @@ impl WalWriter {
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match read_manifest(&dir) {
-                    Ok(m) => return resume_at_durable_point(&dir, m, &manifest, sealed_rows),
+                    // A log that has just begun has no delete.
+                    Ok(m) => {
+                        let held = || Box::new(Unknown) as Box<dyn HeldRows>;
+                        return resume_at_durable_point(&dir, m, &manifest, sealed_rows, held);
+                    }
                     Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
                         std::thread::sleep(PEER_CREATE_POLL);
                     }
@@ -355,6 +430,7 @@ impl WalWriter {
             touched: None,
             owes_cut: false,
             owed_state: None,
+            hands_over: false,
             trouble: Arc::default(),
             calls: WriteCalls::default(),
             next_call: None,

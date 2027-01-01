@@ -99,6 +99,7 @@ impl DurableControlPlane {
             is_of_an_earlier_primary: false,
             keeps_its_rows: false,
             took_over: None,
+            primary_reports: 0,
         })
     }
 

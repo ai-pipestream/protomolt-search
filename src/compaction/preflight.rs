@@ -10,6 +10,7 @@ use tonic::Status;
 
 use crate::node::{Bm25Shard, NodeServiceImpl, ShardState};
 use crate::pb::CompactShardRequest;
+use crate::vector::VectorIndex;
 
 use self::checks::{
     check_no_stranded_marker, check_tail_row_alignment, extract_column_tables, field_layers,
@@ -77,6 +78,7 @@ impl NodeServiceImpl {
         }
         let hnsw_sources = resolve_hnsw_sources(self.config.slot_offset, &backend_kind, &guard);
         let rows_now = crate::node::physical_rows(&guard);
+        let embedding = compacted_embedding(shard, &guard)?;
         Ok(Ok(PreflightKind::Wal(Box::new(Preflight {
             index_path,
             work_dir,
@@ -95,6 +97,7 @@ impl NodeServiceImpl {
             columns,
             layers: field_layers(shard),
             hnsw_sources,
+            embedding,
         }))))
     }
 
@@ -159,4 +162,38 @@ impl NodeServiceImpl {
             stats_epoch: guard.stats_epoch,
         }))
     }
+}
+
+/// The embedding the compacted set records: the live catalog's, else, when
+/// the shard holds vectors that are still only in its log, the one it
+/// states (the open held that to the log's record). Without it the
+/// compacted set would hold vectors that no record names.
+fn compacted_embedding(
+    shard: &crate::segmented::SegmentedShard,
+    guard: &crate::node::ShardState,
+) -> Result<Option<crate::segments::SegmentEmbedding>, Status> {
+    if let Some(held) = &shard.snapshot().manifest().embedding {
+        let mut held = held.clone();
+        // The outputs hold the rows that are only in the log too, and a node
+        // wrote their vectors under this record: it is no longer the
+        // operator's alone to correct.
+        let provider = guard.index.as_ref().and_then(VectorIndex::as_segmented);
+        if provider.is_some_and(|it| !it.tail().is_empty()) {
+            held.by_operator = false;
+        }
+        return Ok(Some(held));
+    }
+    // A sealed segment of documents only counts rows without a vector.
+    if guard.holds_no_vectors() {
+        return Ok(None);
+    }
+    let stated = guard.stated_embedding()?.ok_or_else(|| {
+        Status::failed_precondition(
+            "the shard holds vectors but states no embedding, so the compacted set could not \
+             record which model made them",
+        )
+    })?;
+    crate::segments::SegmentEmbedding::encode(&stated)
+        .map(Some)
+        .map_err(Status::failed_precondition)
 }

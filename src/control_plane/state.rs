@@ -201,7 +201,16 @@ pub(super) struct StoredReplica {
     /// row then (`took_over`). `None` when the plane did not see that proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) took_over: Option<super::took_over::StoredTakeover>,
+    /// How many reports of the shard's primary the plane has taken since this copy came
+    /// to stand where it does, up to [`PRIMARY_HAS_SPOKEN`].
+    #[serde(default)]
+    pub(super) primary_reports: u8,
 }
+
+/// The reports of a primary after which the last one was made later than the report of a
+/// copy that came before them. The first can have been on its way already, and a node
+/// makes the next one only when that one has ended.
+pub(super) const PRIMARY_HAS_SPOKEN: u8 = 2;
 
 /// A promotion an operator forced, with what it gave up.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -221,6 +230,19 @@ impl StoredReplica {
     /// can become the primary.
     pub(super) fn is_sure(&self) -> bool {
         self.ready && self.confirmed
+    }
+
+    /// The reports of the primary that count for this copy when it stands at `now`: none
+    /// once it has moved.
+    pub(super) fn primary_reports_at(&self, now: Option<&StoredLogPosition>) -> u8 {
+        let has_moved = match (&self.log_position, now) {
+            (Some(was), Some(now)) => !was.same_log(now) || was.clock != now.clock,
+            _ => true,
+        };
+        match has_moved {
+            true => 0,
+            false => self.primary_reports,
+        }
     }
 
     pub(super) fn is_closed(&self) -> bool {

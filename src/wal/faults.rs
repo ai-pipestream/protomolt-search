@@ -14,6 +14,8 @@ pub(crate) enum Step {
     Write,
     Cut,
     Sync,
+    /// Of the folder, behind the new name of a file.
+    SyncFolder,
 }
 
 thread_local! {
@@ -128,6 +130,14 @@ pub(super) fn before_open(path: &Path) -> io::Result<()> {
     };
     match fails(Step::Open, &dir) {
         true => Err(injected(Step::Open)),
+        false => Ok(()),
+    }
+}
+
+pub(super) fn before_folder_sync(dir: &Path) -> io::Result<()> {
+    let dir = dir.canonicalize()?;
+    match fails(Step::SyncFolder, &dir) {
+        true => Err(injected(Step::SyncFolder)),
         false => Ok(()),
     }
 }

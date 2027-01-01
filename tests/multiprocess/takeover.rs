@@ -16,6 +16,9 @@ const LEASE_MS: u64 = 1_500;
 const ROWS: usize = 5;
 const QUARTER: u64 = u64::MAX / 4;
 
+#[path = "copy_models.rs"]
+mod copy_models;
+
 /// A node process with configured shard `shard` over `hash_lo..=hash_hi` and
 /// slots from `slot_offset`, run by an agent of the plane at `control`.
 fn member(dir: &Path, id: &str, port: u16, control: u16, range: (u64, u64, u64)) -> Vec<String> {
@@ -101,6 +104,26 @@ async fn write_when_open(addr: &str, rows: std::ops::Range<usize>, secs: u64) ->
 /// process. `ports` are the plane's, a's, b's and s0's.
 /// Each process gets the flags `extra` as well.
 fn spawn_cluster(dir: &Path, ports: [u16; 4], extra: &[String]) -> [Proc; 3] {
+    let [plane, a] = spawn_plane_and_a(dir, ports, extra);
+    let mut b = member_b(dir, ports);
+    b.extend_from_slice(extra);
+    [plane, a, Proc::spawn(&b)]
+}
+
+/// Node b's flags in the cluster of `ports`.
+fn member_b(dir: &Path, ports: [u16; 4]) -> Vec<String> {
+    let [control, _, b_port, _] = ports;
+    member(
+        dir,
+        "b",
+        b_port,
+        control,
+        (QUARTER + 1, 2 * QUARTER, 1 << 30),
+    )
+}
+
+/// [`spawn_cluster`] without node b.
+fn spawn_plane_and_a(dir: &Path, ports: [u16; 4], extra: &[String]) -> [Proc; 2] {
     let [control, a_port, b_port, placed_port] = ports;
     let shard_map = dir.join("shards.toml");
     let map = format!(
@@ -142,11 +165,7 @@ fn spawn_cluster(dir: &Path, ports: [u16; 4], extra: &[String]) -> [Proc; 3] {
     placed.write(&place).unwrap();
     let mut a = member(dir, "a", a_port, control, (0, QUARTER, 0));
     a.extend_from_slice(extra);
-    let range = (QUARTER + 1, 2 * QUARTER, 1 << 30);
-    let mut b = member(dir, "b", b_port, control, range);
-    b.extend_from_slice(extra);
-    let (a, b) = (Proc::spawn(&a), Proc::spawn(&b));
-    [plane, a, b]
+    [plane, Proc::spawn(&a)]
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

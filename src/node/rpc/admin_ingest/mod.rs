@@ -123,6 +123,8 @@ impl NodeServiceImpl {
         let deleted_docs = guard.deleted_with_the_log();
         let wal = guard.wal.as_ref();
         let vector_embedding = guard.stated_embedding()?;
+        let bound = guard.stored_vector_binding()?;
+        let bound_vector_field = bound.map(|bound| bound.field).unwrap_or_default();
         let sealed_rows = super::backend_rows::sealed_rows(&guard, self.config.slot_offset)?;
         // While rows are on their way back from the log, a part that seems to
         // be missing can be the next one to come back.
@@ -161,6 +163,8 @@ impl NodeServiceImpl {
             deleted_docs,
             live_revision: guard.live_docs.revision(),
             log_trouble: wal.and_then(WalWriter::cannot_log).map(Into::into),
+            bound_vector_field,
+            holds_vectors: !guard.holds_no_vectors(),
             wal_generation: wal.map_or(0, |wal| wal.generation()),
             wal_high_watermark: wal.map_or(0, |wal| wal.high_watermark()),
             wal_clocked: wal.is_some(),
