@@ -27,6 +27,7 @@ mod shadow_flush;
 mod staged_crash;
 pub(in crate::compaction) mod stale_marker;
 mod tail_pieces;
+mod unsettled;
 mod waiting_rows;
 mod wal_install;
 mod walless;
