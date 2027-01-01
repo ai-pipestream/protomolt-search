@@ -2265,8 +2265,10 @@ export type CompactShardResponse = Message<"ai.protomolt.search.v1.CompactShardR
   tailRecordsApplied: bigint;
 
   /**
-   * Wall time the cutover held the shard's write lock, in milliseconds:
-   * the WAL fence, the marker, the renames, and the state swap.
+   * Wall time the cutover held the shard's write lock, in milliseconds: the
+   * checks before it publishes, and the checks and the state swap after. It
+   * waits for the disk in between, without the lock, so a slow disk does not
+   * show here.
    *
    * @generated from field: uint64 write_lock_ms = 6;
    */

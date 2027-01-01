@@ -1,5 +1,8 @@
-//! Keep WAL-less publication, serving adoption, and rollback under one fence.
+//! Publish a compaction without a log and serve its rows.
 
+use std::time::Duration;
+
+use super::super::publish::{changed_meanwhile, Serving, Steps};
 use super::super::recovery::{CommitMarker, PendingCommit};
 use super::super::rollback::roll_back_own_cutover;
 use super::super::staged_commit::{KeptInputs, StagedCommit};
@@ -8,43 +11,52 @@ use super::*;
 use crate::segments::CatalogCutover;
 
 impl NodeServiceImpl {
-    /// Publish the prepared cutover and swap the serving state behind the
-    /// commit marker; sets `marker_written` once a marker has reached disk,
-    /// after which a failure is rolled back. A refusal before that point has
-    /// published nothing. Returns the replaced state, for the caller to drop
-    /// once it has let go of the write lock.
+    /// Publish the prepared cutover behind the commit marker, with the shard
+    /// open for searches, and swap the serving state; sets `marker_written`
+    /// once a marker has reached disk, after which a failure is rolled back. A
+    /// refusal before that point has published nothing. Returns the replaced
+    /// state, for the caller to drop, and how long the swap had the write lock.
     pub(super) fn install_segments(
         &self,
         pre: &SegmentPreflight,
         prepared: PreparedSegmentCutover,
         commit: StagedCommit,
-        guard: &mut ShardState,
+        serving: &Serving,
         marker_written: &mut bool,
-    ) -> Result<ShardState, Status> {
-        let Some(Bm25Shard::Segmented(serving)) = guard.bm25.as_ref() else {
-            return Err(Status::aborted(
-                "serving shard changed layout before compaction cutover",
-            ));
+    ) -> Result<(ShardState, Duration), Status> {
+        let catalog = prepared.catalog.clone();
+        let steps = Steps {
+            publish: |cutover: &CatalogCutover<'_>| {
+                land_and_publish(pre, prepared, commit, cutover, marker_written)
+            },
+            is_unchanged: |guard: &mut ShardState, (prepared, _): &(PreparedSegmentCutover, _)| {
+                self.check_ingest_fence()?;
+                guard.check_not_half_installed()?;
+                match self.segment_cutover_fence(guard, prepared) {
+                    true => Ok(()),
+                    false => Err(changed_meanwhile()),
+                }
+            },
+            swap: |guard: &mut ShardState, (prepared, marker)| {
+                let pending = PendingCommit {
+                    index_path: pre.index_path.clone(),
+                    marker,
+                    settlement: Default::default(),
+                };
+                serve(prepared, pending, guard)
+            },
         };
-        let serving_snapshot = serving.snapshot().clone();
-        let serving_catalog = serving.catalog().clone();
-        let shadow_catalog = prepared.catalog.clone();
-        shadow_catalog
-            .with_caught_up_shadow(&serving_catalog, &serving_snapshot, |cutover| {
-                install_fenced(pre, prepared, commit, guard, cutover, marker_written)
-            })
-            .map_err(Status::aborted)?
+        self.publish_and_swap(&pre.index_path, &catalog, serving, steps)
     }
 }
 
-fn install_fenced(
+fn land_and_publish(
     pre: &SegmentPreflight,
     mut prepared: PreparedSegmentCutover,
     commit: StagedCommit,
-    guard: &mut ShardState,
     cutover: &CatalogCutover<'_>,
     marker_written: &mut bool,
-) -> Result<ShardState, Status> {
+) -> Result<(PreparedSegmentCutover, CommitMarker), Status> {
     let marker = commit.land().map_err(|failed| {
         *marker_written = failed.landed;
         failed.status
@@ -54,6 +66,15 @@ fn install_fenced(
         roll_back_own_cutover(&pre.index_path);
         return Err(status);
     }
+    Ok((prepared, marker))
+}
+
+/// Put the published rows in place of the ones in `guard`, which it returns.
+fn serve(
+    mut prepared: PreparedSegmentCutover,
+    pending: PendingCommit,
+    guard: &mut ShardState,
+) -> ShardState {
     let shard = prepared.shard.take().expect("prepared once");
     let mapped_binding = shard.binding().cloned();
     let mut state = ShardState {
@@ -72,18 +93,15 @@ fn install_fenced(
         rows_history: Default::default(),
         files_current: false,
         stats_incarnation: Default::default(),
-        pending_compaction: Some(PendingCommit {
-            index_path: pre.index_path.clone(),
-            marker,
-            settlement: Default::default(),
-        }),
+        pending_compaction: Some(pending),
+        cutover_under_way: false,
         half_installed: None,
         unsealed: Default::default(),
         renumbered: None,
         waiting: Default::default(),
     };
     state.advance_stats_epoch();
-    Ok(std::mem::replace(guard, state))
+    std::mem::replace(guard, state)
 }
 
 /// Copy what a rollback restores and stage the marker that names it, before

@@ -22,6 +22,7 @@ mod leftovers;
 mod manifest_rollback;
 mod pending_restart;
 mod publication_rollback;
+mod publishing;
 mod shadow_flush;
 mod staged_crash;
 pub(in crate::compaction) mod stale_marker;

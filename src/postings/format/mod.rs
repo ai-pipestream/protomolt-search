@@ -244,6 +244,8 @@ pub(crate) fn fsync_parent(path: &Path) -> io::Result<()> {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
+        #[cfg(test)]
+        crate::disk_watch::syncing(dir);
         std::fs::File::open(dir)?.sync_all()
     }
     #[cfg(not(unix))]
