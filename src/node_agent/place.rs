@@ -9,11 +9,16 @@
 //! more, as long as its log has every record up to there. An image from outside begins
 //! another log, and older files bring one that ends before.
 
+pub(super) mod further;
+#[cfg(test)]
+mod further_tests;
+
 use serde::{Deserialize, Serialize};
 
 use crate::node::NodeServiceImpl;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{HealthRequest, HealthResponse, LogPosition};
+use crate::replication::progress::Filled;
 
 use super::state::PlacedShard;
 
@@ -39,13 +44,18 @@ pub(super) struct PastCursor {
 
 impl HeldAtCursor {
     pub(super) fn of(health: &HealthResponse) -> Self {
+        Self::when(health.wal_generation, Filled::of(health))
+    }
+
+    /// Of a copy whose own log is in `generation` and that is `filled` so far.
+    pub(super) fn when(generation: u64, filled: Filled) -> Self {
         Self {
-            generation: health.wal_generation,
-            whole_rows: match health.num_vectors {
-                0 => health.document_slots,
-                vectors => vectors.min(health.document_slots),
+            generation,
+            whole_rows: match filled.vectors {
+                0 => filled.documents,
+                vectors => vectors.min(filled.documents),
             },
-            filled: Some(Filled::of(health)),
+            filled: Some(filled),
         }
     }
 }
@@ -63,36 +73,6 @@ impl PlacedShard {
                 _ => 0,
             },
         })
-    }
-}
-
-/// How far the slots of a copy are filled, and how many deletes it has. Within one log
-/// each record with data makes one of the three greater.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Filled {
-    pub documents: u64,
-    pub vectors: u64,
-    pub deletes: u64,
-}
-
-impl Filled {
-    fn of(health: &HealthResponse) -> Self {
-        Self {
-            documents: health.document_slots,
-            vectors: health.num_vectors,
-            deletes: health.deleted_docs,
-        }
-    }
-
-    /// The parts that records brought: each document, each vector and each delete is one.
-    fn parts(&self) -> u64 {
-        self.documents + self.vectors + self.deletes
-    }
-
-    fn has_all_of(&self, other: &Self) -> bool {
-        self.documents >= other.documents
-            && self.vectors >= other.vectors
-            && self.deletes >= other.deletes
     }
 }
 
@@ -156,6 +136,7 @@ impl PlacedShard {
     pub(super) fn holds(&mut self, held: Held) {
         self.held_at_cursor = Some(held.counts);
         self.own_log_at_cursor = Some(held.own_log);
+        self.further = None;
     }
 
     /// Whether the copy, which is as `health` says, has every row that it noted its

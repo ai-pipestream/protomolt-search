@@ -72,7 +72,7 @@ impl NodeAgent {
     }
 
     /// Why a copy at `of_source` can lack records of the copy here, if it can.
-    async fn lacks_rows_here(
+    pub(super) async fn lacks_rows_here(
         &self,
         node: &NodeServiceImpl,
         of_source: &LogPosition,
@@ -91,7 +91,7 @@ impl NodeAgent {
             .await
             .map_err(|e| format!("health of shard {shard_id:?}: {e}"))?
             .into_inner();
-        let here = position_here(&placed, &health);
+        let here = position_here(&placed.as_stated(&health), &health);
         let why = why_it_keeps_its_rows(&placed, &source.node_id, here, &health, of_source);
         let Some(why) = why else {
             return Ok(());
@@ -165,7 +165,7 @@ pub(super) fn why_it_keeps_its_rows(
 }
 
 /// Where the copy here stands: one that led in its own log, as far as its log goes;
-/// one that follows, where its cursor is.
+/// one that follows, where it states to be.
 fn position_here(placed: &PlacedShard, health: &HealthResponse) -> Option<LogPosition> {
     if placed.leads {
         return health.wal_clocked.then(|| end_of_its_log(health));

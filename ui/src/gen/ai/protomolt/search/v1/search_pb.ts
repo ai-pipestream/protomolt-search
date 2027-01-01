@@ -19961,6 +19961,10 @@ export type ShardReplicaState = Message<"ai.protomolt.search.v1.ShardReplicaStat
    * primary acknowledged since its last report that reached the plane
    * (docs/cluster-control.md, "Promotion").
    *
+   * A replica whose round of catching up was cut off states the last record up to
+   * which it has everything. That is not flushed: after a restart of the node the
+   * position can go back, as far as the end of its last whole round.
+   *
    * @generated from field: ai.protomolt.search.v1.LogPosition log_position = 18;
    */
   logPosition?: LogPosition | undefined;
@@ -20053,9 +20057,8 @@ export type ShardReplicaState = Message<"ai.protomolt.search.v1.ShardReplicaStat
 
   /**
    * How many rows the copy has as a whole, with document and vector, past its
-   * log_position: those of a round of catching up that was cut off. They show
-   * nothing about the other records of that round, a delete for one, so they
-   * don't move the position. Of copies at the same place in one log the plane
+   * log_position: those of a round of catching up that was cut off, of a record
+   * that it lacks a part of. Of copies at the same place in one log the plane
    * promotes the one with the most of them, also when it is about to be removed
    * or its node is being emptied.
    *

@@ -153,7 +153,8 @@ impl NodeAgent {
             None => ShardReplicaRole::Primary as i32,
         };
         let (generation, ready) = generation_and_ready(shard, role, record, health);
-        let placed = shard.placed.as_ref();
+        let placed = shard.placed.as_ref().map(|it| it.as_stated(health));
+        let placed = placed.as_ref();
         let log_position = log_position_of(role, health, placed);
         let past = placed.map_or(PastCursor::default(), |placed| placed.past_cursor(health));
         let index_path = shard.node.config().index_path.clone();

@@ -1323,9 +1323,17 @@ promoted until it is copied from the new primary again. Of the
 qualifying replicas on active nodes, the plane sets aside each one that
 another has all of and more: in one log the one further along, across a
 compaction the one the note shows to hold all the other has. Clocks of two
-logs are never compared. Of the rest, which are alike, the one with the most
-whole rows past its position wins (`rows_past_position`: a round that was cut
-off with the old primary can have brought rows with document and vector), then
+logs are never compared. A copy whose round of catching up was cut off states
+the last record up to which it has everything, and not the end of its last whole
+round: its counts of documents, vectors and deletes tell, since each record of
+one log adds to one of them. What such a round brought is not flushed. So after
+a restart of its node the reported place can go back, at most to the end of the
+last whole round: the copy has lost rows and says so, and its next round
+brings them again. If that happens after the plane has chosen the copy, it
+leads, its log names only what it still has, and a copy that has more is kept and
+named in `refused_actions`. Of the rest, which are alike, the one with the most
+whole rows past its position wins (`rows_past_position`: the record in which a
+round was cut off can have brought some of its rows), then
 the one with the most documents, vectors and deletes past it
 (`parts_past_position`: a document whose vector had not come, a vector whose
 document had not come, and a delete make no row whole, and the client had its

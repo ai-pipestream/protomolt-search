@@ -35,7 +35,7 @@ impl NodeAgent {
         let here = health_here(&shard.shard_id, &shard.node).await?;
         let has_read = match placed.was_put_back(&here) {
             true => Vec::new(),
-            false => placed.has_read(),
+            false => placed.as_stated(&here).has_read(),
         };
         let node = shard.node.clone();
         let named = move || node.takes_in(has_read);

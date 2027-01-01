@@ -8,7 +8,7 @@ use crate::pb::{
     ClusterPlan, HealthResponse, PlacementAction, PlacementActionKind, ShardReplicaRole,
     ShardReplicaState,
 };
-use crate::replication::{sync_once_within, ReplicaCursor};
+use crate::replication::ReplicaCursor;
 use crate::wal::MadeFrom;
 
 use super::host::node_health;
@@ -311,11 +311,12 @@ impl NodeAgent {
         if placed.was_put_back(&health_here(shard_id, &shard.node).await?) {
             return Err(put_back(shard_id));
         }
+        self.forgets_what_it_lost(&placed, &shard.node).await?;
         // sync_once refuses a primary whose live log is not the cursor's:
         // after a promotion the new primary numbers its own log.
         let mut cursor = ReplicaCursor {
             primary: primary.addr.clone(),
-            replica: shard.addr,
+            replica: shard.addr.clone(),
             wal_generation: placed.cursor_generation,
             clock: placed.cursor_clock,
             log_id: placed.cursor_log,
@@ -329,15 +330,8 @@ impl NodeAgent {
         let mut last = Duration::MAX;
         for _ in 0..rounds {
             let began = Instant::now();
-            cursor = sync_once_within(&cursor, self.keepalive(), Some(turn)).await?;
-            let _role = self.role_of(shard_id).await;
-            let held = Held::of(&health_here(shard_id, &shard.node).await?);
-            if shard.node.follow_turn() != Some(turn) {
-                return Err(format!(
-                    "the copy of shard {shard_id:?} here stopped following in turn {turn} during \
-                     its catch-up; its cursor stays where it was"
-                ));
-            }
+            let (now_at, held) = self.one_round(&shard, &cursor, turn).await?;
+            cursor = now_at;
             self.update_placed(shard_id, |placed| stands_at(placed, &cursor, held))?;
             let source = node_health(&primary.addr, self.keepalive()).await?;
             self.note_origin_of_log(shard_id, &source)?;
