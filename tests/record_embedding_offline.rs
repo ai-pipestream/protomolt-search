@@ -349,3 +349,51 @@ async fn a_process_that_only_maps_a_shard_file_is_refused() {
         "{error}"
     );
 }
+
+/// A compaction builds its outputs from the log, with the vectors that were never
+/// flushed: a name under which a node wrote those is not corrected any more. One that
+/// only moved the shard's old vectors leaves the record the operator's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_is_not_replaced_once_a_compaction_took_in_new_vectors() {
+    let _one = one_at_a_time().await;
+    let dir = tempdir("compacted");
+    for adds_a_row in [false, true] {
+        let path = shard(&dir, if adds_a_row { "added" } else { "moved" });
+        old_shard(&path, "model-a").await;
+        record_embedding_offline(&path, &embedding("model-x", DIM)).unwrap();
+        let (addr, server) = harness::start_opened_node(config(&path, "model-x")).await;
+        let mut c = client(&addr).await;
+        if adds_a_row {
+            let doc = AddDocumentsRequest {
+                text: "a row under the wrong name".into(),
+                analysis: Some(body_spec()),
+                ..Default::default()
+            };
+            c.add_documents(tokio_stream::iter([doc])).await.unwrap();
+            let batch =
+                AddVectorsRequest::vectors_only(unit_vectors(1, DIM, 2), DIM as u32, "model-x");
+            harness::add_vectors(&c, tokio_stream::iter([batch]))
+                .await
+                .unwrap();
+        }
+        let compact = pipestream_search::pb::CompactShardRequest::default();
+        c.compact_shard(compact).await.unwrap();
+        stop(server).await;
+        let corrected = pipestream_search::segments::record_embedding_offline(
+            &path,
+            OfflineRecord {
+                embedding: &embedding("model-a", DIM),
+                stored_dims: DIM as u32,
+                proc_root: Path::new("/proc"),
+                replaces: Some("model-x"),
+            },
+        );
+        match adds_a_row {
+            false => assert_eq!(corrected.unwrap().outcome, RecordedEmbedding::Recorded),
+            true => {
+                let error = corrected.unwrap_err();
+                assert!(error.contains("a node saved"), "{error}");
+            }
+        }
+    }
+}

@@ -10,6 +10,7 @@ use tonic::Status;
 
 use crate::node::{Bm25Shard, NodeServiceImpl, ShardState};
 use crate::pb::CompactShardRequest;
+use crate::vector::VectorIndex;
 
 use self::checks::{
     check_no_stranded_marker, check_tail_row_alignment, extract_column_tables, field_layers,
@@ -172,7 +173,15 @@ fn compacted_embedding(
     guard: &crate::node::ShardState,
 ) -> Result<Option<crate::segments::SegmentEmbedding>, Status> {
     if let Some(held) = &shard.snapshot().manifest().embedding {
-        return Ok(Some(held.clone()));
+        let mut held = held.clone();
+        // The outputs hold the rows that are only in the log too, and a node
+        // wrote their vectors under this record: it is no longer the
+        // operator's alone to correct.
+        let provider = guard.index.as_ref().and_then(VectorIndex::as_segmented);
+        if provider.is_some_and(|it| !it.tail().is_empty()) {
+            held.by_operator = false;
+        }
+        return Ok(Some(held));
     }
     // A sealed segment of documents only counts rows without a vector.
     if guard.holds_no_vectors() {

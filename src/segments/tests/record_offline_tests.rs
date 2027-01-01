@@ -215,6 +215,37 @@ fn a_record_is_not_replaced_once_a_node_added_vectors_under_it() {
     assert_eq!(recorded(&index), Some(embedding("model-a", 8)));
 }
 
+/// Rows replaced in one update: retiring rows alone leaves the record the
+/// operator's, replacing them with vectors a node wrote makes it the node's.
+#[test]
+fn a_record_is_not_replaced_once_an_update_replaced_rows_with_vectors() {
+    let (fixture, index) = old_shard("record-replaced-after-an-update");
+    record(&index, &embedding("model-a", 8)).unwrap();
+    let catalog = SegmentCatalog::open(crate::node::segments_root(&index)).unwrap();
+    let epoch = catalog.snapshot().epoch();
+    catalog
+        .commit_rows(epoch, &[retire("seg-1", &[0])], vec![])
+        .unwrap();
+    drop(catalog);
+    assert_eq!(
+        replace(&index, &embedding("model-b", 8), 8, Some("model-a")),
+        Ok(RecordedEmbedding::Recorded)
+    );
+    let catalog = SegmentCatalog::open(crate::node::segments_root(&index)).unwrap();
+    let replaced = vec![source(&fixture, "seg-2", 2)];
+    let epoch = catalog.snapshot().epoch();
+    catalog
+        .commit_rows(epoch, &[retire("seg-1", &[1])], replaced)
+        .unwrap();
+    drop(catalog);
+    let error = replace(&index, &embedding("model-c", 8), 8, Some("model-b")).unwrap_err();
+    assert!(
+        error.contains("a node saved") && error.contains("rebuild"),
+        "{error}"
+    );
+    assert_eq!(recorded(&index), Some(embedding("model-b", 8)));
+}
+
 #[test]
 fn a_record_a_node_saved_is_never_replaced() {
     let (fixture, index) = old_shard("record-node-saved");

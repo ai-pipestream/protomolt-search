@@ -100,8 +100,11 @@ after it.
 
 - It refuses while another process on this host has any file of the shard
   open or mapped, read from `/proc`. Files are compared by device and
-  inode, so a link, a `..` or a container's own path to the same file is
-  seen; mappings by inode and the mapped file. A process that has ended
+  inode, so a link, a `..` or a container's bind mount or volume of the
+  shard's folder is seen; mappings by inode and the mapped file. A node in a
+  container that keeps the shard on the container's own overlay layer is
+  not seen: its files show the overlay's device. Run inside a container,
+  the command sees only that container's processes. A process that has ended
   holds nothing, and neither does a kernel thread. One whose files it may
   not look into is refused when its command line, which anyone may read,
   runs like a node (the `pipestream-search` program, `--index`, `--role` or
@@ -123,9 +126,14 @@ after it.
   model>` and the right values. That works only while no seal has added
   vectors under the record: vectors a node writes under it make the model
   the node's too (the manifest's `by_operator` mark goes), and then only a
-  rebuild changes it. A compaction keeps the mark, and so does a copy made
-  from the shard's image; a split or a merge makes new catalogs without it.
-  A record a node saved is never replaced.
+  rebuild changes it. A compaction that only moves sealed vectors keeps the
+  mark; one that takes in vectors that were still only in the log takes it
+  off. A copy made from the shard's image keeps it; a split or a merge makes
+  new catalogs without it. A record a node saved is never replaced.
+- A shard without a log that a node started once under the wrong name has
+  a log now, empty, that names that model, and the command refuses because
+  of it, naming the log's folder. Move that folder away first; it holds no
+  row.
 - The catalog manifest is replaced atomically, with the old one's owner
   and mode. A stop leaves the old
   manifest or the new one; run the command again and it records, or says
