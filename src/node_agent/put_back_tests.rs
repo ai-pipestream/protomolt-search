@@ -342,3 +342,35 @@ fn without_a_log_the_counts_tell_rows_that_were_put_back() {
         }
     }
 }
+
+/// A backup that came over an image before the image was noted: the copy's own log doesn't
+/// name the one of the image as read, and without a log it has fewer rows.
+#[test]
+fn what_is_noted_with_an_image_is_what_the_image_has() {
+    let manifest = crate::snapshot_repository::RepositoryManifest {
+        wal_log_id: "source".into(),
+        wal_high_watermark: 9,
+        ..crate::snapshot_repository::tests::manifest()
+    };
+    let here = |wal_clocked, rows, has_read| HealthResponse {
+        wal_clocked,
+        wal_log_id: "own".into(),
+        num_vectors: rows,
+        document_slots: rows,
+        wal_took_in: vec![LogEnd {
+            log_id: "source".into(),
+            end_clock: has_read,
+        }],
+        ..Default::default()
+    };
+    for (now, has_it) in [
+        (here(true, 2, 9), true),
+        (here(true, 2, 8), false),
+        (here(false, 2, 0), true),
+        (here(false, 1, 0), false),
+    ] {
+        let mut placed = PlacedShard::default();
+        placed.holds(Held::of_image(&now, &manifest));
+        assert_eq!(placed.has_its_place(&now), has_it, "{now:?}");
+    }
+}
