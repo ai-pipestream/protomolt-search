@@ -55,3 +55,38 @@ impl Held<'_> {
         self.uncertain.store(false, Ordering::Release);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The answer never waits for who publishes: every question here is asked while
+    /// the same thread holds the lock, or after one that panicked with it.
+    #[test]
+    fn only_a_publication_that_failed_is_uncertain_until_one_goes_through() {
+        let pending = PendingPublication::default();
+        let list = SegmentSetManifest::default();
+        let mut under_way = pending.lock().unwrap();
+        assert!(!pending.is_uncertain());
+        under_way.failed(&list);
+        assert!(pending.is_uncertain());
+        drop(under_way);
+        assert!(pending.is_uncertain());
+
+        let mut again = pending.lock().unwrap();
+        assert_eq!(again.manifest(), Some(&list));
+        assert!(pending.is_uncertain(), "tried again, and not through yet");
+        again.went_through();
+        assert!(!pending.is_uncertain());
+        drop(again);
+        assert!(pending.lock().unwrap().manifest().is_none());
+
+        let publish = || {
+            let _under_way = pending.lock().unwrap();
+            panic!("while the disk takes the list");
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(publish)).unwrap_err();
+        assert!(pending.is_uncertain());
+        assert!(pending.lock().is_err());
+    }
+}
