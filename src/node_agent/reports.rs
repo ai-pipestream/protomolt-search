@@ -9,6 +9,7 @@
 
 use std::future::Future;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use tokio::sync::MutexGuard;
 use tonic::{Code, Response, Status};
@@ -179,5 +180,20 @@ impl NodeAgent {
         let mut records = plan.replicas.iter();
         self.placed(shard_id).is_some_and(is_child)
             && !records.any(|record| record.shard_id == shard_id && &record.node_id == node_id)
+    }
+}
+
+impl NodeAgent {
+    /// Let the first write of a client to a log that took the shard over tell the
+    /// plane with a report of the shard (`WalWriter::hold_for_the_plane`).
+    pub(super) fn tell_through_reports(&self) {
+        let agent = Arc::downgrade(&self.inner);
+        self.inner.grants.tell_with(Arc::new(move |shard_id| {
+            let agent = agent.clone();
+            Box::pin(async move {
+                let inner = agent.upgrade().ok_or("the node agent has stopped")?;
+                NodeAgent { inner }.report_shard(&shard_id).await.map(drop)
+            })
+        }));
     }
 }

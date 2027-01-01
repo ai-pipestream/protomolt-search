@@ -415,19 +415,6 @@ impl NodeAgent {
         agent
     }
 
-    /// Let the first write of a client to a log that took the shard over tell the
-    /// plane with a report of the shard (`WalWriter::hold_for_the_plane`).
-    fn tell_through_reports(&self) {
-        let agent = Arc::downgrade(&self.inner);
-        self.inner.grants.tell_with(Arc::new(move |shard_id| {
-            let agent = agent.clone();
-            Box::pin(async move {
-                let inner = agent.upgrade().ok_or("the node agent has stopped")?;
-                NodeAgent { inner }.report_shard(&shard_id).await.map(drop)
-            })
-        }));
-    }
-
     /// The notifier configured shards should wake after a flush
     /// (`NodeServiceImpl::with_flush_notify`).
     pub fn flush_notify(&self) -> Arc<Notify> {

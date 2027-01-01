@@ -28,6 +28,12 @@ impl NodeServiceImpl {
         let (vectors, documents) = guard.vector_and_document_slots();
         let held = (vectors, documents, guard.deleted_with_the_log());
         if may_be_cut_off {
+            // The deletes of rows that a lost primary left whole in no copy are no
+            // client's, so the hold of the takeover does not keep them out. It is
+            // set again below.
+            if let Some(wal) = guard.wal.as_mut() {
+                wal.plane_has_heard();
+            }
             self.end_with_a_whole_row(&mut guard)?;
         }
         self.hold_a_log_that_took_over(&mut guard);
