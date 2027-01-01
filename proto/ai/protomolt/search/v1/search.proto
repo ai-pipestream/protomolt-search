@@ -1608,6 +1608,13 @@ message HealthResponse {
   // then, and goes on with its searches. Of a relay: that of the first child
   // with one.
   LogTrouble log_trouble = 40;
+  // The vector field the shard's mapped binding names; empty without a
+  // binding. A node that declares another field takes no copy of the shard,
+  // and asks this before it fetches the image.
+  string bound_vector_field = 41;
+  // Whether a row of the shard holds a vector. `num_vectors` also counts the
+  // rows of documents without one in a shard with vector settings.
+  bool holds_vectors = 42;
 }
 
 // What keeps a shard from logging, and so from taking writes.
@@ -1623,8 +1630,9 @@ enum LogState {
   // The disk is full, no file can be opened, or a write or a sync failed. The
   // shard tries by itself, and takes writes again once the cause is gone.
   LOG_STATE_CANNOT_WRITE = 1;
-  // Records did not reach the disk and can't be read back. The shard has to
-  // be started again, and goes on from its last flush then.
+  // Records did not reach the disk and can't be read back. The shard seals its
+  // rows and begins a new log by itself. While a document waits for its vector
+  // it can't, and only a restart helps, which goes on from the last flush.
   LOG_STATE_LOST = 2;
 }
 
@@ -8858,6 +8866,10 @@ message ShardReplicaState {
   // set) and after every flush, so the unchecked writes are the ones the
   // primary acknowledged since its last report that reached the plane
   // (docs/cluster-control.md, "Promotion").
+  //
+  // A replica whose round of catching up was cut off states the last record up to
+  // which it has everything. That is not flushed: after a restart of the node the
+  // position can go back, as far as the end of its last whole round.
   LogPosition log_position = 18;
   // Why the node does not serve this copy although it has not removed it:
   // the record, the files or the listener did not open, or the files are
@@ -8910,13 +8922,28 @@ message ShardReplicaState {
   // anew. Unset while the copy waits for its first image, from a node without a
   // log, and from one that does not know the field: nothing can be said of those.
   optional string first_log_id = 25;
+  // How many rows the copy has as a whole, with document and vector, past its
+  // log_position: those of a round of catching up that was cut off, of a record
+  // that it lacks a part of. Of copies at the same place in one log the plane
+  // promotes the one with the most of them, also when it is about to be removed
+  // or its node is being emptied.
+  uint64 rows_past_position = 26;
   // The node turned the primary's image down and keeps this copy's rows, because they
   // can hold records that the image lacks (its log is apart from the primary's, or one
-  // the primary's log no longer names). The copy is not ready until an image goes in or
-  // an operator gives it up: the plane plans no image for it, gives the copy the shard
-  // lacks to another node, and names this one with give-up-copy. A copy that is not
-  // ready for another reason, such as one that is still catching up, leaves it false.
+  // the primary's log no longer names), or the rows were replaced from outside, as by a
+  // backup, and the node cannot say which records they are from. The copy is not ready
+  // until an image goes in, an operator gives it up, or ForcePromoteReplica makes it the
+  // primary: the plane plans no image for it, gives the copy the shard lacks to another
+  // node, and names this one with give-up-copy. A copy that is not ready for another
+  // reason, such as one that is still catching up, leaves it false.
   bool keeps_its_rows = 27;
+  // How many documents, vectors and deletes the copy has past its log_position, each
+  // counted as one: those of a round of catching up that was cut off, also where they
+  // make no whole row. All copies read the log in one order, so of copies at the same
+  // place the one with more of them has what the others have. They decide between copies
+  // with as many rows_past_position, in the same cases. 0 from a node that does not know
+  // the field: such a copy can be passed over though it has more.
+  uint64 parts_past_position = 30;
 }
 
 // A position in a shard's write-ahead log. Two positions compare only
@@ -9065,7 +9092,8 @@ message ForcePromoteReplicaRequest {
   // The collection the shard belongs to (docs/collections.md).
   string collection = 1;
   string shard_id = 2;
-  // The node whose ready replica becomes the primary.
+  // The node whose replica becomes the primary: a ready one, or one that keeps its rows
+  // (ShardReplicaState.keeps_its_rows).
   string node_id = 3;
   // Must be true: the caller accepts that the records the replica has
   // not applied are lost. Refused with INVALID_ARGUMENT otherwise.
@@ -9080,7 +9108,9 @@ message ForcedPromotion {
   string replaced_node_id = 3;
   // The records given up: the replaced primary's last reported clock
   // minus the replica's, when both stated a position in one log
-  // generation. Unset when the positions cannot be compared, so the
+  // generation. When the replica stood past the record where the primary's
+  // log went on from its own, as after older files of the primary were put
+  // back, the primary's clock minus that record. Unset when the positions cannot be compared, so the
   // number is unknown.
   optional uint64 records_given_up = 4;
   // Both positions as the plane last saw them.

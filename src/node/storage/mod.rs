@@ -1,9 +1,12 @@
 //! On-disk shard paths, write-ahead log binding, and segment tail sealing.
 
 mod cut_off_rows;
+mod held_rows;
 mod kept_rows;
 mod last_flush;
+mod log_hand_over;
 mod log_healing;
+mod lost_writes;
 mod open_rows;
 mod paths;
 mod row_names;
@@ -15,7 +18,8 @@ pub(in crate::node) mod vector_state;
 mod waiting_rows;
 mod wal;
 
-pub use self::last_flush::{LastFlush, LostRows};
+pub use self::last_flush::LastFlush;
+pub use self::lost_writes::LostWrites;
 #[cfg(feature = "net")]
 pub(crate) use self::open_rows::told as open_rows_told;
 pub(crate) use self::paths::probe_path_exists;

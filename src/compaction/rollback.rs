@@ -151,7 +151,7 @@ fn retire_copy(copy: &Path) {
 
 /// Whether anything is at `path`, a dangling link included. Only "not
 /// found" is absence: any other error is a refusal naming the path.
-fn entry_present(path: &Path) -> Result<bool, String> {
+pub(super) fn entry_present(path: &Path) -> Result<bool, String> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -195,13 +195,18 @@ fn left_behind(what: &str, path: &Path, directory: bool) -> bool {
 /// Read the marker; one that cannot be read, or that another build's
 /// format wrote, is refused.
 fn read_marker(path: &Path) -> Result<CommitMarker, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("read compaction marker {}: {error}", path.display()))?;
+    parse_marker(path, &bytes)
+}
+
+/// The marker in `bytes`, which are the text of `path`.
+pub(super) fn parse_marker(path: &Path, bytes: &[u8]) -> Result<CommitMarker, String> {
     #[derive(Deserialize)]
     struct Format {
         format: u32,
     }
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("read compaction marker {}: {error}", path.display()))?;
-    let format = serde_json::from_slice::<Format>(&bytes)
+    let format = serde_json::from_slice::<Format>(bytes)
         .map_err(|error| unreadable(path, error))?
         .format;
     if format != MARKER_FORMAT {
@@ -212,7 +217,7 @@ fn read_marker(path: &Path) -> Result<CommitMarker, String> {
             path.display()
         ));
     }
-    serde_json::from_slice(&bytes).map_err(|error| unreadable(path, error))
+    serde_json::from_slice(bytes).map_err(|error| unreadable(path, error))
 }
 
 /// The manifest copy the marker's cutover kept, as bytes and parsed, read

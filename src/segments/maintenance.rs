@@ -105,12 +105,7 @@ impl SegmentCatalog {
             .update
             .lock()
             .map_err(|_| "segment update lock poisoned")?;
-        if self
-            .pending_publication
-            .lock()
-            .map_err(|_| "segment publication lock poisoned")?
-            .is_some()
-        {
+        if self.pending_publication.lock()?.manifest().is_some() {
             return Err("segment publication is uncertain; reopen before maintenance".into());
         }
         self.check_source_owner(Some(owner))?;

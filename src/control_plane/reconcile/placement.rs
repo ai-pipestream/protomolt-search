@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use tonic::Status;
 
 use super::absent::has_all_of;
-use super::old_copies::stands_apart;
+use super::old_copies::follows;
 use crate::control_plane::actions::is_current;
 use crate::control_plane::state::{
     replica_key, ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplica,
@@ -116,6 +116,7 @@ impl DurableControlPlane {
             .map(|node| node.state)
             .unwrap_or(StoredNodeState::Expired);
         self.queue_copy(state, &primary, primary_state)?;
+        Self::name_left_behind(state, &primary);
         self.queue_rewrite(state, &primary, primary_state)
     }
 
@@ -158,7 +159,7 @@ impl DurableControlPlane {
             return;
         }
         let promote = match Self::successor(state, shard_id) {
-            None => return,
+            None => return Self::name_kept_copies(state, shard_id, None),
             Some(Ok(copy)) => copy.node_id.clone(),
             Some(Err(reason)) => {
                 // No copy has every write; an operator can have given the
@@ -171,11 +172,7 @@ impl DurableControlPlane {
                     Self::take_over_from_given_up(state, &given_up, &copies, now, reason);
                     return;
                 }
-                state.refused.push(StoredRefusal {
-                    shard_id: shard_id.to_string(),
-                    kind: PlacementActionKind::PromoteReplica as i32,
-                    reason,
-                });
+                Self::name_kept_copies(state, shard_id, Some(reason));
                 return;
             }
         };
@@ -276,10 +273,10 @@ impl DurableControlPlane {
     /// Queue a replica copy when the shard is under its replication
     /// factor or its primary's node is draining or expired. While the primary may have to
     /// give way ([`Self::may_give_way`]) it gets none: a copy would settle that. A copy
-    /// made before another one took over ([`StoredReplica::is_of_an_earlier_primary`])
-    /// counts for nothing here: its node takes no rows of the new primary until it has
-    /// an image, so the rows taken since are on the primary's node alone. It can still
-    /// take the shard over by [`Self::successor`]'s rules.
+    /// that does not follow the primary ([`follows`]) counts for nothing here: its node
+    /// takes no rows of the primary until it has an image, so the rows taken since are on
+    /// the primary's node alone. It can still take the shard over by
+    /// [`Self::successor`]'s rules.
     fn queue_copy(
         &self,
         state: &mut StoredState,
@@ -293,8 +290,7 @@ impl DurableControlPlane {
             .filter(|replica| {
                 replica.shard_id == primary.shard_id
                     && replica.ready
-                    && !replica.is_of_an_earlier_primary
-                    && !stands_apart(replica, primary)
+                    && follows(replica, primary)
                     && !replica.begins_unlike(primary)
                     && replica.generation == primary.generation
                     && replica.scoring_fingerprint == primary.scoring_fingerprint
@@ -307,7 +303,8 @@ impl DurableControlPlane {
         // primary's node is emptied: the node of that copy turns the image down, and
         // only an operator who gives the copy up lets one go over it.
         let own = Self::with_records_of_its_own(state, primary);
-        Self::call_off_copies_to(state, primary, &own);
+        let keep_theirs = Self::known_to_keep_theirs(state, primary, &own);
+        Self::call_off_copies_to(state, primary, &keep_theirs);
         let under_way = Self::copies_under_way(state, primary, &copy_nodes);
         let need_copy = copy_nodes.len() + under_way < self.policy.replication_factor
             || primary_state != StoredNodeState::Active;
@@ -337,11 +334,15 @@ impl DurableControlPlane {
         let is_spared = |id: &str| is_free(id) && !own.contains(id);
         let target = target.or_else(|| Self::choose_target(state, is_spared, source_domain));
         let Some(target) = target else {
-            let refusal = Self::no_target(state, primary, &kept, &own);
-            state.refused.extend(refusal);
+            // A copy that only awaits the primary's next reports can still get the image.
+            if own == keep_theirs {
+                let refusal = Self::no_target(state, primary, &kept, &own);
+                state.refused.extend(refusal);
+            }
             return Ok(());
         };
         Self::name_turned_down(state, primary, &own, Some(&target));
+        let reason = Self::why_it_gets_a_copy(state, primary, primary_state, &target);
         Self::push_action(
             state,
             primary,
@@ -351,11 +352,7 @@ impl DurableControlPlane {
                 peer_source_generation: 0,
                 target_node_id: target,
                 target_generation: primary.generation,
-                reason: match primary_state {
-                    StoredNodeState::Draining => "graceful drain",
-                    StoredNodeState::Expired => "replace expired primary",
-                    StoredNodeState::Active => "replication deficit",
-                },
+                reason,
                 child_slot_ranges: Vec::new(),
             },
         )
@@ -502,10 +499,10 @@ fn reserve_split_ranges(
 /// log position has every record of the one the primary last reported, with as
 /// many rows, the ones that no other has all of and more ([`has_all_of`]; two
 /// logs compare only over a compaction that made the one from the other).
-/// Among those, which are alike, one that `stays` (no removal of it is
-/// queued) before one that is to go, then the higher generation, then the
-/// lower node id. Copies in two logs of which neither has all of the other
-/// make no choice: the refusal names them. A shard whose primary record is
+/// Among those, which are alike, the one with the most whole rows past that
+/// position, then one that `stays` (no removal of it is queued) before one that is
+/// to go, then the higher generation, then the lower node id. Copies in two logs of
+/// which neither has all of the other make no choice: the refusal names them. A shard whose primary record is
 /// gone, or stated no position, has no replica the plane can show holds its
 /// acknowledged writes.
 fn caught_up_replica<'a>(
@@ -552,7 +549,8 @@ fn caught_up_replica<'a>(
     if furthest.iter().all(alike) {
         let best = furthest.into_iter().max_by_key(|replica| {
             let node = std::cmp::Reverse(replica.node_id.clone());
-            (stays(replica), replica.generation, node)
+            let past = replica.past_its_place();
+            (past, stays(replica), replica.generation, node)
         });
         if let Some(best) = best {
             return Ok(best);

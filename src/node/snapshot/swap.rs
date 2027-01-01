@@ -158,6 +158,9 @@ impl DecidedImage {
         let logs = wal::wal_dir(&self.index_path);
         if logs.try_exists()? {
             sync_entries(&logs)?;
+            if let Some((generation, _)) = wal::latest_gen(&logs)? {
+                wal::remember(&logs, generation);
+            }
         }
         fsync_parent(&self.index_path)?;
         // One rename again: a directory that a stop leaves half removed would

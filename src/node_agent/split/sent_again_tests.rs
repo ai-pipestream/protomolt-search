@@ -349,9 +349,16 @@ async fn a_stream_that_the_shard_cannot_go_on_with_is_refused() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The shard has let the stream in, and writes its log anew before the first row comes.
+/// The shard has let the stream in, and writes its log anew before the first row comes: for
+/// a compaction, or because it lost the one it had.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_rows_of_a_stream_that_began_before_a_compaction_count_as_its_own() {
+async fn the_rows_of_a_stream_that_began_before_a_new_log_count_as_its_own() {
+    for is_lost in [false, true] {
+        first_rows_after_a_new_log(is_lost).await;
+    }
+}
+
+async fn first_rows_after_a_new_log(is_lost: bool) {
     let dir = directory("again-first-row");
     let index = dir.join("shard");
     let node = open_node(&index).await;
@@ -371,10 +378,19 @@ async fn the_rows_of_a_stream_that_began_before_a_compaction_count_as_its_own() 
         }
     };
     tokio::time::timeout(HANG, begin).await.unwrap();
-    let node = pass(Between::CompactionBeside, &index, node).await;
+    let node = if is_lost {
+        // Until then the documents can wait for vectors, and no new log can begin.
+        let mut client = client_of(&node.1).await.unwrap();
+        client.flush(FlushRequest::default()).await.unwrap();
+        failing_log::lose_the_log(&dir, &node).await;
+        node
+    } else {
+        pass(Between::CompactionBeside, &index, node).await
+    };
+    let had = stored(&node.0).await;
     rows.send(document(0)).await.unwrap();
     let arrive = async {
-        while stored(&node.0).await < 4 {
+        while stored(&node.0).await == had {
             tokio::time::sleep(wait).await;
         }
     };

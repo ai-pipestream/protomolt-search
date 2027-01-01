@@ -112,7 +112,7 @@ pub(in crate::node_agent) async fn empty(index: PathBuf) -> (NodeServiceImpl, St
 }
 
 /// Set the vector backend of `s0` on the shard at `addr`.
-async fn configure(addr: &str) -> Result<(), Status> {
+pub(in crate::node_agent) async fn configure(addr: &str) -> Result<(), Status> {
     let mut client = client_of(addr).await?;
     let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
     let backend = embedded_backend_request(DIM, 4, &shift, &scale);
@@ -255,7 +255,19 @@ pub(in crate::node_agent) fn agent_with(
     control_addr: &str,
     configured: Vec<ServedShard>,
 ) -> NodeAgent {
-    let config = NodeAgentConfig {
+    let agent = NodeAgent::new(agent_config(dir, node_id, control_addr), configured);
+    agent.inner.grants.stand_still();
+    agent.takes_writes_for(&["s0"]);
+    agent
+}
+
+/// The configuration of such an agent.
+pub(in crate::node_agent) fn agent_config(
+    dir: &Path,
+    node_id: &str,
+    control_addr: &str,
+) -> NodeAgentConfig {
+    NodeAgentConfig {
         node_id: node_id.to_string(),
         control_addr: control_addr.to_string(),
         collection: String::new(),
@@ -274,11 +286,7 @@ pub(in crate::node_agent) fn agent_with(
         tls: None,
         keepalive: Default::default(),
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
-    };
-    let agent = NodeAgent::new(config, configured);
-    agent.inner.grants.stand_still();
-    agent.takes_writes_for(&["s0"]);
-    agent
+    }
 }
 
 /// The split of `s0` on `node_id` as the plane plans it, with the children
