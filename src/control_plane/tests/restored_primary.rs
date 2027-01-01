@@ -203,3 +203,86 @@ fn a_kept_copy_gets_its_image_once_the_primary_has_its_log_again() {
         "{said:?}"
     );
 }
+
+/// `c` keeps its rows from `a`, in the log that `a` reports or in another one. `a` is
+/// then lost, unless it is to live.
+fn with_a_kept_copy(log: &str, is_lost: bool) -> (DurableControlPlane, crate::pb::ClusterPlan) {
+    let plane = DurableControlPlane::in_memory(ControlPolicy {
+        replication_factor: 2,
+        lease_ms: 10_000,
+        ..Default::default()
+    });
+    let (a, c) = (
+        register(&plane, "a", "http://a", "a", 0),
+        register(&plane, "c", "http://c", "c", 0),
+    );
+    report(&plane, &a, ShardReplicaRole::Primary, "log-restored");
+    report(&plane, &c, ShardReplicaRole::Replica, log);
+    super::promotion::renew(&plane, &c, 9_000);
+    let now = if is_lost { 12_000 } else { 9_000 };
+    let (plan, _) = plane.reconcile(false, now).unwrap();
+    (plane, plan)
+}
+
+fn force_c(plane: &DurableControlPlane, accept_record_loss: bool) -> Result<(), tonic::Status> {
+    let request = crate::pb::ForcePromoteReplicaRequest {
+        shard_id: "s0".into(),
+        node_id: "c".into(),
+        accept_record_loss,
+        ..Default::default()
+    };
+    plane.force_promote(request, 12_000)
+}
+
+/// The primary is lost for good, and the only copy left keeps its rows. It does not take
+/// over by itself; the plan names it with what is known of its records, and an operator
+/// can have it lead. The plan then says how many records were given up, if that is known.
+#[test]
+fn a_kept_copy_takes_over_by_force() {
+    for (log, given_up, says) in [
+        ("log-before", None, "not comparable"),
+        (
+            "log-restored",
+            Some(0),
+            "node \"c\" is at clock 10, as far as",
+        ),
+    ] {
+        let (plane, plan) = with_a_kept_copy(log, true);
+        let primary = |plan: &crate::pb::ClusterPlan| {
+            let mut copies = plan.replicas.iter();
+            let leads = copies.find(|it| it.role() == ShardReplicaRole::Primary);
+            leads.unwrap().node_id.clone()
+        };
+        assert_eq!(primary(&plan), "a");
+        let said: Vec<&String> = (plan.refused_actions.iter())
+            .filter(|it| it.kind == PlacementActionKind::PromoteReplica as i32)
+            .map(|it| &it.reason)
+            .collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        for part in ["keeps rows of its own", "ForcePromoteReplica", says] {
+            assert!(said[0].contains(part), "{part:?} in {said:?}");
+        }
+        let asked = force_c(&plane, false).unwrap_err();
+        assert_eq!(asked.code(), tonic::Code::InvalidArgument);
+        assert!(asked.message().contains(says), "{asked:?}");
+        force_c(&plane, true).unwrap();
+        let plan = plane.plan().unwrap();
+        assert_eq!(primary(&plan), "c");
+        assert_eq!(plan.forced_promotions[0].records_given_up, given_up);
+    }
+}
+
+/// While the primary lives no copy is forced, and the plan does not offer it.
+#[test]
+fn a_kept_copy_is_not_forced_beside_a_living_primary() {
+    let (plane, plan) = with_a_kept_copy("log-before", false);
+    let mut refused = plan.refused_actions.iter();
+    let promotes =
+        |it: &&crate::pb::RefusedPlacementAction| it.reason.contains("ForcePromoteReplica");
+    assert!(refused.find(promotes).is_none(), "{plan:?}");
+    let refused = force_c(&plane, true).unwrap_err();
+    assert!(
+        refused.message().contains("serving primary on node \"a\""),
+        "{refused:?}"
+    );
+}

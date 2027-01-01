@@ -18,10 +18,15 @@ impl DurableControlPlane {
         now: u64,
     ) -> Result<(), Status> {
         if !request.accept_record_loss {
-            return Err(Status::invalid_argument(
+            let state = self.lock_state()?;
+            let copy = replica_key(&request.shard_id, &request.node_id);
+            let copy = state.replicas.get(&copy);
+            let lacks = copy.map(|copy| format!(" ({})", Self::known_to_lack(&state, copy)));
+            return Err(Status::invalid_argument(format!(
                 "ForcePromoteReplica needs accept_record_loss = true: the records the replica \
-                 has not applied are lost",
-            ));
+                 has not applied are lost{}",
+                lacks.unwrap_or_default()
+            )));
         }
         let mut state = self.lock_state()?;
         let revision = state
@@ -72,7 +77,9 @@ impl DurableControlPlane {
                 .get(node_id)
                 .is_some_and(|node| node.state == StoredNodeState::Active)
         };
-        if target.role != StoredRole::Replica || !target.ready || !active(&target.node_id) {
+        // An operator can say that the rows which a copy keeps are to be the shard's.
+        let can_lead = target.ready || target.keeps_its_rows;
+        if target.role != StoredRole::Replica || !can_lead || !active(&target.node_id) {
             return Err(Status::failed_precondition(format!(
                 "node {:?}'s copy of shard {shard:?} is not a ready replica on an active node",
                 request.node_id

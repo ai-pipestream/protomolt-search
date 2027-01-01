@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use crate::control_plane::state::{
-    replica_key, StoredLogPosition, StoredNodeState, StoredRefusal, StoredReplica, StoredState,
+    replica_key, StoredLogPosition, StoredNodeState, StoredRefusal, StoredReplica, StoredRole,
+    StoredState,
 };
 use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
@@ -113,6 +114,65 @@ impl DurableControlPlane {
         });
     }
 
+    /// How far the copy is known to lack the records that the shard's primary last
+    /// reported, or that this can't be told.
+    pub(in crate::control_plane) fn known_to_lack(
+        state: &StoredState,
+        copy: &StoredReplica,
+    ) -> String {
+        let primary = Self::primary_on_record(state, &copy.shard_id);
+        let target = primary.and_then(|it| Some((it.log_position.as_ref()?, it.rows)));
+        let lag = target.map(|(target, rows)| describe_lag(copy, target, rows));
+        let unknown = || {
+            format!(
+                "what node {:?} lacks can't be told: no position of a primary is on record",
+                copy.node_id
+            )
+        };
+        lag.unwrap_or_else(unknown)
+    }
+
+    /// No copy takes over the shard: `reason` says why no ready one does, when there is
+    /// one. Name with it each copy that keeps its rows, which only an operator can have
+    /// lead, and how far it is known to lack the primary's records. Nothing while a
+    /// primary serves.
+    pub(super) fn name_kept_copies(
+        state: &mut StoredState,
+        shard_id: &str,
+        reason: Option<String>,
+    ) {
+        let primary = Self::primary_on_record(state, shard_id);
+        if primary.is_some_and(|it| it.ready && Self::holds_a_lease(state, &it.node_id)) {
+            return;
+        }
+        let copies = state.replicas.values();
+        let kept: Vec<String> = copies
+            .filter(|it| it.shard_id == shard_id && it.role == StoredRole::Replica)
+            .filter(|it| it.keeps_its_rows && Self::active_node(state, &it.node_id))
+            .map(|it| Self::known_to_lack(state, it))
+            .collect();
+        let named = (!kept.is_empty()).then(|| {
+            format!(
+                "a copy that keeps rows of its own is not ready and takes over only by \
+                 ForcePromoteReplica, which gives up the records it lacks ({})",
+                kept.join("; ")
+            )
+        });
+        let reason = match (reason, named) {
+            (None, None) => return,
+            (Some(reason), None) => reason,
+            (Some(reason), Some(named)) => format!("{reason}; {named}"),
+            (None, Some(named)) => {
+                format!("shard {shard_id:?} has no serving primary, and no ready copy: {named}")
+            }
+        };
+        state.refused.push(StoredRefusal {
+            shard_id: shard_id.to_string(),
+            kind: PlacementActionKind::PromoteReplica as i32,
+            reason,
+        });
+    }
+
     /// How the plan names the copy on `node_id` that no image replaces, because it can
     /// have records that `primary` lacks, and the command that frees its node.
     pub(super) fn spared_copy(
@@ -208,6 +268,10 @@ pub(super) fn describe_lag(
             "node {node:?} is at clock {}, {} records behind",
             position.clock,
             target.clock - position.clock
+        ),
+        Some(position) if replica.rows >= primary_rows => format!(
+            "node {node:?} is at clock {}, as far as the primary last reported",
+            position.clock
         ),
         Some(position) => format!(
             "node {node:?} is at clock {} but holds {} rows, fewer than the primary's {primary_rows}",

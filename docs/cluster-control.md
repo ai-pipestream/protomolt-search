@@ -772,8 +772,12 @@ the primary needs none, as when the node it turned down had taken over for a whi
 the former primary leads again: it is a ready copy once it has read on in that
 primary's log, which refuses a copy that stands past a cut. A copy that is only not
 ready, such as one still catching up, does not say so and is waited for. A kept copy
-takes over from a lost primary only by `ForcePromoteReplica`: the operator says with it
-that its rows are to be the shard's.
+never takes over by itself. If the primary is lost for good, `refused_actions` names the
+copy, with how far it is known to lack the primary's records or that this can't be told,
+and `ForcePromoteReplica` makes it the primary: the operator says with it that its rows
+are to be the shard's. Without `accept_record_loss` the call is refused and says the
+same about what the copy lacks. `forced_promotions` records how many records were given
+up, and leaves the number out when nobody knows it.
 
 A backup that an operator puts onto a copy makes it a kept copy as well, whether as an
 image or as files. What the node had noted of how far the copy had read is not true of
@@ -1362,7 +1366,8 @@ The ways out:
   the plane's record still holds it as the primary, and it takes over
   again when it reports, with no step by anyone.
 - `ForcePromoteReplica` with `accept_record_loss = true` makes a named
-  ready replica the primary. It is refused while the shard has a
+  replica the primary: a ready one, or one that keeps its rows from an image, which
+  never takes over by itself. It is refused while the shard has a
   serving primary: a ready one whose node holds a lease, also while that
   node is emptied (it hands the shard over itself). It is refused, too, while
   the node of the old primary can still take writes because its lease has not
