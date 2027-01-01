@@ -126,9 +126,11 @@ impl NodeServiceImpl {
         let (vectors, documents) = between_rows.vector_and_document_slots();
         let whole_rows = vectors.min(documents);
         let is_open = between_rows.open_rows(self.config.slot_offset).is_some();
-        let is_busy = self.ingest_busy.load(Ordering::Acquire);
         let mut closing = Closing::WaitsForClients;
         self.ingest_fence.send_modify(|fences| {
+            // A stream takes its place first and then asks for the fence. So one that is
+            // not seen here sees this fence, and is refused before it brings anything.
+            let is_busy = self.ingest_busy.load(Ordering::Acquire);
             let before = fences.hands_over.take().and_then(|it| it.waits);
             let waits = match before {
                 Some(Awaited::Parts { whole_rows: before }) if is_open && whole_rows <= before => {
